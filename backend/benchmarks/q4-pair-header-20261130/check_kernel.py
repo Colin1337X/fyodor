@@ -8,10 +8,12 @@ if not __debug__:
     raise SystemExit('Assertions are required')
 out = Path(__file__).resolve().parent
 root = Path.cwd()
-shared_device = sys.argv[1:] == ['--shared-device']
-if not shared_device and sys.argv[1:] not in ([], ['--memcheck'], ['--racecheck'], ['--synccheck']):
-    raise SystemExit('Expected no arguments, --shared-device or a sanitizer label')
-destination = out / ((sys.argv[1][2:] + '-oracle.json') if len(sys.argv) == 2 else 'oracle.json')
+args = sys.argv[1:]
+shared_device = args[:1] == ['--shared-device']
+labels = args[1:] if shared_device else args
+if labels not in ([], ['--memcheck'], ['--racecheck'], ['--synccheck']):
+    raise SystemExit('Expected [--shared-device] [--memcheck|--racecheck|--synccheck]')
+destination = out / '-'.join([arg[2:] for arg in args] + ['oracle.json'])
 if destination.exists():
     raise SystemExit('Refusing to overwrite numerical evidence')
 pending = out.parent / 'qkv-input-reuse-20261114/model-memcheck-short/result.json'

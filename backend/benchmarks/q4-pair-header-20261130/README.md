@@ -47,9 +47,22 @@ the existing GPU preflight and exited with status 1 because another GPU
 workload remained. preflight.json retains both exits and the desktop snapshot.
 No CUDA context was created by either oracle.
 
-Once the device is clear, run check_kernel.py from the worktree root. It uses
-the same 224 cases, byte equality to the native metadata kernel, independent
-float64 error bounds, and input/output guards as the factor-2 oracle. Four
-additional rejection cases verify the new alignment guards. The test accepts
-the existing memcheck, racecheck and synccheck labels for instrumented runs.
-Kernel timing, full-model parity and throughput validation are pending.
+On November 30, `check_kernel.py --shared-device` ran all 224 numerical cases
+on the RTX 5060 Ti. The three kernels produced byte-identical results and all
+12 rejection checks passed. The largest aligned-header error used 4.20% of the
+existing float64 error bound. `shared-device-oracle.json` records each case.
+The shared-device option permits concurrent applications for numerical checks
+and writes a separate artifact. The performance harness requires idle checks.
+
+Three separate Compute Sanitizer launches repeated the same oracle. Use
+`compute-sanitizer --tool TOOL --error-exitcode 91 --log-file LOG python -B
+backend/benchmarks/q4-pair-header-20261130/check_kernel.py --shared-device --TOOL`
+from the repository root with a new output location for logs. Each oracle file
+is write-once. Memcheck and synccheck each reported zero errors and racecheck
+reported zero hazards. See the `shared-*.log` transcripts and corresponding
+per-case JSON files. These checks cover the standalone kernels.
+
+`benchmark.py NEW_OUTPUT_DIRECTORY` compares the existing and aligned-header
+kernels on four shapes using CUDA events. Repeat with a second directory and
+`--mirror` to reverse order. The first timing attempt stopped at the process
+check. Kernel latency, full-model parity and decode throughput remain open.
