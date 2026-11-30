@@ -71,13 +71,18 @@ int main(int argc, char **argv)
     CHECK(call(&server,"POST","/api/v1/model/compute","{\"model_id\":1,\"compute\":\"cpu\"}",1,200) == 0);
     CHECK(call(&server,"POST","/api/v1/model/compute","{\"model_id\":999,\"compute\":\"cpu\"}",1,404) == 0);
     CHECK(call(&server,"POST","/api/v1/model/compute","{\"model_id\":1,\"compute\":\"invalid\"}",1,400) == 0);
-    if (!nya_compute_cuda_compiled()) CHECK(call(&server,"POST","/api/v1/model/compute","{\"model_id\":1,\"compute\":\"cuda\"}",1,409) == 0);
+    if (!nya_compute_cuda_compiled()) {
+        CHECK(call(&server,"POST","/api/v1/model/compute","{\"model_id\":1,\"compute\":\"cuda\"}",1,409) == 0);
+        CHECK(strstr(response_text,"compute_unavailable") && strstr(response_text,"omitted from this build"));
+    }
     const char *optional=getenv("NYA_TEST_OPTIONAL_API");
     if (optional) {
         char body[96];
         CHECK(nya_compute_backend_known(optional));
         (void)snprintf(body,sizeof(body),"{\"model_id\":1,\"compute\":\"%s\"}",optional);
         CHECK(call(&server,"POST","/api/v1/model/compute",body,1,getenv("NYA_TEST_OPTIONAL_UNAVAILABLE") ? 409 : 200)==0);
+        if (getenv("NYA_TEST_OPTIONAL_UNAVAILABLE"))
+            CHECK(strstr(response_text,"compute_unavailable") && strstr(response_text,"initialization failed"));
         CHECK(call(&server,"GET","/api/v1/runtime",NULL,1,200)==0);
         char selected[48]; (void)snprintf(selected,sizeof(selected),"\"compute\":\"%s\"",getenv("NYA_TEST_OPTIONAL_UNAVAILABLE") ? "cpu" : optional);
         CHECK(strstr(response_text,selected));

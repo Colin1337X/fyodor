@@ -119,24 +119,33 @@ temporary array memory are not fully captured; use device telemetry for totals.
 
 [CPP.MD](CPP.MD) governs optional C++. The core, providers' public interfaces,
 dispatch and fallback remain C17/C23. These ROCm/MLX adapters introduce no C++
-source. General optional C++ belongs only in `backend/optcpp`, CUDA C++ only
-in `/CUDA`. There is currently no `optcpp` implementation or dependency.
+source. The root `optcpp` directory contains removable experimental kernels.
+CUDA-specific vendor integration lives in `/CUDA`.
 
 ```sh
 cmake --build build --target verify-without-rocm
 cmake --build build --target verify-without-mlx
 cmake --build build --target verify-without-optcpp
 cmake --build build --target verify-without-cuda
+cmake --build build --target verify-without-vulkan
+cmake --build build --target verify-cpu-only
 cmake --build build --target verify-without-cutlass
 ```
 
-These targets create fresh source copies; they never move the live checkout's
-directories. Other providers are retained. The new removal targets build with
-warnings as errors and run the applicable complete CTest suite. They also
-record CPU pp8/tg8 before/after JSON; the default tiny generated model is a smoke
-benchmark. Set `-DNYA_VERIFY_MODEL=/absolute/model.gguf` for a real model. With
-no optcpp implementation, the comparison establishes the native C baseline;
-it is not evidence of an optional C++ speedup. UI/package checks are separate.
+These targets build fresh source copies with warnings treated as errors and run
+the applicable CTest suite. Individual removal targets retain the other
+providers. The CPU-only target leaves all accelerator directories and root
+`optcpp` out of the copy. The ROCm, MLX, optcpp and non-C targets also record
+CPU pp8/tg8 before/after JSON. The default tiny generated model is a smoke
+benchmark. Set `-DNYA_VERIFY_MODEL=/absolute/model.gguf` to compare a real model.
+
+In C, `nya_compute_backend_known` recognizes provider names, and
+`nya_compute_backend_compiled` reports which factories are in the binary.
+`nya_compute_backend_features` reports compiled inference operations without
+opening a device. Call `nya_compute_create_for_status` to open a context and
+distinguish an unknown name, omitted provider, or runtime initialization
+failure. An open context can still decline a given operation based on the
+model, shape, storage type, device or runtime options.
 
 `CUDA/cutlass` is a separately removable exception to the C-only host core: its
 C++/CUDA code builds an optional shared library behind a C ABI. Ordinary builds
@@ -218,7 +227,11 @@ cmake --build build-vulkan --config Release --parallel
 ctest --test-dir build-vulkan -C Release --output-on-failure
 ```
 
-If SDK discovery needs help, set `VULKAN_SDK` or provide `Vulkan_INCLUDE_DIR` and `Vulkan_LIBRARY` to CMake. Vulkan executables require the Vulkan loader at process startup. Once started, a missing usable device falls back to CPU.
+Set `VULKAN_SDK` or provide `Vulkan_INCLUDE_DIR` and `Vulkan_LIBRARY` to guide
+CMake discovery. When the source directory or Vulkan 1.3 development files are
+absent, the build retains the other providers. Vulkan-enabled executables
+require the Vulkan loader at process startup. Once started, a missing usable
+device falls back to CPU.
 
 Vulkan execution is opt-in at runtime. Set the environment variable **before loading models**:
 

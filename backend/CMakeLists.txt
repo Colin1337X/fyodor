@@ -136,7 +136,9 @@ add_library(nya-engine STATIC
     core/compute.c core/execution.c core/generation.c core/file.c core/format.c
     core/format_gguf.c core/format_onnx.c core/format_safetensors.c
     core/llm_cpu.c core/llm_gguf.c core/multimodal.c core/model.c core/runtime.c core/training.c core/train_executor.c core/training_device.c core/training_indices.c core/training_session.c core/pretraining.c)
-target_include_directories(nya-engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_include_directories(nya-engine
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/core")
 target_link_libraries(nya-engine PUBLIC Threads::Threads)
 nya_target_policy(nya-engine)
 add_library(fyodor-inference STATIC core/fyodor_generate.c)
@@ -179,17 +181,26 @@ if(WIN32)
 else()
     target_link_libraries(nya-engine PUBLIC m ${CMAKE_DL_LIBS})
 endif()
+set(NYA_VULKAN_AVAILABLE FALSE)
 if(NYA_ENABLE_VULKAN)
-    # Vulkan has its own dependency and source list; CUDA is never probed.
-    find_package(Vulkan 1.3 REQUIRED)
-    target_sources(nya-engine PRIVATE vulkan/vulkan.c)
-    if(NYA_ENABLE_OPTCPP AND NYA_ENABLE_PORTABLE_ATTENTION AND
-       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/vulkan.inc" AND
-       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/portable_spv.h")
-        target_compile_definitions(nya-engine PRIVATE NYA_PORTABLE_VULKAN_ATTENTION=1)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/vulkan.c")
+        find_package(Vulkan 1.3 QUIET)
+        if(Vulkan_FOUND)
+            set(NYA_VULKAN_AVAILABLE TRUE)
+            target_sources(nya-engine PRIVATE vulkan/vulkan.c)
+            if(NYA_ENABLE_OPTCPP AND NYA_ENABLE_PORTABLE_ATTENTION AND
+               EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/vulkan.inc" AND
+               EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/portable_spv.h")
+                target_compile_definitions(nya-engine PRIVATE NYA_PORTABLE_VULKAN_ATTENTION=1)
+            endif()
+            target_compile_definitions(nya-engine PRIVATE NYA_ENABLE_VULKAN=1)
+            target_link_libraries(nya-engine PUBLIC Vulkan::Vulkan)
+        else()
+            message(STATUS "Vulkan 1.3 development files unavailable: retaining independent providers")
+        endif()
+    else()
+        message(STATUS "Vulkan directory absent: retaining independent providers")
     endif()
-    target_compile_definitions(nya-engine PRIVATE NYA_ENABLE_VULKAN=1)
-    target_link_libraries(nya-engine PUBLIC Vulkan::Vulkan)
 endif()
 if(NYA_ENABLE_ONNXRUNTIME)
     include(cmake/OnnxRuntime.cmake)
@@ -244,8 +255,22 @@ nya_copy_provider(fyodor-backend)
 nya_copy_provider(fyodor-train)
 
 set(NYA_VERIFY_MODEL "" CACHE FILEPATH "Optional real GGUF for physical-removal benchmark comparison")
-foreach(optional IN ITEMS rocm mlx optcpp non-c)
-    add_custom_target(verify-without-${optional}
+set(nya_removal_cases rocm mlx optcpp non-c cuda vulkan cpu-only)
+if(NYA_CUDA_AVAILABLE)
+    list(APPEND nya_removal_cases cutlass)
+endif()
+foreach(optional IN LISTS nya_removal_cases)
+    set(baseline_arguments)
+    set(baseline_dependency)
+    if(optional MATCHES "^(rocm|mlx|optcpp|non-c)$")
+        set(baseline_arguments "-DNYA_BASELINE_BENCH=$<TARGET_FILE:fyodor-bench>")
+        set(baseline_dependency fyodor-bench)
+    endif()
+    set(removal_target verify-without-${optional})
+    if(optional STREQUAL "cpu-only")
+        set(removal_target verify-cpu-only)
+    endif()
+    add_custom_target(${removal_target}
         COMMAND "${CMAKE_COMMAND}"
             "-DNYA_EXCLUDE=${optional}"
             "-DNYA_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
@@ -262,47 +287,12 @@ foreach(optional IN ITEMS rocm mlx optcpp non-c)
             "-DNYA_VULKAN=${NYA_ENABLE_VULKAN}"
             "-DNYA_VULKAN_INCLUDE=${Vulkan_INCLUDE_DIR}"
             "-DNYA_VULKAN_LIBRARY=${Vulkan_LIBRARY}"
-            "-DNYA_BASELINE_BENCH=$<TARGET_FILE:fyodor-bench>"
+            ${baseline_arguments}
             "-DNYA_VERIFY_MODEL=${NYA_VERIFY_MODEL}"
             "-DNYA_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifyWithoutOptional.cmake"
-        DEPENDS fyodor-bench USES_TERMINAL VERBATIM)
+        DEPENDS ${baseline_dependency} USES_TERMINAL VERBATIM)
 endforeach()
-
-add_custom_target(verify-without-cuda
-    COMMAND "${CMAKE_COMMAND}"
-        "-DNYA_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
-        "-DNYA_VERIFY_PARENT=${CMAKE_BINARY_DIR}"
-        "-DNYA_GENERATOR=${CMAKE_GENERATOR}"
-        "-DNYA_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
-        "-DNYA_COMPILER=${CMAKE_C_COMPILER}"
-        "-DNYA_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-        "-DNYA_STANDARD=${NYA_C_STANDARD}"
-        "-DNYA_VULKAN=${NYA_ENABLE_VULKAN}"
-        "-DNYA_VULKAN_INCLUDE=${Vulkan_INCLUDE_DIR}"
-        "-DNYA_VULKAN_LIBRARY=${Vulkan_LIBRARY}"
-        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifyWithoutCuda.cmake"
-    USES_TERMINAL VERBATIM)
-
-if(NYA_CUDA_AVAILABLE)
-    add_custom_target(verify-without-cutlass
-        COMMAND "${CMAKE_COMMAND}"
-            "-DNYA_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
-            "-DNYA_VERIFY_PARENT=${CMAKE_BINARY_DIR}"
-            "-DNYA_GENERATOR=${CMAKE_GENERATOR}"
-            "-DNYA_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
-            "-DNYA_COMPILER=${CMAKE_C_COMPILER}"
-            "-DNYA_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
-            "-DNYA_STANDARD=${NYA_C_STANDARD}"
-            "-DNYA_CUDA_INCLUDE=${NYA_CUDA_INCLUDE_DIR}"
-            "-DNYA_NVRTC_INCLUDE=${NYA_NVRTC_INCLUDE_DIR}"
-            "-DNYA_NVRTC_LIBRARY=${NYA_CUDA_NVRTC_LIBRARY}"
-            "-DNYA_VULKAN=${NYA_ENABLE_VULKAN}"
-            "-DNYA_VULKAN_INCLUDE=${Vulkan_INCLUDE_DIR}"
-            "-DNYA_VULKAN_LIBRARY=${Vulkan_LIBRARY}"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifyWithoutCutlass.cmake"
-        USES_TERMINAL VERBATIM)
-endif()
 
 if(BUILD_TESTING)
     if(NYA_ROCM_AVAILABLE OR NYA_MLX_AVAILABLE)
@@ -394,7 +384,7 @@ if(BUILD_TESTING)
     nya_target_policy(nya-test-attention)
     target_include_directories(nya-test-attention PRIVATE core)
     target_link_libraries(nya-test-attention PRIVATE nya-engine)
-    if(NYA_ENABLE_VULKAN AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_PORTABLE_ATTENTION AND
+    if(NYA_VULKAN_AVAILABLE AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_PORTABLE_ATTENTION AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/vulkan.inc" AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/portable_spv.h")
         add_test(NAME attention-vulkan-portable COMMAND nya-test-attention vulkan)
@@ -414,7 +404,7 @@ if(BUILD_TESTING)
     nya_target_policy(nya-test-borrow)
     target_include_directories(nya-test-borrow PRIVATE core)
     target_link_libraries(nya-test-borrow PRIVATE nya-engine)
-    if(NYA_ENABLE_CUDA)
+    if(NYA_CUDA_AVAILABLE)
         add_test(NAME inference-borrow-cuda COMMAND nya-test-borrow "${nya_fixtures}/pretraining.trained.gguf")
         add_test(NAME inference-borrow-cuda-linear COMMAND nya-test-borrow "${nya_fixtures}/pretraining.trained.gguf")
         set_tests_properties(inference-borrow-cuda-linear PROPERTIES FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=cuda;NYA_CUDA_BATCH=8;NYA_CUDA_RING_KV=0;NYA_TEST_BORROW_LINEAR=1" TIMEOUT 60)
@@ -425,7 +415,7 @@ if(BUILD_TESTING)
     nya_target_policy(nya-test-ffn)
     target_include_directories(nya-test-ffn PRIVATE core)
     target_link_libraries(nya-test-ffn PRIVATE nya-engine)
-    if(NYA_ENABLE_CUDA)
+    if(NYA_CUDA_AVAILABLE)
         add_test(NAME inference-assisted-ffn-cuda COMMAND nya-test-ffn)
         add_test(NAME inference-assisted-ffn-budget COMMAND nya-test-ffn --budget)
         set_tests_properties(inference-assisted-ffn-budget PROPERTIES ENVIRONMENT "NYA_CUDA_MEMORY_MIB=1" SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
@@ -434,7 +424,7 @@ if(BUILD_TESTING)
     nya_target_policy(nya-test-verify)
     target_include_directories(nya-test-verify PRIVATE core)
     target_link_libraries(nya-test-verify PRIVATE nya-engine)
-    if(NYA_ENABLE_CUDA AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_WIDE_VALUE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/wide_value16.cu")
+    if(NYA_CUDA_AVAILABLE AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_WIDE_VALUE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/wide_value16.cu")
         foreach(width 256 512)
             foreach(ring 0 1)
               foreach(batch 2 4)
@@ -448,7 +438,7 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endif()
-    if(NYA_ENABLE_CUDA AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_WIDE_VALUE AND NYA_ENABLE_WIDE_BATCH_SPLIT AND
+    if(NYA_CUDA_AVAILABLE AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_WIDE_VALUE AND NYA_ENABLE_WIDE_BATCH_SPLIT AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/wide_value16.cu" AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/attention/wide_batch_split16.cu")
         foreach(width 256 512)
@@ -476,11 +466,11 @@ if(BUILD_TESTING)
     set_tests_properties(inference-verify-cpu PROPERTIES FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=cpu" TIMEOUT 60)
     add_test(NAME inference-verify-cpu-empty-prefix COMMAND nya-test-verify "${nya_fixtures}/pretraining.trained.gguf" 0)
     set_tests_properties(inference-verify-cpu-empty-prefix PROPERTIES FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=cpu" TIMEOUT 60)
-    if(NYA_ENABLE_VULKAN)
+    if(NYA_VULKAN_AVAILABLE)
         add_test(NAME inference-verify-vulkan COMMAND nya-test-verify "${nya_fixtures}/pretraining.trained.gguf")
         set_tests_properties(inference-verify-vulkan PROPERTIES FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=vulkan" TIMEOUT 60)
     endif()
-    if(NYA_ENABLE_CUDA AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_INTERLEAVED_TWO AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/matvec/interleaved_two.cu")
+    if(NYA_CUDA_AVAILABLE AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_INTERLEAVED_TWO AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/matvec/interleaved_two.cu")
         foreach(batch 1 2 3 4 8)
             foreach(ring 0 1)
                 add_test(NAME inference-verify-cuda-interleaved-two-batch${batch}-ring${ring} COMMAND nya-test-verify "${nya_fixtures}/pretraining.trained.gguf")
@@ -500,7 +490,7 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endif()
-    if(NYA_ENABLE_CUDA AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_INTERLEAVED_REUSE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/matvec/interleaved_reuse.cu")
+    if(NYA_CUDA_AVAILABLE AND NYA_ENABLE_OPTCPP AND NYA_ENABLE_INTERLEAVED_REUSE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../optcpp/matvec/interleaved_reuse.cu")
         foreach(batch 2 3 4 8)
             foreach(ring 0 1)
                 add_test(NAME inference-verify-cuda-interleaved-batch${batch}-ring${ring} COMMAND nya-test-verify "${nya_fixtures}/pretraining.trained.gguf")
@@ -512,7 +502,7 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endif()
-    if(NYA_ENABLE_CUDA)
+    if(NYA_CUDA_AVAILABLE)
         foreach(batch 2 3 4 8)
             foreach(ring 0 1)
                 add_test(NAME inference-verify-cuda-logits-batch${batch}-ring${ring} COMMAND nya-test-verify "${nya_fixtures}/pretraining.trained.gguf")
@@ -791,7 +781,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME validate-http-protocol COMMAND nya-test-server)
     add_test(NAME validate-compute COMMAND nya-test-compute)
-    if(NYA_ENABLE_VULKAN)
+    if(NYA_VULKAN_AVAILABLE)
         add_test(NAME validate-vulkan-compute COMMAND nya-test-compute --vulkan)
         set_tests_properties(validate-vulkan-compute PROPERTIES
             ENVIRONMENT "NYA_COMPUTE=vulkan" SKIP_RETURN_CODE 77 TIMEOUT 60)

@@ -94,9 +94,14 @@ int main(int argc, char **argv)
     double *samples = NULL;
     if (nya_llm_load(path, file_bytes, &c, error, sizeof(error)) != 0) goto cleanup;
     nya_compute_free(c->compute);
-    c->compute = nya_compute_create_for(backend);
-    if (strcmp(backend, nya_compute_name(c->compute))) {
-        snprintf(error, sizeof(error), "requested backend %s is unavailable", backend); goto cleanup;
+    nya_compute_open_status open_status;
+    c->compute = nya_compute_create_for_status(backend, &open_status);
+    if (!c->compute || strcmp(backend, nya_compute_name(c->compute))) {
+        const char *reason = "failed to initialize";
+        if (open_status == NYA_COMPUTE_OPEN_NOT_COMPILED) reason = "was excluded from this build";
+        if (open_status == NYA_COMPUTE_OPEN_UNKNOWN_PROVIDER) reason = "is unknown";
+        if (open_status == NYA_COMPUTE_OPEN_NO_MEMORY) reason = "could not allocate a compute context";
+        snprintf(error, sizeof(error), "requested backend %s %s", backend, reason); goto cleanup;
     }
     size_t capacity = pp > prefix + tg ? pp : prefix + tg;
     if (capacity > c->context_length || c->is_assistant) {
