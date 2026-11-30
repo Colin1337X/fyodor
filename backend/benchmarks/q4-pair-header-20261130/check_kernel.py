@@ -8,9 +8,12 @@ if not __debug__:
     raise SystemExit('Assertions are required')
 out = Path(__file__).resolve().parent
 root = Path.cwd()
-if sys.argv[1:] not in ([], ['--memcheck'], ['--racecheck'], ['--synccheck']):
-    raise SystemExit('Expected no arguments or a sanitizer label')
-destination = out / ((sys.argv[1][2:] + '-oracle.json') if len(sys.argv) == 2 else 'oracle.json')
+args = sys.argv[1:]
+shared_device = args[:1] == ['--shared-device']
+labels = args[1:] if shared_device else args
+if labels not in ([], ['--memcheck'], ['--racecheck'], ['--synccheck']):
+    raise SystemExit('Expected [--shared-device] [--memcheck|--racecheck|--synccheck]')
+destination = out / '-'.join([arg[2:] for arg in args] + ['oracle.json'])
 if destination.exists():
     raise SystemExit('Refusing to overwrite numerical evidence')
 pending = out.parent / 'qkv-input-reuse-20261114/model-memcheck-short/result.json'
@@ -31,7 +34,8 @@ for path, key in proofs:
     input_hashes[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
 sys.path.insert(0, str(out.parent / 'gemma4-qkv-20261029'))
 import environment
-if any(not environment.desktop_identity_allowed(p) for p in environment.snapshot()['processes']):
+snapshot = environment.snapshot()
+if not shared_device and any(not environment.desktop_identity_allowed(p) for p in snapshot['processes']):
     raise SystemExit('Another GPU workload remains')
 paths = [root / 'CUDA' / n for n in ('matvec.cu', 'gemm.cu', 'resident.cu')]
 paths += [root / 'optcpp/matvec' / n for n in ('small_batch.cu', 'small_batch_reuse.cu',
@@ -57,7 +61,8 @@ bits = [0, 0x8000, 1, 0x8001, 0x03ff, 0x83ff, 0x0400, 0x8400,
 cases = [(k, n, None, 'random') for k, n in shapes]
 cases += [(256, 17, (d, m), 'random') for d in bits for m in bits]
 cases += [(256, 17, None, p) for p in ('zero', 'one', 'alternating', 'subnormal', 'large', 'impulse')]
-result = dict(passed=False, accepted_benchmark=False, cases=[], rejection_cases=[],
+result = dict(passed=False, accepted_benchmark=False, shared_device=shared_device,
+              initial_utilization=snapshot['utilization'], cases=[], rejection_cases=[],
               numerical_contract='absolute error <= 2e-6 * sum(abs(double products)) + 1e-6',
               bitwise_equivalence_required=True, source_sha256=hashlib.sha256(source).hexdigest(),
               options=[v.decode() for v in opts])
