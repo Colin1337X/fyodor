@@ -19,8 +19,12 @@ static int worker(void *argument)
 int main(int argc,char **argv)
 {
     if (argc==2 && !strcmp(argv[1],"--unavailable")) {
-        nya_compute_context *c=nya_compute_create();
-        CHECK(!c && !strcmp(nya_compute_name(c),"cpu")); return 0;
+        nya_compute_open_status status;
+        const char *provider = getenv("NYA_COMPUTE");
+        CHECK(nya_compute_backend_compiled(provider));
+        nya_compute_context *c = nya_compute_create_for_status(provider, &status);
+        CHECK(!c && status == NYA_COMPUTE_OPEN_INIT_FAILED);
+        CHECK(!strcmp(nya_compute_name(c), "cpu")); return 0;
     }
     CHECK(argc==3);
     const char *provider=argv[1];

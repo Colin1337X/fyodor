@@ -10,6 +10,18 @@ typedef struct nya_compute_context nya_compute_context;
 typedef enum nya_backend_type { NYA_BACKEND_CPU, NYA_BACKEND_CUDA, NYA_BACKEND_VULKAN, NYA_BACKEND_ROCM, NYA_BACKEND_MLX } nya_backend_type;
 enum { NYA_COMPUTE_MATVEC = 1U, NYA_COMPUTE_QUANTIZED = 2U, NYA_COMPUTE_RESIDENT = 4U,
        NYA_COMPUTE_MATMUL = 8U };
+/* Additional operation bits returned by nya_compute_backend_features. */
+enum { NYA_COMPUTE_ATTENTION = 16U, NYA_COMPUTE_FFN = 32U,
+       NYA_COMPUTE_PREFILL = 64U, NYA_COMPUTE_VERIFY = 128U,
+       NYA_COMPUTE_REWIND = 256U, NYA_COMPUTE_BORROW = 512U,
+       NYA_COMPUTE_READ_KV = 1024U };
+typedef enum nya_compute_open_status {
+    NYA_COMPUTE_OPEN_READY,
+    NYA_COMPUTE_OPEN_UNKNOWN_PROVIDER,
+    NYA_COMPUTE_OPEN_NOT_COMPILED,
+    NYA_COMPUTE_OPEN_NO_MEMORY,
+    NYA_COMPUTE_OPEN_INIT_FAILED
+} nya_compute_open_status;
 typedef struct nya_compute_stats {
     size_t weights_bytes, kv_bytes, scratch_bytes, prefill_batch;
     size_t external_matmul_bytes; /* included in scratch_bytes, never additive */
@@ -93,6 +105,15 @@ nya_compute_context *nya_compute_create(void);
  * unavailable hardware or initialization failure. A CPU handle owns SIMD
  * dispatch and a worker pool; NULL remains the scalar-reference fallback. */
 nya_compute_context *nya_compute_create_for(const char *provider);
+/* Same explicit selection and ownership as create_for. If status is non-NULL,
+ * report why no context was returned. INIT_FAILED covers provider startup
+ * failure, including unavailable runtime libraries or hardware. */
+nya_compute_context *nya_compute_create_for_status(const char *provider,
+    nya_compute_open_status *status);
+/* Compiled inference operations for a named provider, or zero if absent.
+ * This query does not initialize the provider. Individual operations can
+ * still decline a device, model, shape, storage type or runtime option. */
+unsigned nya_compute_backend_features(const char *provider);
 int nya_compute_backend_known(const char *provider);
 int nya_compute_backend_compiled(const char *provider);
 /* Assisted providers own a context cache rather than a resident transformer

@@ -12,7 +12,8 @@ struct nya_llm_context;
 typedef struct nya_backend_interface {
     nya_backend_type type;
     const char *name;
-    unsigned capabilities;
+    unsigned capabilities; /* Existing context flags. Extra compiled features
+                              are inferred from the optional callbacks. */
     void *(*create)(void);
     void (*destroy)(void *);
     int (*active)(const void *);
