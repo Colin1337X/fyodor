@@ -17,3 +17,8 @@ cmake -S . -B build-cpu -DCMAKE_BUILD_TYPE=Release
 cmake --build build-cpu --config Release --parallel
 ctest --test-dir build-cpu -C Release --output-on-failure
 ```
+
+---
+support me:
+
+XMR: `84tKeiZnQmR5wyrL7DDnbTNmZcCQTDmrnjVjc9agtBeTAmHedC7B7beh3JtQb7vT1qbWtqjspUZfSc3LUDeXHShe4hSuddT`
