@@ -1,0 +1,674 @@
+{
+  "mode": "hardware",
+  "selected_gate": "UNVERIFIED",
+  "reference_gate": "UNVERIFIED",
+  "model": "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf",
+  "configs": {
+    "stock": {
+      "engine": "llama-stock",
+      "folder": "stock/bin",
+      "kv": "f16",
+      "page": 0,
+      "compute": "cpu",
+      "binary_sha256": "e66620e067e961e7c733eb84dc3c308a2eb8b1be788f40ef4fe7236922f9bc1b",
+      "libraries": {
+        "ggml-base.dll": "ee3003a3cfc0a497281086b5719f7f61b94f658589b6a9e7acfd553cd3ff52ea",
+        "ggml-cpu.dll": "4630ece8f21396d86a34f082b0e87d60bcd4a245280951cc6fb5caed8d6a17a7",
+        "ggml.dll": "7af7b354ed6de4ec3d4abd17e6c66e4ecfeda8168a54e44cfa8ed29dc0f8612b",
+        "libllama.dll": "ae0858f941d59afd9ccd0793e73ee74ea2ff79e5739d3e78129ff55bc0c4341b"
+      }
+    },
+    "fork-off": {
+      "engine": "llama-fyodor",
+      "folder": "fork/bin",
+      "kv": "f16",
+      "page": 0,
+      "compute": "cpu",
+      "binary_sha256": "de0a799cf783bd645d4d59556de216e68a5ea80ed9756327cf8a208181b8d133",
+      "libraries": {
+        "ggml-base.dll": "57486c90e419567bfc5487aec599584f2ea29de6de6bea817726c512260c7adb",
+        "ggml-cpu.dll": "577d313804fc9a26aa7f0e7f79171f7e9d18735c613208ab81cab7028d5cee56",
+        "ggml.dll": "5e8faf13b13992f387fa26b67df4e304331953f4df93544f0ad193310208042b",
+        "libllama.dll": "cd155b34c1475cadba41a8bbbe5257ef10ff39a4921511720c9ff1ae8d2fe134"
+      }
+    },
+    "fork-paged": {
+      "engine": "llama-fyodor",
+      "folder": "fork/bin",
+      "kv": "f16",
+      "page": 32,
+      "compute": "cpu",
+      "binary_sha256": "de0a799cf783bd645d4d59556de216e68a5ea80ed9756327cf8a208181b8d133",
+      "libraries": {
+        "ggml-base.dll": "57486c90e419567bfc5487aec599584f2ea29de6de6bea817726c512260c7adb",
+        "ggml-cpu.dll": "577d313804fc9a26aa7f0e7f79171f7e9d18735c613208ab81cab7028d5cee56",
+        "ggml.dll": "5e8faf13b13992f387fa26b67df4e304331953f4df93544f0ad193310208042b",
+        "libllama.dll": "cd155b34c1475cadba41a8bbbe5257ef10ff39a4921511720c9ff1ae8d2fe134"
+      }
+    },
+    "native": {
+      "engine": "nya",
+      "folder": "c23",
+      "kv": "f32",
+      "page": 0,
+      "compute": "cpu",
+      "binary_sha256": "265b3e2d9ab821966e59e2d07bb88357755dbbdc7a686ad44af33c45e7b5d64e"
+    },
+    "native-paged": {
+      "engine": "nya",
+      "folder": "c23",
+      "kv": "f32",
+      "page": 32,
+      "compute": "cpu",
+      "binary_sha256": "265b3e2d9ab821966e59e2d07bb88357755dbbdc7a686ad44af33c45e7b5d64e"
+    }
+  },
+  "hardware": {
+    "os": "Microsoft Windows 11 Pro",
+    "cpu": "AMD Ryzen 5 9600X 6-Core Processor             ",
+    "logical_processors": 6,
+    "dimms": [
+      {
+        "Capacity": 17179869184,
+        "ConfiguredClockSpeed": 6000,
+        "Speed": 4800,
+        "SMBIOSMemoryType": 34,
+        "BankLabel": "P0 CHANNEL A"
+      },
+      {
+        "Capacity": 17179869184,
+        "ConfiguredClockSpeed": 6000,
+        "Speed": 4800,
+        "SMBIOSMemoryType": 34,
+        "BankLabel": "P0 CHANNEL B"
+      }
+    ],
+    "gpu_fields": "name,driver_version,memory.total,memory.free,display_active,pcie.link.gen.current,pcie.link.width.current,clocks.sm,clocks.mem,power.limit,power.draw,utilization.gpu",
+    "gpu_snapshot": "NVIDIA GeForce RTX 5060 Ti, 617.42, 16311, 13245, Enabled, 5, 8, 2647, 13801, 180.00, 24.90, 16",
+    "memory_channels": "unverified"
+  },
+  "sizes": [
+    512,
+    32768,
+    65536
+  ],
+  "sampler": "greedy, lowest ID wins ties, fixed-length continuation including EOS",
+  "seed": 42,
+  "warmups": 1,
+  "repetitions": 5,
+  "outputs": 512,
+  "lookahead": 32,
+  "started": "2026-12-17T12:54:36.487032+00:00",
+  "attempts": [],
+  "inputs": [],
+  "blockers": [
+    "Free RAM is below the CPU FP16 working set. The CPU controls cannot run safely.",
+    "Even the combined free RAM and VRAM are below weights, active FP16 KV and reserve.",
+    "Supply independent held-out workloads with --suite."
+  ],
+  "fyodor_revision": "0d06246fcf2ad30d271da49657ded259ae57610e",
+  "fork_base": "0c4e8c850d34eaa7e6db4760ed764a3ade667f28",
+  "model_sha256": "71667f9e601a4b914a98425c59150b731f6e15d260d661dbd1f1ee07469fc7db",
+  "plans": {
+    "dense": {
+      "version": 1,
+      "ok": true,
+      "engine": "nya",
+      "compute": "cpu",
+      "architecture": "gemma4",
+      "name": "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf",
+      "quantization": "Q4_K + Q6_K",
+      "context_limit": 262144,
+      "context_length": 66080,
+      "local_layers": 50,
+      "global_layers": 10,
+      "window": 1024,
+      "page_size": 0,
+      "kv_type": "f32",
+      "file_bytes": 18687062176,
+      "weights_bytes": 18671229168,
+      "kv_bytes": 119092019200,
+      "active_kv_bytes": 12504268800,
+      "scratch_bytes": 16144640,
+      "vocabulary": 262144,
+      "tensors": 833,
+      "q4_k_bytes": 14213283840,
+      "q6_k_bytes": 4452618240,
+      "ram": {
+        "weights": 18671229168,
+        "kv": 119092019200,
+        "scratch": 16144640,
+        "overhead": 65117418,
+        "reserve": 536870912,
+        "free": 7629942784,
+        "total": 33410097152,
+        "required": 138381381338
+      },
+      "vram": {
+        "weights": 0,
+        "kv": 0,
+        "scratch": 0,
+        "overhead": 0,
+        "reserve": 0,
+        "free": 13911896064,
+        "total": 17103323136,
+        "required": 0
+      },
+      "supported": true,
+      "fit": false,
+      "reason": "The estimated working set exceeds free RAM. Free memory or preview a smaller capacity."
+    },
+    "paged": {
+      "version": 1,
+      "ok": true,
+      "engine": "nya",
+      "compute": "cpu",
+      "architecture": "gemma4",
+      "name": "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf",
+      "quantization": "Q4_K + Q6_K",
+      "context_limit": 262144,
+      "context_length": 66080,
+      "local_layers": 50,
+      "global_layers": 10,
+      "window": 1024,
+      "page_size": 32,
+      "kv_type": "f32",
+      "file_bytes": 18687062176,
+      "weights_bytes": 18671229168,
+      "kv_bytes": 14181990400,
+      "active_kv_bytes": 12504268800,
+      "scratch_bytes": 16144640,
+      "vocabulary": 262144,
+      "tensors": 833,
+      "q4_k_bytes": 14213283840,
+      "q6_k_bytes": 4452618240,
+      "ram": {
+        "weights": 18671229168,
+        "kv": 14181990400,
+        "scratch": 16144640,
+        "overhead": 65117418,
+        "reserve": 536870912,
+        "free": 7783112704,
+        "total": 33410097152,
+        "required": 33471352538
+      },
+      "vram": {
+        "weights": 0,
+        "kv": 0,
+        "scratch": 0,
+        "overhead": 0,
+        "reserve": 0,
+        "free": 13911896064,
+        "total": 17103323136,
+        "required": 0
+      },
+      "supported": true,
+      "fit": false,
+      "reason": "The estimated working set exceeds free RAM. Free memory or preview a smaller capacity."
+    },
+    "resident": {
+      "version": 1,
+      "ok": true,
+      "engine": "nya",
+      "compute": "cuda",
+      "architecture": "gemma4",
+      "name": "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf",
+      "quantization": "Q4_K + Q6_K",
+      "context_limit": 262144,
+      "context_length": 66080,
+      "local_layers": 50,
+      "global_layers": 10,
+      "window": 1024,
+      "page_size": 0,
+      "kv_type": "f32",
+      "file_bytes": 18687062176,
+      "weights_bytes": 18671229168,
+      "kv_bytes": 119092019200,
+      "active_kv_bytes": 12504268800,
+      "scratch_bytes": 4528167168,
+      "vocabulary": 262144,
+      "tensors": 833,
+      "q4_k_bytes": 14213283840,
+      "q6_k_bytes": 4452618240,
+      "ram": {
+        "weights": 18671229168,
+        "kv": 119092019200,
+        "scratch": 16144640,
+        "overhead": 65117418,
+        "reserve": 536870912,
+        "free": 7758348288,
+        "total": 33410097152,
+        "required": 138381381338
+      },
+      "vram": {
+        "weights": 18671229168,
+        "kv": 119092019200,
+        "scratch": 4512022528,
+        "overhead": 67108864,
+        "reserve": 1392238182,
+        "free": 13922381824,
+        "total": 17103323136,
+        "required": 143734617942
+      },
+      "supported": true,
+      "fit": false,
+      "reason": "The resident estimate exceeds free VRAM. Preview CPU placement."
+    },
+    "companion": {
+      "version": 1,
+      "ok": true,
+      "engine": "llama-fyodor",
+      "compute": "cpu",
+      "architecture": "gemma4",
+      "name": "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf",
+      "quantization": "Q4_K + Q6_K",
+      "context_limit": 262144,
+      "context_length": 66080,
+      "local_layers": 50,
+      "global_layers": 10,
+      "window": 1024,
+      "page_size": 32,
+      "kv_type": "f16",
+      "file_bytes": 18687062176,
+      "weights_bytes": 18671229168,
+      "kv_bytes": 6689914880,
+      "active_kv_bytes": 6252134400,
+      "scratch_bytes": 182278400,
+      "vocabulary": 262144,
+      "tensors": 833,
+      "q4_k_bytes": 14213283840,
+      "q6_k_bytes": 4452618240,
+      "ram": {
+        "weights": 18671229168,
+        "kv": 6689914880,
+        "scratch": 182278400,
+        "overhead": 182557930,
+        "reserve": 536870912,
+        "free": 7727845376,
+        "total": 33410097152,
+        "required": 26262851290
+      },
+      "vram": {
+        "weights": 0,
+        "kv": 0,
+        "scratch": 0,
+        "overhead": 0,
+        "reserve": 0,
+        "free": 13922381824,
+        "total": 17103323136,
+        "required": 0
+      },
+      "supported": true,
+      "fit": false,
+      "reason": "The estimated working set exceeds free RAM. Free memory or preview a smaller capacity."
+    }
+  },
+  "template_probe_sha256": {
+    "stock": "5ab46e704955a9eabd043e72c936c839e480e04d562ed15b919bc65937827eab",
+    "native": "5ab46e704955a9eabd043e72c936c839e480e04d562ed15b919bc65937827eab",
+    "fork-off": "5ab46e704955a9eabd043e72c936c839e480e04d562ed15b919bc65937827eab"
+  },
+  "minimum_working_bytes": 25460234480,
+  "summary": [
+    {
+      "config": "stock",
+      "workload": "prose",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "stock",
+      "workload": "prose",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "stock",
+      "workload": "prose",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "stock",
+      "workload": "code",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "stock",
+      "workload": "code",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "stock",
+      "workload": "code",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "stock",
+      "workload": "retrieval",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "stock",
+      "workload": "retrieval",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "stock",
+      "workload": "retrieval",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "fork-off",
+      "workload": "prose",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-off",
+      "workload": "prose",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-off",
+      "workload": "prose",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "fork-off",
+      "workload": "code",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-off",
+      "workload": "code",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-off",
+      "workload": "code",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "fork-off",
+      "workload": "retrieval",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-off",
+      "workload": "retrieval",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-off",
+      "workload": "retrieval",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "prose",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "prose",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "prose",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "code",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "code",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "code",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "retrieval",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "retrieval",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "fork-paged",
+      "workload": "retrieval",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "native",
+      "workload": "prose",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native",
+      "workload": "prose",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native",
+      "workload": "prose",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "native",
+      "workload": "code",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native",
+      "workload": "code",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native",
+      "workload": "code",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "native",
+      "workload": "retrieval",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native",
+      "workload": "retrieval",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native",
+      "workload": "retrieval",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "native-paged",
+      "workload": "prose",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native-paged",
+      "workload": "prose",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native-paged",
+      "workload": "prose",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "native-paged",
+      "workload": "code",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native-paged",
+      "workload": "code",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native-paged",
+      "workload": "code",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    },
+    {
+      "config": "native-paged",
+      "workload": "retrieval",
+      "size": 512,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native-paged",
+      "workload": "retrieval",
+      "size": 32768,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Context diagnostic"
+    },
+    {
+      "config": "native-paged",
+      "workload": "retrieval",
+      "size": 65536,
+      "status": "UNVERIFIED",
+      "trials": 0,
+      "reason": "Insufficient trials"
+    }
+  ]
+}

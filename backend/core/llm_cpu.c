@@ -1,5 +1,8 @@
 #include "llm_internal.h"
+#include "fyodor_decode.h"
+#include "placement.h"
 #include "runtime.h"
+#include "turboquant.h"
 
 #include <float.h>
 #include <math.h>
@@ -18,6 +21,14 @@ typedef struct nya_llm_run_state {
     float *query;
     float *attention;
     float *logits;
+    fy_pages **pages;
+    uint32_t page_size, page_layers;
+    int paged_verify;
+    size_t paged_kv_bytes;
+    unsigned long long paged_calls, paged_256, paged_512;
+    nya_turboquant_cache **turboquant;
+    size_t turboquant_layers;
+    unsigned turboquant_bits;
     float *key_cache;
     float *value_cache;
     float *rope_frequencies;
@@ -35,11 +46,21 @@ typedef struct nya_llm_run_state {
     size_t layer_begin, layer_end, attention_extent;
     int prepare_kv_only;
     nya_compute_plan *device_plan;
+    nya_compute_context *decode_ffn;
+    uint32_t ffn_layers;
+    uint64_t ffn_bytes, ffn_calls;
+    int decoding;
     uint32_t *device_tokens;
     int reference_only;
     float *prefill_buffers[6];
     size_t prefill_batch;
+    const nya_generation_stream *stream;
 } nya_llm_run_state;
+
+static int nya_llm_cancelled(const nya_generation_stream *stream)
+{
+    return stream && stream->cancelled && stream->cancelled(stream->user);
+}
 
 /* Sampling candidates are sorted from greatest to least probability. */
 typedef struct nya_llm_probability {
@@ -124,6 +145,46 @@ static int nya_llm_softmax(float *values, size_t length)
     return 0;
 }
 
+uint32_t nya_llm_page_size(void)
+{
+    const char *setting = getenv("NYA_PAGE_SIZE");
+    if (!setting || !*setting || !strcmp(setting, "0")) return 0;
+    if (!strcmp(setting, "16")) return 16;
+    if (!strcmp(setting, "32")) return 32;
+    if (!strcmp(setting, "64")) return 64;
+    return UINT32_MAX;
+}
+
+uint32_t nya_llm_prefill_batch(size_t capacity)
+{
+    size_t batch = 32;
+    const char *setting = getenv("NYA_CPU_BATCH");
+    if (setting) {
+        char *end;
+        unsigned long n = strtoul(setting, &end, 10);
+        batch = setting[0] >= '1' && setting[0] <= '9' && !*end && n <= 512 ? (size_t)n : 0;
+    }
+    return (uint32_t)(batch < capacity ? batch : capacity);
+}
+
+static int nya_llm_allocate_pages(const nya_llm_context *c, uint32_t capacity, nya_llm_run_state *s)
+{
+    s->page_layers = c->block_count;
+    s->pages = calloc(s->page_layers, sizeof(*s->pages));
+    if (!s->pages) return -1;
+    for (uint32_t i = 0; i < s->page_layers; ++i) {
+        const nya_llm_layer *w = &c->layers[i];
+        if (w->kv_source != i) continue;
+        fy_page_spec spec = {sizeof(spec), FY_DECODE_ABI, capacity, w->sliding_window,
+            s->page_size, nya_llm_prefill_batch(capacity), w->head_dimension, w->kv_head_count, 0};
+        if (fy_pages_create(&spec, &s->pages[i])) return -1;
+        uint64_t bytes = fy_pages_bytes(s->pages[i]);
+        if (bytes > SIZE_MAX - s->paged_kv_bytes) return -1;
+        s->paged_kv_bytes += (size_t)bytes;
+    }
+    return 0;
+}
+
 /* Allocate every mutable buffer from model dimensions and this request's sequence. */
 static int nya_llm_state_create(
     const nya_llm_context *context,
@@ -143,6 +204,39 @@ static int nya_llm_state_create(
     size_t index;
 
     memset(state, 0, sizeof(*state));
+    const char *kv = getenv("NYA_KV_TYPE");
+    state->page_size = context->is_assistant ? 0 : nya_llm_page_size();
+    if (state->page_size == UINT32_MAX || (state->page_size &&
+        (strcmp(nya_compute_name(context->compute), "cpu") || (kv && *kv && strcmp(kv, "f32"))))) {
+        nya_llm_cpu_error(error, error_capacity, "NYA_PAGE_SIZE requires 16, 32 or 64 and CPU F32 KV, or 0 to disable paging");
+        return -1;
+    }
+    if (kv && *kv && strcmp(kv,"f32")) {
+        if (!strcmp(kv,"turboquant3")) state->turboquant_bits=3;
+        else if (!strcmp(kv,"turboquant4")) state->turboquant_bits=4;
+        else { nya_llm_cpu_error(error,error_capacity,"unsupported NYA_KV_TYPE"); return -1; }
+        if (strcmp(nya_compute_name(context->compute),"cpu") || context->is_assistant) {
+            nya_llm_cpu_error(error,error_capacity,"TurboQuant currently requires the CPU text backend; resident GPU and MTP are unsupported");return -1;
+        }
+        state->turboquant_layers=context->block_count;
+        state->turboquant=calloc(context->block_count,sizeof(*state->turboquant));
+        if (!state->turboquant) return -1;
+        for (size_t layer=0;layer<context->block_count;++layer) {
+            const nya_llm_layer *w=&context->layers[layer];
+            if (w->kv_source!=layer) continue;
+            state->turboquant[layer]=nya_turboquant_create(w->head_dimension,w->kv_head_count,
+                sequence_capacity,state->turboquant_bits,UINT64_C(0x66796f646f72)+layer);
+            if (!state->turboquant[layer]) {
+                nya_llm_cpu_error(error,error_capacity,"TurboQuant cache allocation or shape unsupported (head width 32..512)");return -1;
+            }
+        }
+    }
+    if (!state->turboquant && !context->is_assistant &&
+        nya_plan_admit(context, sequence_capacity, error, error_capacity) != 0) return -1;
+    if (state->page_size && nya_llm_allocate_pages(context, (uint32_t)sequence_capacity, state)) {
+        nya_llm_cpu_error(error, error_capacity, "Paged CPU KV allocation failed or head width exceeds 512");
+        return -1;
+    }
     dimension = context->embedding_length;
     hidden = context->maximum_hidden_length;
     vocabulary = context->tokenizer.vocabulary_size;
@@ -152,7 +246,7 @@ static int nya_llm_state_create(
             rope_pairs = context->layers[index].head_dimension / 2;
     if (sequence_capacity == 0 ||
         nya_llm_cpu_product(sequence_capacity, sizeof(float), &attention_bytes) != 0 ||
-        nya_llm_cpu_product(context->cache_width, sequence_capacity, &cache_count) != 0 ||
+        nya_llm_cpu_product(state->pages ? 0 : context->cache_width, state->turboquant ? 1 : sequence_capacity, &cache_count) != 0 ||
         nya_llm_cpu_product(cache_count, sizeof(float), &cache_bytes) != 0 ||
         dimension > SIZE_MAX / sizeof(float) || hidden > SIZE_MAX / sizeof(float) ||
         vocabulary > SIZE_MAX / sizeof(float)) {
@@ -233,21 +327,23 @@ static int nya_llm_state_create(
        the complete reference path rather than falling back matrix by matrix. */
     const char *reference = getenv("NYA_INFERENCE_REFERENCE");
     state->reference_only = reference != NULL && strcmp(reference, "1") == 0;
-    if (!state->reference_only && (nya_compute_capabilities(context->compute) & NYA_COMPUTE_RESIDENT)) {
+    if (!state->turboquant && !state->reference_only && (nya_compute_capabilities(context->compute) & NYA_COMPUTE_RESIDENT)) {
         state->device_tokens = malloc(sequence_capacity * sizeof(uint32_t));
         if (state->device_tokens != NULL)
             state->device_plan = nya_compute_plan_create(context->compute, context, sequence_capacity);
         if (state->device_plan == NULL) state->reference_only = 1;
     }
-    if (!state->reference_only && !state->device_plan &&
+    /* The GPU admission included host replay buffers, but excluded file-backed
+       weights. Before changing placement check the CPU working set as well. */
+    if (state->reference_only && !context->is_assistant && strcmp(nya_compute_name(context->compute),"cpu")) {
+        nya_llm_context cpu = *context;
+        cpu.compute = NULL;
+        if (nya_plan_admit(&cpu,sequence_capacity,error,error_capacity)) return -1;
+    }
+    if (!state->turboquant && !state->reference_only && !state->device_plan &&
         (nya_compute_capabilities(context->compute) & NYA_COMPUTE_MATMUL) &&
         !context->is_assistant && !context->expert_count && !context->per_layer_embedding_length) {
-        size_t batch = 32;
-        const char *setting = getenv("NYA_CPU_BATCH");
-        if (setting) { char *end; unsigned long n = strtoul(setting, &end, 10);
-            batch = setting[0] >= '1' && setting[0] <= '9' && !*end && n <= 512 ? (size_t)n : 0;
-        }
-        if (batch > sequence_capacity) batch = sequence_capacity;
+        size_t batch = nya_llm_prefill_batch(sequence_capacity);
         size_t q = context->maximum_query_length;
         size_t widths[] = {dimension, dimension > q ? dimension : q, dimension, q, hidden, hidden};
         state->prefill_batch = batch;
@@ -261,6 +357,22 @@ static int nya_llm_state_create(
         /* Allocation failure selects token steps. Any partial allocations remain
            owned by the state and are released by the common destructor. */
     }
+    const char *batch_verify = getenv("NYA_SPECULATIVE_BATCH");
+    state->paged_verify = state->pages && state->prefill_batch > 1 &&
+        batch_verify && !strcmp(batch_verify, "1");
+    if (!context->is_assistant && nya_plan_ffn_layers(context,&state->ffn_layers,&state->ffn_bytes)) {
+        nya_llm_cpu_error(error,error_capacity,"Invalid NYA_DECODE_FFN_LAYERS for this model");
+        return -1;
+    }
+    if (state->ffn_layers) {
+        const char *enabled = getenv("NYA_CUDA_ASSISTED_FFN");
+        if (!enabled || strcmp(enabled,"1") || state->turboquant || state->reference_only ||
+            strcmp(nya_compute_name(context->compute),"cpu") ||
+            !(state->decode_ffn = nya_compute_create_for("cuda"))) {
+            nya_llm_cpu_error(error,error_capacity,"FFN split needs CPU F32, available CUDA and NYA_CUDA_ASSISTED_FFN=1");
+            return -1;
+        }
+    }
     return 0;
 }
 
@@ -268,6 +380,7 @@ static int nya_llm_state_create(
 static void nya_llm_state_free(nya_llm_run_state *state)
 {
     nya_compute_plan_free(state->device_plan);
+    nya_compute_free(state->decode_ffn);
     free(state->device_tokens);
     for (size_t i = 0; i < 6; ++i) free(state->prefill_buffers[i]);
     free(state->activation);
@@ -278,6 +391,10 @@ static void nya_llm_state_free(nya_llm_run_state *state)
     free(state->query);
     free(state->attention);
     free(state->logits);
+    for (uint32_t i = 0; state->pages && i < state->page_layers; ++i) fy_pages_free(state->pages[i]);
+    free(state->pages);
+    for (size_t i=0;state->turboquant && i<state->turboquant_layers;++i) nya_turboquant_free(state->turboquant[i]);
+    free(state->turboquant);
     free(state->key_cache);
     free(state->value_cache);
     free(state->rope_frequencies);
@@ -464,16 +581,19 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
     if (s->layer_input != NULL) memcpy(s->activation, s->layer_input, d * sizeof(float));
     size_t layer_end = s->layer_end == 0 ? c->block_count : s->layer_end;
     for (size_t layer = s->layer_begin; layer < layer_end; ++layer) {
+        if (nya_llm_cancelled(s->stream)) return -1;
         const nya_llm_layer *w = &c->layers[layer];
         size_t hd = w->head_dimension, heads = w->head_count, kv_heads = w->kv_head_count;
         size_t qdim = heads * hd, kvdim = kv_heads * hd, h = w->hidden_length;
-        size_t offset = w->cache_offset * s->sequence_capacity;
+        fy_pages *pages = s->pages ? s->pages[w->kv_source] : NULL;
+        size_t offset = pages ? 0 : w->cache_offset * (s->turboquant ? 1 : s->sequence_capacity);
         const float *read_keys = s->key_cache, *read_values = s->value_cache;
         size_t attention_end = position;
         if (w->sliding_window != 0 && s->attention_extent > position) attention_end = s->attention_extent;
         if (c->is_assistant) {
             const nya_llm_layer *source = &target->layers[s->mtp_sources[layer]];
-            offset = source->cache_offset * target_state->sequence_capacity;
+            pages = target_state->pages ? target_state->pages[s->mtp_sources[layer]] : NULL;
+            offset = pages ? 0 : source->cache_offset * target_state->sequence_capacity;
             read_keys = target_state->key_cache;
             read_values = target_state->value_cache;
             attention_end = cache_length - 1;
@@ -482,8 +602,8 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
         const float *co = s->rope_cosines + rope_offset, *si = s->rope_sines + rope_offset;
         /* Do not even form out-of-bounds pointers into the assistant's empty
            KV allocation: pointer arithmetic beyond an object is itself UB. */
-        float *key = c->is_assistant ? NULL : s->key_cache + offset + position * kvdim;
-        float *value = c->is_assistant ? NULL : s->value_cache + offset + position * kvdim;
+        float *key = c->is_assistant || pages ? NULL : s->key_cache + offset + (s->turboquant ? 0 : position * kvdim);
+        float *value = c->is_assistant || pages ? NULL : s->value_cache + offset + (s->turboquant ? 0 : position * kvdim);
         /* Gemma's vision overlay extends the causal upper boundary to the end
            of this image; the local window supplies only the lower boundary.
            MTP instead reads the final window of its fixed borrowed prefix. */
@@ -495,6 +615,10 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
         nya_llm_matvec(c->compute, s->query, w->query, s->normalized, d, qdim);
         if (c->is_gemma) nya_llm_head_norm(s->query, heads, hd, w->query_norm, c->norm_epsilon);
         if (w->kv_source == layer) {
+            /* A rejected speculative suffix is unreachable before its first
+               replacement projection. Sharing layers borrow the owner's rows. */
+            if (pages && ((fy_pages_length(pages) != position &&
+                fy_pages_rewind(pages, (uint32_t)position)) || fy_pages_append(pages, &key, &value))) return -1;
             nya_llm_matvec(c->compute, key, w->key, s->normalized, d, kvdim);
             if (w->value != NULL) nya_llm_matvec(c->compute, value, w->value, s->normalized, d, kvdim);
             else memcpy(value, key, kvdim * sizeof(float));
@@ -504,6 +628,8 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
                 nya_llm_gemma_rope(key, kv_heads, hd, co, si);
             } else nya_llm_rope(key, kv_heads, hd, co, si);
         }
+        if (s->turboquant && w->kv_source==layer &&
+            nya_turboquant_store(s->turboquant[layer],position,key,value)) return -1;
         if (s->prepare_kv_only) continue;
         if (c->is_gemma) nya_llm_gemma_rope(s->query, heads, hd, co, si);
         else nya_llm_rope(s->query, heads, hd, co, si);
@@ -511,8 +637,26 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
             s->sequence_capacity,attention_end,w->sliding_window,c->is_gemma ? 1 : 1/sqrtf((float)hd)};
         /* Multimodal bidirectional spans and borrowed MTP prefixes have
            different window anchors from the causal backend descriptor. */
-        int attention_ready = !s->reference_only && !c->is_assistant && attention_end == position &&
+        int attention_ready = !pages && !s->turboquant && !s->reference_only && !c->is_assistant && attention_end == position &&
             !nya_compute_attention_f32(c->compute,&attention);
+        if (pages) {
+            if (fy_pages_attention(pages, (uint32_t)first, (uint32_t)(attention_end + 1),
+                s->query, s->normalized, w->head_count, attention.scale)) return -1;
+            s->paged_calls += heads;
+            if (hd == 256) s->paged_256 += heads;
+            if (hd == 512) s->paged_512 += heads;
+            attention_ready = 1;
+        }
+        if(c->is_assistant && target_state->device_plan) {
+            if(nya_compute_plan_borrow_attention(target_state->device_plan,s->mtp_sources[layer],cache_length,
+                s->query,heads,w->sliding_window,s->normalized,qdim)) return -1;
+            attention_ready=1;
+        }
+        if (s->turboquant) {
+            if (nya_turboquant_attention(s->turboquant[w->kv_source],s->query,heads,position,
+                    w->sliding_window,attention.scale,s->normalized)) return -1;
+            attention_ready=1;
+        }
         if (!attention_ready)
         for (size_t head = 0; head < heads; ++head) {
             const float *query = s->query + head * hd;
@@ -537,10 +681,19 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
         if (c->is_gemma) nya_llm_rms_norm(s->residual, s->residual, w->attention_post_norm, d, c->norm_epsilon);
         for (size_t j = 0; j < d; ++j) s->activation[j] += s->residual[j];
         nya_llm_rms_norm(s->normalized, s->activation, w->feed_forward_norm, d, c->norm_epsilon);
-        nya_llm_matvec(c->compute, s->feed_forward_gate, w->feed_forward_gate, s->normalized, d, h);
-        nya_llm_matvec(c->compute, s->feed_forward_up, w->feed_forward_up, s->normalized, d, h);
-        nya_llm_gated_activation(s->feed_forward_gate, s->feed_forward_up, h, c->is_gemma);
-        nya_llm_matvec(c->compute, s->residual, w->feed_forward_down, s->feed_forward_gate, h, d);
+        nya_compute_ffn ffn={w->feed_forward_gate->data,w->feed_forward_up->data,w->feed_forward_down->data,
+            w->feed_forward_gate->data_size,w->feed_forward_up->data_size,w->feed_forward_down->data_size,
+            d,h,w->feed_forward_gate->type,w->feed_forward_up->type,w->feed_forward_down->type,
+            (unsigned)(c->is_gemma!=0),s->normalized,s->residual};
+        if (s->decoding && s->decode_ffn && layer >= c->block_count - s->ffn_layers) {
+            if (nya_compute_ffn_f32(s->decode_ffn,&ffn)) return -1;
+            ++s->ffn_calls;
+        } else if(!c->is_assistant || nya_compute_ffn_f32(c->compute,&ffn)) {
+            nya_llm_matvec(c->compute, s->feed_forward_gate, w->feed_forward_gate, s->normalized, d, h);
+            nya_llm_matvec(c->compute, s->feed_forward_up, w->feed_forward_up, s->normalized, d, h);
+            nya_llm_gated_activation(s->feed_forward_gate, s->feed_forward_up, h, c->is_gemma);
+            nya_llm_matvec(c->compute, s->residual, w->feed_forward_down, s->feed_forward_gate, h, d);
+        }
         if (c->expert_count != 0) {
             nya_llm_rms_norm(s->residual, s->residual, w->shared_post_norm, d, c->norm_epsilon);
             if (nya_llm_experts(c, w, s) != 0) return -1;
@@ -585,6 +738,7 @@ static int nya_llm_device_prefill(const nya_llm_context *c, nya_llm_run_state *s
     if (nya_compute_plan_prefill(s->device_plan, tokens, count, position, s->logits) == 0) return 0;
     nya_compute_plan_free(s->device_plan); s->device_plan = NULL; s->reference_only = 1;
     nya_llm_context cpu = *c; cpu.compute = NULL;
+    if (nya_plan_admit(&cpu,s->sequence_capacity,NULL,0)) return -1;
     for (size_t i = 0; i < position + count; ++i)
         if (nya_llm_forward_impl(&cpu, s, s->device_tokens[i], i, i + 1 == position + count, NULL, NULL, 0)) return -1;
     return 0;
@@ -593,6 +747,7 @@ static int nya_llm_device_prefill(const nya_llm_context *c, nya_llm_run_state *s
 static int nya_llm_forward(const nya_llm_context *c, nya_llm_run_state *s,
     uint32_t token, size_t position, int compute_logits)
 {
+    if (nya_llm_cancelled(s->stream)) return -1;
     if (s->device_plan != NULL) {
         if (position >= s->sequence_capacity) return -1;
         s->device_tokens[position] = token;
@@ -601,6 +756,7 @@ static int nya_llm_forward(const nya_llm_context *c, nya_llm_run_state *s,
            accepted token so the reference cache is complete before continuing. */
         nya_compute_plan_free(s->device_plan); s->device_plan = NULL; s->reference_only = 1;
         nya_llm_context cpu = *c; cpu.compute = NULL;
+        if (nya_plan_admit(&cpu,s->sequence_capacity,NULL,0)) return -1;
         for (size_t i = 0; i <= position; ++i)
             if (nya_llm_forward_impl(&cpu, s, s->device_tokens[i], i, i == position && compute_logits, NULL, NULL, 0) != 0) return -1;
         return 0;
@@ -628,12 +784,16 @@ static int nya_llm_prefill(const nya_llm_context *c, nya_llm_run_state *s,
     size_t elements, bytes, previous_end = 0, d = c->embedding_length;
     int result = -1;
     const char *failure = "invalid multimodal prompt spans";
+    if (nya_llm_cancelled(s->stream)) return -1;
     if (r->soft_token_spans == 0) {
         if (s->device_plan != NULL) return nya_llm_device_prefill(c, s, tokens, count, 0);
-        int batched = nya_llm_cpu_prefill(c, s, tokens, count, 0);
+        int batched = nya_llm_cpu_prefill(c, s, tokens, count, 0, NULL);
         if (batched != 1) return batched;
         for (size_t i = 0; i < count; ++i) if (nya_llm_forward(c, s, tokens[i], i, i + 1 == count) != 0) return -1;
         return 0;
+    }
+    if (s->pages || s->turboquant) {
+        nya_llm_cpu_error(error, capacity, "Multimodal prompts require contiguous F32 KV"); return -1;
     }
     /* Vision overlays need future image KV entries and remain on the validated
        layer-first path until the device planner supports that attention mask. */
@@ -721,9 +881,32 @@ void nya_llm_session_free(nya_llm_session *s)
     if (s != NULL) { nya_llm_state_free(&s->state); free(s); }
 }
 
+static int nya_llm_pages_rewind(nya_llm_run_state *s, uint32_t position)
+{
+    /* Check all windows before mutating any layer. */
+    for (uint32_t i = 0; i < s->page_layers; ++i)
+        if (s->pages[i] && !fy_pages_can_rewind(s->pages[i], position)) return -1;
+    for (uint32_t i = 0; i < s->page_layers; ++i)
+        if (s->pages[i]) fy_pages_rewind(s->pages[i], position);
+    return 0;
+}
+
+int nya_llm_session_rewind(nya_llm_session *s,size_t position)
+{
+    if(!s || s->failed || position>s->position) return -1;
+    if(position==s->position) return 0;
+    if(s->state.device_plan && nya_compute_plan_rewind(s->state.device_plan,position)) return -1;
+    if (nya_llm_pages_rewind(&s->state, (uint32_t)position)) return -1;
+    s->position=position;s->has_logits=0;return 0;
+}
+
 void nya_llm_session_reset(nya_llm_session *s)
 {
-    if (s != NULL) { s->position = 0; s->failed = 0; s->has_logits = 0; }
+    if (s != NULL) {
+        for (uint32_t i = 0; i < s->state.page_layers; ++i)
+            if (s->state.pages[i]) fy_pages_rewind(s->state.pages[i], 0);
+        s->position = 0; s->failed = 0; s->has_logits = 0;
+    }
 }
 
 int nya_llm_session_run(nya_llm_session *s, const uint32_t *tokens, size_t count, int each)
@@ -733,6 +916,7 @@ int nya_llm_session_run(nya_llm_session *s, const uint32_t *tokens, size_t count
     /* Validate the complete input before mutating any prefix. */
     for (size_t i = 0; i < count; ++i)
         if (tokens[i] >= s->context->tokenizer.vocabulary_size) return -1;
+    s->state.decoding = each;
     if (!each && s->state.device_plan != NULL) {
         if (nya_llm_device_prefill(s->context, &s->state, tokens, count, s->position)) {
             s->failed = 1; s->has_logits = 0; return -1;
@@ -740,7 +924,7 @@ int nya_llm_session_run(nya_llm_session *s, const uint32_t *tokens, size_t count
         s->position += count; s->has_logits = 1; return 0;
     }
     if (!each) {
-        int batched = nya_llm_cpu_prefill(s->context, &s->state, tokens, count, s->position);
+        int batched = nya_llm_cpu_prefill(s->context, &s->state, tokens, count, s->position, NULL);
         if (batched != 1) {
             if (batched) { s->failed = 1; s->has_logits = 0; return -1; }
             s->position += count; s->has_logits = 1; return 0;
@@ -756,18 +940,80 @@ int nya_llm_session_run(nya_llm_session *s, const uint32_t *tokens, size_t count
     return 0;
 }
 
+int nya_llm_session_verify(nya_llm_session *s,const uint32_t *tokens,
+    size_t count,float *output,size_t elements)
+{
+    if(!s || s->failed || !tokens || !output || !count ||
+       count>s->state.sequence_capacity-s->position) return -1;
+    size_t vocabulary=s->context->tokenizer.vocabulary_size;
+    if(!vocabulary || count>SIZE_MAX/vocabulary || count*vocabulary>SIZE_MAX/sizeof(float) ||
+       elements<count*vocabulary) return -1;
+    for(size_t i=0;i<count;++i) if(tokens[i]>=vocabulary) return -1;
+    if (s->state.paged_verify && count > 1 && count <= 32) {
+        if (nya_llm_cpu_prefill(s->context, &s->state, tokens, count, s->position, output)) {
+            s->failed = 1; s->has_logits = 0; return -1;
+        }
+        memcpy(s->state.logits, output+(count-1)*vocabulary, vocabulary*sizeof(float));
+        s->position += count; s->has_logits = 1; return 0;
+    }
+    if(nya_compute_plan_can_verify(s->state.device_plan)) {
+        memcpy(s->state.device_tokens+s->position,tokens,count*sizeof(*tokens));
+        if(nya_compute_plan_verify(s->state.device_plan,tokens,count,s->position,output,elements)) {
+            nya_compute_plan_free(s->state.device_plan);s->state.device_plan=NULL;
+            s->state.reference_only=1;s->failed=1;s->has_logits=0;return -1;
+        }
+        memcpy(s->state.logits,output+(count-1)*vocabulary,vocabulary*sizeof(float));
+        s->position+=count;s->has_logits=1;return 0;
+    }
+    for(size_t i=0;i<count;++i) {
+        if(nya_llm_session_run(s,tokens+i,1,1)) return -1;
+        memcpy(output+i*vocabulary,s->state.logits,vocabulary*sizeof(float));
+    }
+    return 0;
+}
+
+int nya_llm_session_hidden(nya_llm_session *s,float *out,size_t elements)
+{
+    if(!s || s->failed || !s->has_logits || !out || elements!=s->context->embedding_length)return -1;
+    if(s->state.device_plan) {
+        int result=nya_compute_plan_hidden(s->state.device_plan,out,elements);
+        if(result) {s->failed=1;s->has_logits=0;}
+        return result;
+    }
+    memcpy(out,s->state.normalized,elements*sizeof(float));return 0;
+}
+
+size_t nya_llm_session_depth(const nya_llm_session *s)
+{
+    return s && !s->failed ? s->position : 0;
+}
+
 const float *nya_llm_session_logits(const nya_llm_session *s)
 {
     return s != NULL && s->has_logits && !s->failed ? s->state.logits : NULL;
 }
 
+static const char *nya_llm_kv_type(const nya_llm_run_state *s)
+{
+    return s->turboquant_bits==3 ? "turboquant3" : s->turboquant_bits==4 ? "turboquant4" : "f32";
+}
+const char *nya_llm_session_kv_type(const nya_llm_session *s)
+{
+    return s ? nya_llm_kv_type(&s->state) : "unavailable";
+}
+static const char *nya_llm_execution(const nya_llm_context *c, const nya_llm_run_state *s)
+{
+    if (s->ffn_calls) return s->pages ? "cpu-paged-cuda-ffn" : "cpu-cuda-ffn";
+    if (s->pages) return "cpu-paged";
+    if (s->turboquant) return "cpu-turboquant-reference";
+    if (s->device_plan) return "resident";
+    if (s->reference_only || !nya_compute_capabilities(c->compute)) return "cpu-reference";
+    if (!strcmp(nya_compute_name(c->compute), "cpu")) return "cpu-optimized";
+    return nya_compute_capabilities(c->compute) & NYA_COMPUTE_MATMUL ? "gpu-assisted" : "gpu-matvec";
+}
 const char *nya_llm_session_execution(const nya_llm_session *s)
 {
-    if (s == NULL) return "unavailable";
-    if (s->state.device_plan) return "resident";
-    if (s->state.reference_only || !nya_compute_capabilities(s->context->compute)) return "cpu-reference";
-    if (!strcmp(nya_compute_name(s->context->compute), "cpu")) return "cpu-optimized";
-    return nya_compute_capabilities(s->context->compute) & NYA_COMPUTE_MATMUL ? "gpu-assisted" : "gpu-matvec";
+    return s ? nya_llm_execution(s->context, &s->state) : "unavailable";
 }
 void nya_llm_session_stats(const nya_llm_session *s, nya_compute_stats *stats)
 {
@@ -775,6 +1021,18 @@ void nya_llm_session_stats(const nya_llm_session *s, nya_compute_stats *stats)
     if (s != NULL && stats != NULL && s->state.device_plan == NULL) {
         nya_compute_context_stats(s->context->compute,stats);
         stats->prefill_batch = s->state.prefill_batch;
+        stats->page_size = s->state.page_size;
+        stats->paged_kv_bytes = s->state.paged_kv_bytes;
+        stats->paged_attention_calls = s->state.paged_calls;
+        stats->paged_attention_256 = s->state.paged_256;
+        stats->paged_attention_512 = s->state.paged_512;
+        if (s->state.ffn_calls) stats->weights_bytes = (size_t)s->state.ffn_bytes;
+        stats->decode_ffn_calls = s->state.ffn_calls;
+        if (s->state.turboquant) {
+            stats->kv_bytes=0;
+            for (size_t i=0;i<s->state.turboquant_layers;++i)
+                stats->kv_bytes+=nya_turboquant_bytes(s->state.turboquant[i]);
+        }
     }
 }
 
@@ -787,6 +1045,13 @@ int nya_llm_session_read_kv(nya_llm_session *s, size_t layer, size_t position,
     size_t width = w->head_dimension * w->kv_head_count;
     if (!width || count > SIZE_MAX/width || elements != count*width || elements > SIZE_MAX/sizeof(float)) return -1;
     if (s->state.device_plan) return nya_compute_plan_read_kv(s->state.device_plan,layer,position,count,keys,values,elements);
+    if (s->state.pages) return fy_pages_read(s->state.pages[w->kv_source],
+        (uint32_t)position, (uint32_t)count, keys, values, elements);
+    if (s->state.turboquant) {
+        for (size_t i=0;i<count;++i)
+            if (nya_turboquant_read(s->state.turboquant[w->kv_source],position+i,keys+i*width,values+i*width)) return -1;
+        return 0;
+    }
     size_t offset = w->cache_offset*s->state.sequence_capacity+position*width;
     memcpy(keys,s->state.key_cache+offset,elements*sizeof(float));
     memcpy(values,s->state.value_cache+offset,elements*sizeof(float));
@@ -934,6 +1199,88 @@ static int nya_llm_draw(const float *probabilities, size_t n, uint64_t *rng, uin
     return 0;
 }
 
+/* Opt-in wall time for the complete decode loop, including sampling, host
+   assistant work and transfers. Prefill and teardown are excluded. The first
+   output uses prefill logits, so this is not the fixed-token bench contract. */
+static void nya_llm_decode_profile(const char *mode, double start, size_t prompt, size_t generated)
+{
+    double end = nya_runtime_monotonic_seconds();
+    fprintf(stderr, "Generation profile: mode=%s prompt=%zu generated=%zu decode_loop_ms=%.6f\n",
+        mode, prompt, generated, end >= start ? (end - start) * 1000.0 : 0.0);
+    /* Preserve the historical duration line. These endpoints use the same
+       clock reads, allowing external activity evidence to bracket decode only. */
+#ifdef _WIN32
+    const char *clock = "qpc";
+#else
+    const char *clock = "monotonic";
+#endif
+    int valid = isfinite(start) && isfinite(end) && start > 0 && end > start;
+    fprintf(stderr, "Generation interval: mode=%s prompt=%zu generated=%zu clock=%s start_seconds=%.9f end_seconds=%.9f valid=%d\n",
+        mode, prompt, generated, clock, start, end, valid);
+}
+
+static double nya_llm_elapsed_ms(double start, double end)
+{
+    return start > 0 && end > start ? (end - start) * 1000.0 : 0;
+}
+
+/* Start decode timing after the first commit. HTTP streaming includes the
+   synchronous writes that follow. This is a diagnostic, not a fixed-ID trial. */
+static void nya_llm_measure(const nya_llm_context *c, const nya_llm_run_state *s,
+    nya_generation_response *out, double started, double first)
+{
+    double end = nya_runtime_monotonic_seconds();
+    nya_generation_metrics *m = &out->metrics;
+    m->ttft_ms = nya_llm_elapsed_ms(started, first);
+    m->decode_ms = nya_llm_elapsed_ms(first, end);
+    size_t skip = out->stop_reason == NYA_GENERATION_STOP_EOS ? 2 : 1;
+    if (out->generated_tokens > skip) m->decode_tokens = out->generated_tokens - skip;
+    m->engine = "nya";
+    m->execution = nya_llm_execution(c, s);
+    m->compute = s->reference_only ? "cpu" : nya_compute_name(c->compute);
+    m->kv_type = nya_llm_kv_type(s);
+    m->page_size = s->page_size;
+    m->paged_attention_calls = s->paged_calls;
+    if (s->pages) m->host_kv_bytes = s->paged_kv_bytes;
+    else if (s->turboquant) {
+        for (size_t i = 0; i < s->turboquant_layers; ++i)
+            m->host_kv_bytes += nya_turboquant_bytes(s->turboquant[i]);
+    } else m->host_kv_bytes = (uint64_t)c->cache_width * s->sequence_capacity * sizeof(float) * 2;
+    nya_compute_stats stats;
+    if (s->device_plan) nya_compute_plan_stats(s->device_plan, &stats);
+    else nya_compute_context_stats(c->compute, &stats);
+    m->device_weights_bytes = stats.weights_bytes;
+    if (s->ffn_calls) m->device_weights_bytes = s->ffn_bytes;
+    m->device_kv_bytes = stats.kv_bytes;
+    m->device_scratch_bytes = stats.scratch_bytes;
+}
+
+/* Only the target's committed token reaches this boundary. A rejected draft
+   stop token or a stop string inside a proposal must not end generation. */
+static int nya_llm_emit(const nya_llm_context *c, const nya_generation_request *r,
+    nya_generation_response *out, nya_llm_output *output, uint32_t previous, uint32_t token)
+{
+    if (nya_llm_cancelled(r->stream)) return -1;
+    ++out->generated_tokens;
+    if (c->tokenizer.stop_tokens[token]) { out->stop_reason = NYA_GENERATION_STOP_EOS; return 1; }
+    if (nya_llm_decode_token(c, previous, token, out->text, r->max_output_bytes + 1, &out->text_length)) return -1;
+    int stopped = nya_llm_output_flush(output, out, 0);
+    if (out->generated_tokens == 1) output->first_commit = nya_runtime_monotonic_seconds();
+    return stopped;
+}
+
+/* A companion supplies only logits. Keep masking, sampling, stop rules and
+   UTF-8 boundaries identical to local generation. */
+int nya_llm_commit_greedy(const nya_llm_context *c, const nya_generation_request *r,
+    nya_generation_response *out, nya_llm_output *output, uint32_t previous, float *logits, uint32_t *next)
+{
+    uint64_t unused = 0;
+    for (size_t i = 0; i < c->tokenizer.suppressed_count; ++i)
+        logits[c->tokenizer.suppressed_tokens[i]] = -INFINITY;
+    if (nya_llm_sample(logits, c->tokenizer.vocabulary_size, 0, 1, 0, &unused, NULL, next)) return -1;
+    return nya_llm_emit(c, r, out, output, previous, *next);
+}
+
 /* Run prompt ingestion followed by bounded autoregressive generation. */
 int nya_llm_generate(
     const nya_llm_context *context,
@@ -950,20 +1297,26 @@ int nya_llm_generate(
     size_t sequence_capacity;
     nya_llm_run_state state;
     nya_llm_probability *candidates;
+    size_t *generated_counts = NULL;
     uint64_t random_state;
     uint32_t token;
     size_t position;
-    size_t generated;
-    size_t output_length;
+    nya_llm_output output;
     int result;
     int prefilled = 0;
+    const char *profile_setting = getenv("NYA_GENERATION_PROFILE");
+    int profile = profile_setting && !strcmp(profile_setting, "1");
+    double decode_start = 0;
 
     if (response != NULL) memset(response, 0, sizeof(*response));
     if (context == NULL || request == NULL || response == NULL || request->prompt == NULL || context->is_assistant ||
         request->max_tokens == 0 || request->max_output_bytes == 0 ||
         !isfinite(request->temperature) || !isfinite(request->top_p) ||
+        !isfinite(request->presence_penalty) || fabsf(request->presence_penalty) > 2 ||
+        !isfinite(request->frequency_penalty) || fabsf(request->frequency_penalty) > 2 ||
         request->temperature < 0.0f || request->temperature > 5.0f ||
-        request->top_p <= 0.0f || request->top_p > 1.0f) {
+        request->top_p <= 0.0f || request->top_p > 1.0f ||
+        nya_llm_output_init(&output, request->stream)) {
         nya_llm_cpu_error(error, error_capacity, "invalid generation request");
         return -1;
     }
@@ -974,6 +1327,8 @@ int nya_llm_generate(
     candidates = NULL;
     result = -1;
 
+    double started = nya_runtime_monotonic_seconds();
+    if (nya_llm_cancelled(request->stream)) goto cleanup;
     if (nya_llm_tokenize(
             context,
             request->prompt,
@@ -994,9 +1349,20 @@ int nya_llm_generate(
         goto cleanup;
     }
     sequence_capacity = prompt_count + generation_limit;
-    if (nya_llm_state_create(context, sequence_capacity, &state, error, error_capacity) != 0) goto cleanup;
+    if (nya_llm_cancelled(request->stream) ||
+        nya_llm_state_create(context, sequence_capacity, &state, error, error_capacity) != 0) goto cleanup;
+    state.stream = request->stream;
 
-    /* Greedy decoding uses no probability candidates and needs no allocation. */
+    /* A zero-penalty request incurs neither a histogram nor a vocabulary scan.
+       Prompt tokens are excluded, including any rendered speaker names. */
+    if (request->presence_penalty != 0 || request->frequency_penalty != 0) {
+        generated_counts = (size_t *)calloc(context->tokenizer.vocabulary_size, sizeof(*generated_counts));
+        if (!generated_counts) {
+            nya_llm_cpu_error(error, error_capacity, "token penalty allocation failed");
+            goto cleanup;
+        }
+    }
+    /* Greedy decoding needs no probability candidates. */
     if (request->temperature > 0.0f) {
         size_t candidate_count = request->top_k == 0 || request->top_k > context->tokenizer.vocabulary_size ?
             context->tokenizer.vocabulary_size : request->top_k;
@@ -1026,28 +1392,38 @@ int nya_llm_generate(
     random_state = request->seed == 0 ? UINT64_C(0x9E3779B97F4A7C15) : request->seed;
     token = prompt_tokens[0];
     position = 0;
-    generated = 0;
-    output_length = 0;
 
-    if (request->soft_token_spans != 0) {
+    double prompt_start = nya_runtime_monotonic_seconds();
+    if (request->soft_token_spans != 0 || state.pages) {
         if (nya_llm_prefill(context, &state, prompt_tokens, prompt_count, request, error, error_capacity) != 0) goto cleanup;
         position = prompt_count - 1; token = prompt_tokens[position];
         response->target_steps = prompt_count; prefilled = 1;
     }
 
-    while (generated < generation_limit) {
+    while (response->generated_tokens < generation_limit) {
         uint32_t next;
 
+        state.decoding = position >= prompt_count;
         if (!prefilled && nya_llm_forward(context, &state, token, position, position + 1 >= prompt_count) != 0) {
             nya_llm_cpu_error(error, error_capacity, "transformer forward pass produced an invalid value");
             goto cleanup;
         }
         if (!prefilled) response->target_steps += 1;
         prefilled = 0;
+        if (position + 1 == prompt_count) {
+            decode_start = nya_runtime_monotonic_seconds();
+            response->metrics.prompt_ms = nya_llm_elapsed_ms(prompt_start, decode_start);
+        }
 
         if (position + 1 < prompt_count) {
             next = prompt_tokens[position + 1];
         } else {
+            if (generated_counts) {
+                for (size_t i = 0; i < context->tokenizer.vocabulary_size; ++i) {
+                    if (generated_counts[i]) state.logits[i] -= request->presence_penalty +
+                        request->frequency_penalty * (float)generated_counts[i];
+                }
+            }
             if (nya_llm_sample(
                     state.logits,
                     context->tokenizer.vocabulary_size,
@@ -1061,44 +1437,34 @@ int nya_llm_generate(
                 nya_llm_cpu_error(error, error_capacity, "next-token sampling failed");
                 goto cleanup;
             }
-            generated += 1;
-            if (context->tokenizer.stop_tokens[next]) {
-                response->stop_reason = NYA_GENERATION_STOP_EOS;
-                break;
-            }
-            if (nya_llm_decode_token(
-                    context,
-                    token,
-                    next,
-                    response->text,
-                    request->max_output_bytes + 1,
-                    &output_length
-                ) != 0) {
-                nya_llm_cpu_error(error, error_capacity, "generated text exceeded max_output_bytes");
+            if (generated_counts) ++generated_counts[next];
+            int stopped = nya_llm_emit(context, request, response, &output, token, next);
+            if (stopped < 0) {
+                nya_llm_cpu_error(error, error_capacity, "generated text exceeded max_output_bytes or UTF-8 delivery failed");
                 goto cleanup;
             }
+            if (stopped) break;
         }
 
         token = next;
         position += 1;
     }
 
-    /* Byte-fallback pieces can split a code point across tokens. Validate only
-       after sampling stops so complete sequences are accepted, but an EOS or
-       length boundary can never return malformed text to the JSON transport. */
-    if (!nya_llm_text_is_utf8(response->text, output_length)) {
-        nya_llm_cpu_error(error, error_capacity, "generated token bytes do not form valid UTF-8");
+    if (nya_llm_output_flush(&output, response, 1) < 0) {
+        nya_llm_cpu_error(error, error_capacity, "generated UTF-8 output is incomplete or delivery failed");
         goto cleanup;
     }
-    response->text_length = output_length;
-    response->generated_tokens = generated;
+    nya_llm_measure(context, &state, response, started, output.first_commit);
+    if (profile) nya_llm_decode_profile("ordinary", decode_start, prompt_count, response->generated_tokens);
     result = 0;
 
 cleanup:
     if (result != 0) {
+        if (nya_llm_cancelled(request->stream)) nya_llm_cpu_error(error, error_capacity, "generation cancelled");
         free(response->text);
         memset(response, 0, sizeof(*response));
     }
+    free(generated_counts);
     free(candidates);
     nya_llm_state_free(&state);
     free(prompt_tokens);
@@ -1133,35 +1499,31 @@ static int nya_llm_tokenizers_match(const nya_llm_tokenizer *a, const nya_llm_to
     return 1;
 }
 
-/* Emit only a target-verified token. In particular, draft EOS and control tokens
-   never terminate a response until the target has accepted them. */
-static int nya_llm_emit(const nya_llm_context *c, const nya_generation_request *r,
-    nya_generation_response *out, uint32_t previous, uint32_t token)
-{
-    ++out->generated_tokens;
-    if (c->tokenizer.stop_tokens[token]) { out->stop_reason = NYA_GENERATION_STOP_EOS; return 1; }
-    return nya_llm_decode_token(c, previous, token, out->text, r->max_output_bytes + 1, &out->text_length) == 0 ? 0 : -1;
-}
-
 /* Exact speculative sampling (p = target, q = draft): accept x~q with
    min(1,p(x)/q(x)); after rejection draw from normalized max(p-q,0). Applying
    top-k/top-p BEFORE this rule preserves the requested target distribution.
    A rejected suffix is rolled back by the logical position; old KV bytes above
    it are never read and get overwritten by the corrected continuation.
 
-   Verification currently uses scalar token steps. This provides correctness and
-   model-pair interoperability; throughput gains require batched verification
-   and are not implied by the number of accepted proposals. */
+   Optional verification batches target transformer work, including MTP when
+   its resident-target bridge supplies retained KV and normalized hidden state.
+   Acceptance counts alone do not establish end-to-end throughput gains. */
 int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draft,
     const nya_generation_request *r, nya_generation_response *out, char *error, size_t error_capacity)
 {
     nya_llm_run_state target_state = {0}, draft_state = {0};
+    nya_llm_output output;
     nya_llm_probability *candidates = NULL;
     uint32_t *prompt = NULL, proposals[32], previous;
     size_t prompt_count = 0, position, limit, window, vocabulary, count, bytes;
-    float *q_bank = NULL;
+    float *q_bank = NULL, *p_bank = NULL;
     uint64_t rng, draft_rng;
     int result = -1, stopped = 0;
+    double assistant_seconds = 0, assistant_start = 0;
+    size_t assistant_calls = 0;
+    const char *profile_setting = getenv("NYA_GENERATION_PROFILE");
+    int profile = profile_setting && !strcmp(profile_setting, "1");
+    double decode_start = 0;
     if (draft == NULL) {
         if (r != NULL && r->speculative_tokens != 0) {
             if (out != NULL) memset(out, 0, sizeof(*out));
@@ -1171,11 +1533,25 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
         return nya_llm_generate(c, r, out, error, error_capacity);
     }
     if (out != NULL) memset(out, 0, sizeof(*out));
+    if (r && (r->presence_penalty != 0 || r->frequency_penalty != 0)) {
+        nya_llm_cpu_error(error, error_capacity, "token penalties require ordinary decoding");
+        return -1;
+    }
+    const char *ffn_split = getenv("NYA_DECODE_FFN_LAYERS");
+    if (ffn_split && *ffn_split && strcmp(ffn_split,"0")) {
+        nya_llm_cpu_error(error,error_capacity,"FFN split supports ordinary decode only");
+        return -1;
+    }
     if (c == NULL || r == NULL || out == NULL || r->prompt == NULL || r->max_tokens == 0 ||
         r->max_output_bytes == 0 || r->max_output_bytes == SIZE_MAX || r->speculative_tokens > 32 ||
         !isfinite(r->temperature) || r->temperature < 0.0f || r->temperature > 5.0f ||
-        !isfinite(r->top_p) || r->top_p <= 0.0f || r->top_p > 1.0f) {
+        !isfinite(r->top_p) || r->top_p <= 0.0f || r->top_p > 1.0f ||
+        nya_llm_output_init(&output, r->stream)) {
         nya_llm_cpu_error(error, error_capacity, "invalid speculative generation request"); return -1;
+    }
+    const char *kv_mode=getenv("NYA_KV_TYPE");
+    if (kv_mode && *kv_mode && strcmp(kv_mode,"f32")) {
+        nya_llm_cpu_error(error,error_capacity,"TurboQuant speculative/MTP generation is not yet supported");return -1;
     }
     if (!nya_llm_tokenizers_match(&c->tokenizer, &draft->tokenizer, draft->is_assistant)) {
         nya_llm_cpu_error(error, error_capacity, "target and draft tokenizers are incompatible"); return -1;
@@ -1183,18 +1559,29 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
     if (c->is_assistant || (draft->is_assistant && (!c->is_gemma || draft->backbone_length != c->embedding_length))) {
         nya_llm_cpu_error(error, error_capacity, "MTP assistant requires a Gemma 4 target with the matching hidden width"); return -1;
     }
-    if (nya_llm_tokenize(c, r->prompt, &prompt, &prompt_count, error, error_capacity) != 0) goto cleanup;
+    double started = nya_runtime_monotonic_seconds();
+    if (nya_llm_cancelled(r->stream) ||
+        nya_llm_tokenize(c, r->prompt, &prompt, &prompt_count, error, error_capacity) != 0) goto cleanup;
     count = c->context_length < draft->context_length ? c->context_length : draft->context_length;
     if (prompt_count >= count) { nya_llm_cpu_error(error, error_capacity, "prompt fills target or draft context"); goto cleanup; }
     limit = r->max_tokens < count - prompt_count ? r->max_tokens : count - prompt_count;
-    if (nya_llm_state_create(c, prompt_count + limit, &target_state, error, error_capacity) != 0 ||
+    if (nya_llm_cancelled(r->stream) ||
+        nya_llm_state_create(c, prompt_count + limit, &target_state, error, error_capacity) != 0 ||
+        nya_llm_cancelled(r->stream) ||
         nya_llm_state_create(draft, prompt_count + limit, &draft_state, error, error_capacity) != 0) goto cleanup;
-    /* MTP reads target hidden states and borrowed KV directly. Keep both sides
-       coherent in host storage until the planner can bind a shared device KV. */
+    target_state.stream = draft_state.stream = r->stream;
+    /* Default MTP reads coherent host storage. The opt-in bridge keeps target
+       KV resident and transfers hidden/query/result vectors for the assistant.
+       At least two slots per window avoid evicting its frozen prefix when the
+       base token advances the target before recurrent assistant proposals. */
     if (draft->is_assistant) {
-        nya_compute_plan_free(target_state.device_plan); target_state.device_plan = NULL;
+        const char *bridge=getenv("NYA_MTP_RESIDENT_TARGET");
+        nya_compute_stats stats;nya_compute_plan_stats(target_state.device_plan,&stats);
+        int resident=bridge && !strcmp(bridge,"1") && stats.prefill_batch>1 &&
+            nya_compute_plan_can_borrow(target_state.device_plan);
+        if(!resident && !target_state.pages) {nya_compute_plan_free(target_state.device_plan);target_state.device_plan=NULL;target_state.reference_only=1;}
         nya_compute_plan_free(draft_state.device_plan); draft_state.device_plan = NULL;
-        target_state.reference_only = 1; draft_state.reference_only = 1;
+        draft_state.reference_only = 1;
     }
     if (draft->is_assistant) {
         /* Bind the last non-sharing target layer of each attention kind. This
@@ -1214,6 +1601,25 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
     }
     window = r->speculative_tokens == 0 ? 4 : r->speculative_tokens;
     vocabulary = c->tokenizer.vocabulary_size;
+    const char *batch_setting=getenv("NYA_SPECULATIVE_BATCH");
+    if(target_state.paged_verify || (batch_setting && !strcmp(batch_setting,"1") &&
+       nya_compute_plan_can_verify(target_state.device_plan) &&
+       nya_compute_plan_can_rewind(target_state.device_plan))) {
+        nya_compute_stats stats;nya_compute_plan_stats(target_state.device_plan,&stats);
+        if (target_state.paged_verify) stats.prefill_batch = target_state.prefill_batch;
+        /* One provider batch bounds rejected suffix writes to retained KV.
+           The draft may have a smaller ring, so honor its batch bound too. */
+        if(!stats.prefill_batch) window=1;
+        else if(window>stats.prefill_batch) window=stats.prefill_batch;
+        if(draft_state.device_plan) {
+            nya_compute_plan_stats(draft_state.device_plan,&stats);
+            if(!stats.prefill_batch) window=1;
+            else if(window>stats.prefill_batch) window=stats.prefill_batch;
+        }
+        if(nya_llm_cpu_product(window,vocabulary,&count) ||
+           nya_llm_cpu_product(count,sizeof(float),&bytes)) goto cleanup;
+        p_bank=malloc(bytes);if(!p_bank) goto cleanup;
+    }
     if (r->temperature > 0.0f) {
         count = r->top_k == 0 || r->top_k > vocabulary ? vocabulary : r->top_k;
         if (nya_llm_cpu_product(count, sizeof(*candidates), &bytes) != 0) goto cleanup;
@@ -1230,13 +1636,28 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
     rng = r->seed == 0 ? UINT64_C(0x9E3779B97F4A7C15) : r->seed;
     draft_rng = rng ^ UINT64_C(0xD1B54A32D192ED03);
     if (draft_rng == 0) draft_rng = 1;
+    double prompt_start = nya_runtime_monotonic_seconds();
     if (nya_llm_prefill(c, &target_state, prompt, prompt_count, r, error, error_capacity) != 0 ||
         (!draft->is_assistant && nya_llm_prefill(draft, &draft_state, prompt, prompt_count, r, error, error_capacity) != 0)) goto cleanup;
+    out->metrics.prompt_ms = nya_llm_elapsed_ms(prompt_start, nya_runtime_monotonic_seconds());
     position = prompt_count; out->target_steps = prompt_count;
+    const char *trace=getenv("NYA_MTP_TRACE");
+    if(draft->is_assistant && trace && !strcmp(trace,"1")) {
+        fprintf(stderr,"MTP target: %s; assistant: host/assisted\n",target_state.device_plan?"resident borrowed KV":
+            target_state.pages ? "host paged" : "host reference");
+        fprintf(stderr,"MTP verification: %s; proposal window=%zu\n",target_state.paged_verify ? "CPU batched" :
+            p_bank && nya_compute_plan_can_verify(target_state.device_plan)?"batched":"serial",window);
+    }
     previous = prompt[prompt_count - 1];
+    /* Greedy first-proposal rejection is already known from these target
+       logits. Keep an explicit opt-out for matched diagnostics. */
+    const char *early_setting=getenv("NYA_SPECULATIVE_EARLY_REJECT");
+    int early_enabled=!early_setting || strcmp(early_setting,"0")!=0;
+    if (profile) decode_start = nya_runtime_monotonic_seconds();
     while (!stopped && out->generated_tokens < limit) {
         size_t proposed = 0, round_start, maximum, mtp_cache_length = position;
-        int rejected = 0;
+        int rejected = 0, known_rejection = 0;
+        double phase_start;
         if (draft->is_assistant) {
             uint32_t base_token;
             /* MTP predicts after a token already sampled by the target. Freeze
@@ -1245,12 +1666,21 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
                cache prefix. This differs from an ordinary standalone draft. */
             if (nya_llm_sample(target_state.logits, vocabulary, r->temperature, r->top_p,
                 r->top_k, &rng, candidates, &base_token) != 0) goto invalid;
-            stopped = nya_llm_emit(c, r, out, previous, base_token);
+            stopped = nya_llm_emit(c, r, out, &output, previous, base_token);
             if (stopped < 0) goto invalid;
             if (stopped || out->generated_tokens == limit) break;
-            memcpy(draft_state.mtp_hidden, target_state.normalized, c->embedding_length * sizeof(float));
-            if (nya_llm_forward_impl(draft, &draft_state, base_token, position, 1, c, &target_state, mtp_cache_length) != 0 ||
-                nya_llm_forward(c, &target_state, base_token, position, 1) != 0) goto invalid;
+            phase_start = nya_runtime_monotonic_seconds();
+            if(target_state.device_plan) {
+                if(nya_compute_plan_hidden(target_state.device_plan,draft_state.mtp_hidden,c->embedding_length))goto invalid;
+            } else memcpy(draft_state.mtp_hidden, target_state.normalized, c->embedding_length * sizeof(float));
+            if (profile) assistant_start = nya_runtime_monotonic_seconds();
+            if (nya_llm_forward_impl(draft, &draft_state, base_token, position, 1, c, &target_state, mtp_cache_length) != 0) goto invalid;
+            out->metrics.draft_ms += nya_llm_elapsed_ms(phase_start, nya_runtime_monotonic_seconds());
+            if (profile) {
+                assistant_seconds += nya_runtime_monotonic_seconds() - assistant_start;
+                ++assistant_calls;
+            }
+            if (nya_llm_forward(c, &target_state, base_token, position, 1) != 0) goto invalid;
             ++out->target_steps;
             previous = base_token; ++position;
         }
@@ -1258,20 +1688,63 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
         maximum = window < limit - out->generated_tokens ? window : limit - out->generated_tokens;
         /* q for each speculative position belongs to that exact draft prefix.
            Preserve it before the draft's next forward overwrites its logits. */
+        phase_start = nya_runtime_monotonic_seconds();
         for (; proposed < maximum; ++proposed) {
             uint32_t token;
+            if (nya_llm_cancelled(r->stream)) goto cleanup;
             if (nya_llm_sample(draft_state.logits, vocabulary, r->temperature, r->top_p, r->top_k,
                 &draft_rng, candidates, &token) != 0) goto invalid;
             proposals[proposed] = token;
             ++out->draft_tokens;
+            if(early_enabled && proposed==0 && r->temperature==0.0f) {
+                uint32_t best;
+                /* This sampler validates logits and preserves tie breaking;
+                   greedy sampling neither mutates logits nor consumes RNG. */
+                if(nya_llm_sample(target_state.logits,vocabulary,0.0f,r->top_p,
+                    r->top_k,&rng,NULL,&best)!=0)goto invalid;
+                if(token!=best) {
+                    known_rejection=1;
+                    ++proposed;
+                    break;
+                }
+            }
             if (q_bank != NULL) memcpy(q_bank + proposed * vocabulary, draft_state.logits, vocabulary * sizeof(float));
             if (draft->tokenizer.stop_tokens[token]) { ++proposed; break; }
             if (draft->is_assistant) {
-                if (nya_llm_forward_impl(draft, &draft_state, token, round_start + proposed, 1,
-                    c, &target_state, mtp_cache_length) != 0) goto invalid;
+                /* Only another proposal in this round consumes these logits
+                   and recurrent hidden state. The next round replaces both
+                   from its target-derived base, even after a rejection. */
+                if (proposed + 1 < maximum) {
+                    if (profile) assistant_start = nya_runtime_monotonic_seconds();
+                    if (nya_llm_forward_impl(draft, &draft_state, token, round_start + proposed, 1,
+                            c, &target_state, mtp_cache_length) != 0) goto invalid;
+                    if (profile) {
+                        assistant_seconds += nya_runtime_monotonic_seconds() - assistant_start;
+                        ++assistant_calls;
+                    }
+                }
             } else if (nya_llm_forward(draft, &draft_state, token, round_start + proposed, 1) != 0) goto invalid;
         }
+        out->metrics.draft_ms += nya_llm_elapsed_ms(phase_start, nya_runtime_monotonic_seconds());
+        int cpu_batch = target_state.paged_verify && proposed > 1;
+        int batched=!known_rejection && p_bank && (cpu_batch || nya_compute_plan_can_verify(target_state.device_plan));
+        if(batched) {
+            if (nya_llm_cancelled(r->stream)) goto cleanup;
+            phase_start = nya_runtime_monotonic_seconds();
+            if (cpu_batch) {
+                if (nya_llm_cpu_prefill(c, &target_state, proposals, proposed, position, p_bank)) goto invalid;
+            } else {
+                memcpy(target_state.device_tokens+position,proposals,proposed*sizeof(*proposals));
+                if(nya_compute_plan_verify(target_state.device_plan,proposals,proposed,position,
+                    p_bank,window*vocabulary)) goto invalid;
+            }
+            out->metrics.verification_ms += nya_llm_elapsed_ms(phase_start, nya_runtime_monotonic_seconds());
+            ++out->metrics.verification_batches;
+            /* Count every computed target position, including discarded work. */
+            out->target_steps+=proposed;
+        }
         for (size_t j = 0; j < proposed && !stopped; ++j) {
+            if (nya_llm_cancelled(r->stream)) goto cleanup;
             uint32_t token = proposals[j];
             int accepted;
             if (r->temperature == 0.0f) {
@@ -1293,11 +1766,23 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
                 }
             }
             if (accepted) ++out->accepted_draft_tokens;
-            stopped = nya_llm_emit(c, r, out, previous, token);
+            stopped = nya_llm_emit(c, r, out, &output, previous, token);
             if (stopped < 0) goto invalid;
             if (!stopped && out->generated_tokens < limit) {
-                if (nya_llm_forward(c, &target_state, token, position, 1) != 0) goto invalid;
-                ++out->target_steps;
+                if(batched && accepted) {
+                    memcpy(target_state.logits,p_bank+j*vocabulary,vocabulary*sizeof(float));
+                } else {
+                    if (batched) {
+                        phase_start = nya_runtime_monotonic_seconds();
+                        if (cpu_batch) {
+                            if (nya_llm_pages_rewind(&target_state, (uint32_t)position) ||
+                                nya_llm_pages_rewind(&draft_state, (uint32_t)position)) goto invalid;
+                        } else if (nya_compute_plan_rewind(target_state.device_plan, position)) goto invalid;
+                        out->metrics.rollback_ms += nya_llm_elapsed_ms(phase_start, nya_runtime_monotonic_seconds());
+                    }
+                    if (nya_llm_forward(c, &target_state, token, position, 1) != 0) goto invalid;
+                    ++out->target_steps;
+                }
                 if (!accepted && !draft->is_assistant && nya_llm_forward(draft, &draft_state, token, position, 1) != 0) goto invalid;
             }
             previous = token; ++position;
@@ -1309,7 +1794,7 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
             uint32_t token;
             if (nya_llm_sample(target_state.logits, vocabulary, r->temperature, r->top_p,
                 r->top_k, &rng, candidates, &token) != 0) goto invalid;
-            stopped = nya_llm_emit(c, r, out, previous, token);
+            stopped = nya_llm_emit(c, r, out, &output, previous, token);
             if (stopped < 0) goto invalid;
             if (!stopped && out->generated_tokens < limit) {
                 if (nya_llm_forward(c, &target_state, token, position, 1) != 0 ||
@@ -1319,15 +1804,22 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
             previous = token; ++position;
         }
     }
-    if (!nya_llm_text_is_utf8(out->text, out->text_length)) goto invalid;
+    if (nya_llm_output_flush(&output, out, 1) < 0) goto invalid;
+    nya_llm_measure(c, &target_state, out, started, output.first_commit);
+    if (profile) {
+        nya_llm_decode_profile(draft->is_assistant ? "mtp" : "speculative", decode_start, prompt_count, out->generated_tokens);
+        if (draft->is_assistant) fprintf(stderr, "Generation assistant profile: calls=%zu forward_ms=%.6f\n",
+            assistant_calls, assistant_seconds * 1000.0);
+    }
     result = 0;
     goto cleanup;
 invalid:
     nya_llm_cpu_error(error, error_capacity, "speculative forward, sampling, or bounded UTF-8 output failed");
 cleanup:
-    free(prompt); free(candidates); free(q_bank);
+    free(prompt); free(candidates); free(q_bank); free(p_bank);
     nya_llm_state_free(&target_state); nya_llm_state_free(&draft_state);
     if (result != 0) {
+        if (nya_llm_cancelled(r->stream)) nya_llm_cpu_error(error, error_capacity, "generation cancelled");
         free(out->text); memset(out, 0, sizeof(*out));
         if (error != NULL && error_capacity > 0 && error[0] == '\0')
             nya_llm_cpu_error(error, error_capacity, "speculative allocation failed");

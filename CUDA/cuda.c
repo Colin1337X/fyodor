@@ -37,9 +37,17 @@ typedef struct nya_cuda_context {
     CUcontext context;
     CUmodule module;
     CUfunction function;
-    CUfunction dot[31];
+    CUfunction assisted_vector;
+    unsigned long long assisted_ffn_calls;
+    CUfunction dot[31], gate_up_q4, gate_up_2048;
+    CUfunction integer_add, integer_qkv[2], integer_q6_add, byte_gate, gemma_gate;
+    CUfunction byte_dot, byte_add, byte_qkv[2];
     CUfunction gemm[31];
     CUfunction gemm_large[31];
+    CUfunction small_batch[31], small_reuse[31][2];
+    CUfunction interleave_four, interleaved_reuse[31], interleaved_integer_q4;
+    CUfunction interleave_two, interleaved_two_q6;
+    CUfunction wide_batch_split[2];
     CUfunction expand[31];
     CUfunction expand_transposed[31];
     nya_cuda_blas blas;
@@ -97,6 +105,21 @@ typedef struct nya_cuda_context {
     nvrtcResult (*version)(int *, int *);
 } nya_cuda_context;
 
+/* Only measured batch 2/4 Q4/Q6 cases use weight reuse. Missing symbols,
+   other formats/counts and reference mode retain existing dispatch. */
+static CUfunction nya_cuda_narrow_kernel(const nya_cuda_context *c,unsigned type,
+    unsigned batch,unsigned *grid_y)
+{
+    *grid_y=batch;
+    if(c->reference || type>=31 || batch<2 || batch>8)return NULL;
+    if(batch==2 || batch==4) {
+        CUfunction reuse=c->small_reuse[type][batch==4];
+        if(reuse) {*grid_y=1;return reuse;}
+    }
+    return c->small_batch[type];
+}
+
+
 static void *nya_cuda_open(const char *path, int driver)
 {
 #ifdef _WIN32
@@ -139,6 +162,39 @@ static int nya_cuda_symbol(void *library, const char *name, void *destination, s
     return 0;
 }
 
+/* Query the display device without compiling kernels or creating a context.
+   A remapped CUDA ordinal may not match NVML, so leave that case unknown. */
+int nya_cuda_memory_snapshot(uint64_t *available, uint64_t *total)
+{
+    if (getenv("CUDA_VISIBLE_DEVICES") != NULL) return -1;
+#ifdef _WIN32
+    void *lib = (void *)LoadLibraryExW(L"nvml.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+    void *lib = dlopen("libnvidia-ml.so.1",RTLD_NOW|RTLD_LOCAL);
+#endif
+    if (!lib) return -1;
+    int (*init)(void), (*shutdown_nvml)(void), (*get_device)(unsigned,void **), (*count)(unsigned *);
+    struct nv_memory { unsigned long long total, free, used; } memory;
+    int (*info)(void *,struct nv_memory *);
+    int result = -1;
+    if (!nya_cuda_symbol(lib,"nvmlInit_v2",&init,sizeof(init)) &&
+        !nya_cuda_symbol(lib,"nvmlShutdown",&shutdown_nvml,sizeof(shutdown_nvml)) &&
+        !nya_cuda_symbol(lib,"nvmlDeviceGetCount_v2",&count,sizeof(count)) &&
+        !nya_cuda_symbol(lib,"nvmlDeviceGetHandleByIndex_v2",&get_device,sizeof(get_device)) &&
+        !nya_cuda_symbol(lib,"nvmlDeviceGetMemoryInfo",&info,sizeof(info)) && !init()) {
+        void *device;
+        unsigned n;
+        if (!count(&n) && n == 1 && !get_device(0,&device) && !info(device,&memory) && memory.free <= memory.total) {
+            *available = memory.free;
+            *total = memory.total;
+            result = 0;
+        }
+        shutdown_nvml();
+    }
+    nya_cuda_close(lib);
+    return result;
+}
+
 #ifdef NYA_ENABLE_CUTLASS
 #include "cutlass/loader.inc"
 #endif
@@ -179,6 +235,9 @@ static void *nya_cuda_compiler(void)
 void nya_cuda_free(nya_cuda_context *c)
 {
     if (c == NULL) return;
+    const char *mtp_trace=getenv("NYA_MTP_TRACE");
+    if(c->assisted_ffn_calls && mtp_trace && !strcmp(mtp_trace,"1"))
+        fprintf(stderr,"CUDA assisted feed-forward calls: %llu\n",c->assisted_ffn_calls);
     if (c->context != NULL) {
         /* Restore the caller's current context after cleanup. A retained
            primary context is released, never reset or destroyed globally. */
@@ -267,7 +326,10 @@ static nya_cuda_context *nya_cuda_create_for(int training)
     snprintf(architecture, sizeof(architecture), "--gpu-architecture=compute_%d", selected);
     const char *reference = getenv("NYA_CUDA_REFERENCE");
     c->reference = reference != NULL && strcmp(reference, "1") == 0;
-    const char *options[] = {architecture, "--std=c++11", c->reference ? "--fmad=false" : "--fmad=true", c->reference ? "-DNYA_CUDA_REFERENCE_MATH=1" : "-DNYA_CUDA_FAST_MATH=1"};
+    /* Training follows separate CPU products/additions. FMA contraction in a
+       cancelling gradient can become a material AdamW trajectory difference.
+       Inference retains its existing independently selected compilation. */
+    const char *options[] = {architecture, "--std=c++11", (training || c->reference) ? "--fmad=false" : "--fmad=true", c->reference ? "-DNYA_CUDA_REFERENCE_MATH=1" : "-DNYA_CUDA_FAST_MATH=1"};
     const unsigned char *source = training ? nya_cuda_training_source : nya_cuda_source;
     const char *source_name = training ? "fyodor_training.cu" : "fyodor_inference.cu";
     if (c->program_create(&program, (const char *)source, source_name, 0, NULL, NULL) != NVRTC_SUCCESS) goto failure;
@@ -290,12 +352,82 @@ static nya_cuda_context *nya_cuda_create_for(int training)
     pushed = 1;
     if (c->module_load(&c->module, ptx) != CUDA_SUCCESS || c->function_get(&c->function, c->module, "nya_matvec") != CUDA_SUCCESS ||
         c->stream_create(&c->stream, CU_STREAM_NON_BLOCKING) != CUDA_SUCCESS || c->memory_info(&free_bytes, &total_bytes) != CUDA_SUCCESS) goto failure;
+    if (c->function_get(&c->gate_up_q4, c->module, "nya_gate_up_q4") != CUDA_SUCCESS) goto failure;
+#ifdef NYA_FIXED_GATE
+    const char *fixed_gate = getenv("NYA_CUDA_FIXED_GATE");
+    if (fixed_gate && !strcmp(fixed_gate,"1")) {
+        CUfunction candidate = NULL;
+        if (c->function_get(&candidate,c->module,"nya_gate_up_q4_w2_2048") == CUDA_SUCCESS)
+            c->gate_up_2048 = candidate;
+    }
+#endif
+#ifdef NYA_INTEGER_GATE
+    const char *integer_gate = getenv("NYA_CUDA_INTEGER_GATE");
+    if (integer_gate && !strcmp(integer_gate,"1")) {
+        CUfunction candidate = NULL;
+        if (c->function_get(&candidate,c->module,"nya_gate_up_integer_2048") == CUDA_SUCCESS)
+            c->gate_up_2048 = candidate;
+    }
+#endif
+#ifdef NYA_WIDE_BATCH_SPLIT
+    if(!c->reference) {
+        static const char *names[]={"nya_attention_batch_split16_split","nya_attention_batch_split16_ring_split"};
+        for(unsigned i=0;i<2;++i) {
+            CUfunction candidate=NULL;
+            if(c->function_get(&candidate,c->module,names[i])==CUDA_SUCCESS)c->wide_batch_split[i]=candidate;
+        }
+    }
+#endif
     const unsigned types[] = {0, 1, 2, 8, 12, 14, 30};
     for (size_t i = 0; i < sizeof(types)/sizeof(types[0]); ++i) {
         char name[32]; snprintf(name, sizeof(name), "nya_dot_%u", types[i]);
         if (c->function_get(&c->dot[types[i]], c->module, name) != CUDA_SUCCESS) goto failure;
         const char *tile_mode = getenv("NYA_CUDA_GEMM_TILE");
         c->gemm_tile = c->reference || (tile_mode && !strcmp(tile_mode,"32")) ? 32 : 64;
+#ifdef NYA_SMALL_BATCH
+        const char *small=getenv("NYA_CUDA_SMALL_BATCH");
+        if(!c->reference && small && !strcmp(small,"1")) {
+            snprintf(name,sizeof(name),"nya_small_batch_%u",types[i]);
+            CUfunction candidate=NULL;
+            if(c->function_get(&candidate,c->module,name)==CUDA_SUCCESS) c->small_batch[types[i]]=candidate;
+        }
+#endif
+#ifdef NYA_SMALL_BATCH_REUSE
+        const char *reuse=getenv("NYA_CUDA_SMALL_BATCH_REUSE");
+        if(!c->reference && reuse && !strcmp(reuse,"1") && (types[i]==12 || types[i]==14)) {
+            for(unsigned j=0;j<2;++j) {
+                snprintf(name,sizeof(name),"nya_small_reuse_%u_%u",types[i],j?4U:2U);
+                CUfunction candidate=NULL;
+                if(c->function_get(&candidate,c->module,name)==CUDA_SUCCESS)c->small_reuse[types[i]][j]=candidate;
+            }
+        }
+#endif
+#ifdef NYA_INTERLEAVED_TWO
+        if(!c->reference && types[i]==14) {
+            CUfunction candidate=NULL;
+            if(c->function_get(&candidate,c->module,"nya_interleave_two")==CUDA_SUCCESS)c->interleave_two=candidate;
+            candidate=NULL;
+            if(c->function_get(&candidate,c->module,"nya_interleaved_two_14_2")==CUDA_SUCCESS)c->interleaved_two_q6=candidate;
+        }
+#endif
+#ifdef NYA_INTERLEAVED_REUSE
+        if(!c->reference && (types[i]==12 || types[i]==14)) {
+            if(!c->interleave_four) {
+                CUfunction candidate=NULL;
+                if(c->function_get(&candidate,c->module,"nya_interleave_four")==CUDA_SUCCESS)c->interleave_four=candidate;
+            }
+            snprintf(name,sizeof(name),"nya_interleaved_reuse_%u_4",types[i]);
+            CUfunction candidate=NULL;
+            if(c->function_get(&candidate,c->module,name)==CUDA_SUCCESS)c->interleaved_reuse[types[i]]=candidate;
+#ifdef NYA_INTERLEAVED_INTEGER
+            if(!training && types[i]==12 && c->interleave_four && c->interleaved_reuse[12]) {
+                candidate=NULL;
+                if(c->function_get(&candidate,c->module,"nya_interleaved_integer_12_4")==CUDA_SUCCESS)
+                    c->interleaved_integer_q4=candidate;
+            }
+#endif
+        }
+#endif
         snprintf(name, sizeof(name), "nya_gemm_%u", types[i]);
         if (c->function_get(&c->gemm[types[i]], c->module, name) != CUDA_SUCCESS) goto failure;
         snprintf(name, sizeof(name), "nya_gemm64_%u", types[i]);
@@ -305,6 +437,61 @@ static nya_cuda_context *nya_cuda_create_for(int training)
         snprintf(name, sizeof(name), "nya_expand_t_%u", types[i]);
         if (c->function_get(&c->expand_transposed[types[i]], c->module, name) != CUDA_SUCCESS) goto failure;
     }
+#ifdef NYA_INTEGER_DOT
+    const char *integer_dot = getenv("NYA_CUDA_INTEGER_DOT");
+    if (!training && !c->reference && integer_dot && !strcmp(integer_dot,"1")) {
+        CUfunction dot = NULL, add = NULL, qkv12 = NULL, qkv14 = NULL;
+        /* Publish only a complete optional kernel group; otherwise keep native. */
+        if (c->function_get(&dot,c->module,"nya_dot_integer_12") == CUDA_SUCCESS &&
+            c->function_get(&add,c->module,"nya_add_integer_12") == CUDA_SUCCESS &&
+            c->function_get(&qkv12,c->module,"nya_qkv_integer_12") == CUDA_SUCCESS &&
+            c->function_get(&qkv14,c->module,"nya_qkv_integer_14") == CUDA_SUCCESS) {
+            c->dot[12] = dot;
+            c->integer_add = add;
+            c->integer_qkv[0] = qkv12;
+            c->integer_qkv[1] = qkv14;
+        }
+    }
+#endif
+#ifdef NYA_INTEGER_Q6
+    const char *integer_q6 = getenv("NYA_CUDA_INTEGER_Q6");
+    if (!training && !c->reference && integer_q6 && !strcmp(integer_q6,"1")) {
+        CUfunction dot = NULL, add = NULL;
+        if (c->function_get(&dot,c->module,"nya_dot_q6_large") == CUDA_SUCCESS &&
+            c->function_get(&add,c->module,"nya_add_q6_large") == CUDA_SUCCESS) {
+            c->dot[14] = dot;
+            c->integer_q6_add = add;
+        }
+    }
+#endif
+#ifdef NYA_BYTE_GATE
+    const char *byte_gate = getenv("NYA_CUDA_BYTE_GATE");
+    if (!training && !c->reference && byte_gate && !strcmp(byte_gate,"1")) {
+        CUfunction candidate = NULL;
+        if (c->function_get(&candidate,c->module,"nya_gate_up_byte_scales_2048") == CUDA_SUCCESS)
+            c->byte_gate = candidate;
+    }
+#endif
+#ifdef NYA_GEMMA_GATE
+    if (!training && !c->reference) {
+        CUfunction candidate = NULL;
+        if (c->function_get(&candidate,c->module,"nya_gate_up_gemma_byte_3840") == CUDA_SUCCESS)
+            c->gemma_gate = candidate;
+    }
+#endif
+#ifdef NYA_BYTE_DOT
+    const char *byte_dot = getenv("NYA_CUDA_BYTE_DOT");
+    if (!training && !c->reference && byte_dot && !strcmp(byte_dot,"1")) {
+        CUfunction dot=NULL, add=NULL, qkv12=NULL, qkv14=NULL;
+        if (c->function_get(&dot,c->module,"nya_dot_byte_12")==CUDA_SUCCESS &&
+            c->function_get(&add,c->module,"nya_add_byte_12")==CUDA_SUCCESS &&
+            c->function_get(&qkv12,c->module,"nya_qkv_byte_12")==CUDA_SUCCESS &&
+            c->function_get(&qkv14,c->module,"nya_qkv_byte_14")==CUDA_SUCCESS) {
+            c->byte_dot=dot; c->byte_add=add;
+            c->byte_qkv[0]=qkv12; c->byte_qkv[1]=qkv14;
+        }
+    }
+#endif
     if (!training) {
     nya_blas_open(c);
 #ifdef NYA_ENABLE_CUTLASS
@@ -419,7 +606,11 @@ static int nya_cuda_matmul_typed(nya_cuda_context *c, const void *weights, size_
         void *matrix_arguments[] = {&matrix, &c->input, &c->output, &cols, &stride, &r, &b};
         unsigned tile = b >= 32 && r >= 32 ? c->gemm_tile : 32, bx = tile == 64 ? 16 : 32;
         CUfunction kernel = tile == 64 ? c->gemm_large[type] : c->gemm[type];
-        if (c->launch(kernel, (r+tile-1)/tile, (b+tile-1)/tile, 1, bx, 256/bx, 1, 0, c->stream, matrix_arguments, NULL) != CUDA_SUCCESS) goto done;
+        unsigned grid_y;
+        CUfunction narrow=nya_cuda_narrow_kernel(c,type,b,&grid_y);
+        if(narrow) {
+            if(c->launch(narrow,(r+7)/8,grid_y,1,256,1,1,0,c->stream,matrix_arguments,NULL)!=CUDA_SUCCESS) goto done;
+        } else if (c->launch(kernel, (r+tile-1)/tile, (b+tile-1)/tile, 1, bx, 256/bx, 1, 0, c->stream, matrix_arguments, NULL) != CUDA_SUCCESS) goto done;
         }
     } else if (c->launch(function, blocks, 1, 1, 256, 1, 1, 0, c->stream, arguments, NULL) != CUDA_SUCCESS) goto done;
     if (c->stream_sync(c->stream) != CUDA_SUCCESS ||
@@ -445,6 +636,7 @@ int nya_cuda_matvec(nya_cuda_context *c, const void *weights, size_t rows, size_
 
 #include "compute_backend.h"
 #include "resident.inc"
+#include "assisted_ffn.inc"
 static void *cuda_backend_create(void) { return nya_cuda_create(); }
 static void cuda_backend_free(void *p) { nya_cuda_free(p); }
 static int cuda_backend_active(const void *p) { return nya_cuda_active(p); }
@@ -457,7 +649,7 @@ static int cuda_backend_matmul(void *p, const void *w, size_t r, size_t c,
 const nya_backend_interface *nya_cuda_backend(void)
 {
     static const nya_backend_interface api = {NYA_BACKEND_CUDA, "cuda", NYA_COMPUTE_MATVEC | NYA_COMPUTE_QUANTIZED | NYA_COMPUTE_RESIDENT | NYA_COMPUTE_MATMUL,
-        cuda_backend_create, cuda_backend_free, cuda_backend_active, cuda_backend_matvec, cuda_plan_create, cuda_plan_free, cuda_plan_token, cuda_plan_prefill, cuda_plan_stats, cuda_backend_matmul, NULL, cuda_plan_read_kv, NULL};
+        cuda_backend_create, cuda_backend_free, cuda_backend_active, cuda_backend_matvec, cuda_plan_create, cuda_plan_free, cuda_plan_token, cuda_plan_prefill, cuda_plan_stats, cuda_backend_matmul, NULL, cuda_plan_read_kv, NULL, cuda_plan_verify, cuda_plan_rewind, cuda_plan_hidden, cuda_plan_borrow_attention, cuda_assisted_ffn};
     return &api;
 }
 #include "training.inc"

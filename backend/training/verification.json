@@ -1,0 +1,308 @@
+{
+  "providers": [
+    "native",
+    "pytorch",
+    "tensorflow"
+  ],
+  "quick": false,
+  "discovered": {
+    "native": true,
+    "pytorch": true,
+    "tensorflow": true
+  },
+  "runs": [
+    {
+      "name": "native-full",
+      "cli": true,
+      "steps": 4,
+      "losses": [
+        5.63945757,
+        5.33647483,
+        5.08935724,
+        4.90817322
+      ],
+      "validation": [
+        5.34798681,
+        5.100993,
+        4.91886609,
+        4.76683426
+      ],
+      "model_sha256": "db27f50bfd324b0ad24f0130cf9d7393bee36527f2261a7aa92de6d1977b6eef"
+    },
+    {
+      "name": "native-reload-native",
+      "cli": false,
+      "steps": 1,
+      "losses": [
+        4.75607259
+      ],
+      "validation": [
+        4.60517752
+      ],
+      "model_sha256": "e37ef5553fe9ac7af5382a4e9a183d26034a742996486c58a6889417bdc098ec",
+      "import_validation": 4.76683426
+    },
+    {
+      "name": "native-first",
+      "cli": false,
+      "steps": 2,
+      "losses": [
+        5.63945757,
+        5.33647483
+      ],
+      "validation": [
+        5.34798681,
+        5.100993
+      ],
+      "model_sha256": "7ed60aa183e34b5e33bdba63761d681ade87b49e72e1ddf8c0e60792611338cb"
+    },
+    {
+      "name": "native-resume",
+      "cli": false,
+      "steps": 2,
+      "losses": [
+        5.08935724,
+        4.90817322
+      ],
+      "validation": [
+        4.91886609,
+        4.76683426
+      ],
+      "model_sha256": "db27f50bfd324b0ad24f0130cf9d7393bee36527f2261a7aa92de6d1977b6eef"
+    },
+    {
+      "name": "native-signal",
+      "cli": true,
+      "steps": 23,
+      "losses": [
+        5.63945757,
+        5.33647483,
+        5.08935724,
+        4.90817322,
+        4.75607259,
+        4.60093437,
+        4.44751733,
+        4.2937554,
+        4.13935457,
+        3.98515034,
+        3.82856502,
+        3.67107749,
+        3.51140564,
+        3.35198436,
+        3.19380205,
+        3.0365324,
+        2.88097,
+        2.72756423,
+        2.57765896,
+        2.4309987,
+        2.2886138,
+        2.15154212,
+        2.01954784
+      ],
+      "validation": [],
+      "model_sha256": "7833402b5a683b0442304f4eeb1920bd8e5b111d00a643e38cafbde61f861072"
+    },
+    {
+      "name": "native-eof",
+      "cli": false,
+      "steps": 0,
+      "losses": [],
+      "validation": [],
+      "model_sha256": "abf340966684df4a48c331fb01df3041a93dd044d1e2a758bdfc21f3c175cce4"
+    },
+    {
+      "name": "pytorch-full",
+      "cli": true,
+      "steps": 4,
+      "losses": [
+        5.639457430158343,
+        5.336474554879325,
+        5.089357512337821,
+        4.908173152378628
+      ],
+      "validation": [
+        5.347986493791852,
+        5.100993383498419,
+        4.91886602129255,
+        4.766834622337704
+      ],
+      "model_sha256": "912cbe047c0bd485524e0ad9c6efcac6718a0e8ac95bdee6a1a5a823c1070ca4"
+    },
+    {
+      "name": "native-reload-pytorch",
+      "cli": false,
+      "steps": 1,
+      "losses": [
+        4.75607259
+      ],
+      "validation": [
+        4.60517752
+      ],
+      "model_sha256": "45608da30a55351617a5ec22e745661b1c8124ef05754d14200783ecc5c032e2",
+      "import_validation": 4.76683426
+    },
+    {
+      "name": "pytorch-first",
+      "cli": false,
+      "steps": 2,
+      "losses": [
+        5.639457430158343,
+        5.336474554879325
+      ],
+      "validation": [
+        5.347986493791852,
+        5.100993383498419
+      ],
+      "model_sha256": "9350f37e1757e921a7877fd4f8a16aa4a3e9393eb1f97ddd1d98ce1945f7aadf"
+    },
+    {
+      "name": "pytorch-resume",
+      "cli": false,
+      "steps": 2,
+      "losses": [
+        5.089357512337821,
+        4.908173152378628
+      ],
+      "validation": [
+        4.91886602129255,
+        4.766834622337704
+      ],
+      "model_sha256": "912cbe047c0bd485524e0ad9c6efcac6718a0e8ac95bdee6a1a5a823c1070ca4"
+    },
+    {
+      "name": "pytorch-signal",
+      "cli": true,
+      "steps": 7,
+      "losses": [
+        5.639457430158343,
+        5.336474554879325,
+        5.089357512337821,
+        4.908173152378628,
+        4.756072861807687,
+        4.600934301103864,
+        4.447517122541155
+      ],
+      "validation": [],
+      "model_sha256": "0f62959af6d3181def42842b6877280a5379df54fd7ff7804493c0ea47c78167"
+    },
+    {
+      "name": "pytorch-eof",
+      "cli": false,
+      "steps": 0,
+      "losses": [],
+      "validation": [],
+      "model_sha256": "abf340966684df4a48c331fb01df3041a93dd044d1e2a758bdfc21f3c175cce4"
+    },
+    {
+      "name": "tensorflow-full",
+      "cli": true,
+      "steps": 4,
+      "losses": [
+        5.639457702636719,
+        5.336475372314453,
+        5.089357376098633,
+        4.908173561096191
+      ],
+      "validation": [
+        5.34798728852045,
+        5.100992997487386,
+        4.918866089412144,
+        4.766834622337704
+      ],
+      "model_sha256": "fa50d7992402b13dea2e41e3e4a65cccdd8993ee95ab3850f745911d5a943769"
+    },
+    {
+      "name": "native-reload-tensorflow",
+      "cli": false,
+      "steps": 1,
+      "losses": [
+        4.75607259
+      ],
+      "validation": [
+        4.60517715
+      ],
+      "model_sha256": "0c20f614f1056ad54d89ca4e7ff222b9184aac406e54014bad5cf4817b426c45",
+      "import_validation": 4.76683426
+    },
+    {
+      "name": "tensorflow-first",
+      "cli": false,
+      "steps": 2,
+      "losses": [
+        5.639457702636719,
+        5.336475372314453
+      ],
+      "validation": [
+        5.34798728852045,
+        5.100992997487386
+      ],
+      "model_sha256": "afaab7b35555aca2e289ddd39b3e3475bb18586b028ae5e63f6bde113cb71d0d"
+    },
+    {
+      "name": "tensorflow-resume",
+      "cli": false,
+      "steps": 2,
+      "losses": [
+        5.089357376098633,
+        4.908173561096191
+      ],
+      "validation": [
+        4.918866089412144,
+        4.766834622337704
+      ],
+      "model_sha256": "fa50d7992402b13dea2e41e3e4a65cccdd8993ee95ab3850f745911d5a943769"
+    },
+    {
+      "name": "tensorflow-signal",
+      "cli": true,
+      "steps": 7,
+      "losses": [
+        5.639457702636719,
+        5.336475372314453,
+        5.089357376098633,
+        4.908173561096191,
+        4.756072998046875,
+        4.6009345054626465,
+        4.447517395019531
+      ],
+      "validation": [],
+      "model_sha256": "c902d4e28e94826f1b3e51b89dc30571bc140e58bbc23ae1dded2a01177b2d40"
+    },
+    {
+      "name": "tensorflow-eof",
+      "cli": false,
+      "steps": 0,
+      "losses": [],
+      "validation": [],
+      "model_sha256": "abf340966684df4a48c331fb01df3041a93dd044d1e2a758bdfc21f3c175cce4"
+    },
+    {
+      "name": "tensorflow-from-pytorch",
+      "cli": true,
+      "steps": 2,
+      "losses": [
+        5.089357376098633,
+        4.908173561096191
+      ],
+      "validation": [
+        4.918866089412144,
+        4.766834622337704
+      ],
+      "model_sha256": "ca9972410e923b58fe5017d5ecbd39a896b267b05634406c1e45a5ac744afed6"
+    },
+    {
+      "name": "pytorch-from-tensorflow",
+      "cli": true,
+      "steps": 2,
+      "losses": [
+        5.089357239859445,
+        4.908173152378628
+      ],
+      "validation": [
+        4.91886602129255,
+        4.766834622337704
+      ],
+      "model_sha256": "489266fb9eb8eef5b0f393858ec0ef277040fb3e6501a8ca68f9a0ff11653df1"
+    }
+  ]
+}

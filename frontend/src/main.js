@@ -1,25 +1,48 @@
 import"./styles.css";
-import {icon, navigationMarkup} from './icons.js';
+import logoUrl from '../app-icon.svg?url';
+import './clay.css';
+import './execution.css';
+import {previewModel,recentModels} from './placement.js';
+import {installJobs,redact} from './activity.js';
+import './benchmark.css';
+import {benchmarkView, getBenchmarkJob, importEvidence as parseBenchmark} from './benchmark-runner.js';
+import {resourceWorkspace,queueResourceInspection} from './resources.js';
+import {exploreWorkspace} from './explore-workspace.js';
+import {datasetWorkspace} from './dataset-workspace.js';
+import {evaluationWorkspace} from './evaluation-workspace.js';
+import {agentWorkspace} from './agent-workspace.js';
+import {workflowWorkspace} from './workflow-workspace.js';
+import {contextWorkspace,contextIdentity} from './context-workspace.js';
+import {appearanceControls,syncAppearanceColors} from './appearance-controls.js';
+import {icon, navigationMarkup,navigationGroups} from './icons.js';
+import {installSwitcher} from './switcher.js';
+import {switcherItems} from './switcher-data.js';
+import {installModelInspector} from './model-inspector.js';
 import {messageBody} from './message.js';
-import {benchmarkMarkup, parseBenchmark} from './benchmark.js';
-import {parseTrainingMetric, parseEvaluationMetric, currentTrainingLines} from './training-metrics.js';
+import {parseTrainingMetric, parseTrainingDeviceMetric, parseEvaluationMetric, currentTrainingLines} from './training-metrics.js';
 import{backend}from"./api.js";
 import {formatConversation, normalizeChat, generationOptions} from "./session.js";
-import {workspaceMarkup, apiMarkup} from "./workspace.js";
-import{chooseCheckpoint,chooseDataset,chooseModel,chooseOutput,getBackendConnection,invokeDesktop}from"./platform.js";
+import {workspaceMarkup, apiMarkup, engineControl} from "./workspace.js";
+import{chooseCheckpoint,chooseDataset,chooseMetrics,chooseModel,chooseOutput,getBackendConnection,invokeDesktop}from"./platform.js";
+import {trainers, normalizeTraining, switchTrainer, hasTrainer, trainingArgs} from './training-backends.js';
+import {LLAMA,endpointRequest,restoreProviders,savedProviders,selectedModels} from './providers.js';
+import {connectionSettings,llamaOptions} from './provider-controls.js';
 
+const trainingDrafts = new Map();
+// Accumulation processes one sequence (or DPO pair) at a time; validation
+// uses a fixed prefix at configured intervals and never updates weights.
 // Storage and imported chats are untrusted. A corrupt value must not blank the app.
 let persisted={};
 try { persisted=JSON.parse(localStorage.getItem("fyodor-state")||"{}")||{}; } catch {}
 if(typeof persisted!=="object"||Array.isArray(persisted))persisted={};
-if(!["workspace","models","chat","playground","training","logs","api","benchmark"].includes(persisted.view))persisted.view="workspace";
+if(!["workspace","resources","writing","explore","datasets","evaluations","agents","workflows","context","models","chat","playground","training","logs","api","benchmark"].includes(persisted.view))persisted.view="workspace";
 const restored=[];
 for(const entry of Array.isArray(persisted.chats)?persisted.chats.slice(0,300):[]) {
   try { const c=normalizeChat(entry,crypto.randomUUID());if(entry.id===persisted.active)persisted.active=c.id;restored.push(c); } catch {}
 }
 persisted.chats=restored;
-const defaults={temperature:.8,top_p:.95,top_k:40,max_tokens:256,seed:"",system:"",frequency_penalty:0,presence_penalty:0,stop:"",draft_model_id:"",speculative_tokens:4};
-const trainingDefaults={mode:"pretrain",data:"",output:"",base:"",checkpoint:"",resume:"",steps:100,accumulate:1,threads:0,evalData:"",evalEvery:10,evalRecords:0,learningRate:.001,rank:0,beta:.1,context:256,dimension:64,feedForward:128,layers:2,heads:4,kvHeads:2,seed:42,memoryMib:256};
+const defaults={temperature:.8,top_p:.95,top_k:40,max_tokens:256,seed:"",system:"",frequency_penalty:0,presence_penalty:0,stop:"",localStop:"",draft_model_id:"",speculative_tokens:4};
+const trainingDefaults={backend:'native',mode:"pretrain",data:"",output:"",base:"",checkpoint:"",resume:"",metrics:"",steps:100,accumulate:1,threads:0,evalData:"",evalEvery:10,evalRecords:0,learningRate:.001,rank:0,beta:.1,context:256,dimension:64,feedForward:128,layers:2,heads:4,kvHeads:2,seed:42,memoryMib:256,compute:"cpu",deviceMemoryMib:1024,qlora:false,qloraRecompute:'off',qloraGpuMib:7168,qloraCpuMib:12288};
 // Restore only known primitive settings. Imported storage cannot introduce
 // arbitrary attribute strings where a numeric control is expected.
 function restoreSettings(defaults, value){
@@ -34,35 +57,46 @@ function restoreSettings(defaults, value){
   }
   return result;
 }
+const {profiles,active:activeProvider}=restoreProviders(persisted);
 const s={
-  view:persisted.view||"workspace",health:null,runtime:null,baseUrl:"",actionBusy:false,models:[],selected:persisted.selected||null,
+  view:persisted.view||"workspace",engine:"nya",health:null,runtime:null,baseUrl:"",actionBusy:false,models:[],selected:persisted.selected||null,
+  recents:recentModels(persisted.recents),hideHistory:persisted.hideHistory===true,
   chats:persisted.chats||[],active:persisted.active||null,params:restoreSettings(defaults,persisted.params),
-  provider:restoreSettings({type:"local",endpoint:"https://api.openai.com/v1",apiKey:"",model:"",remember:false,stream:true},persisted.provider),
+  provider:activeProvider,
   agent:restoreSettings({enabled:false,maxTurns:6},persisted.agent),training:restoreSettings(trainingDefaults,persisted.training),
   trainStatus:{running:false,exitCode:null},logs:[],appLogs:[],busy:false,query:"",lastPrompt:"",labAnswer:null,
 };
-if(!["local","openai"].includes(s.provider.type))s.provider.type="local";
+normalizeTraining(s.training);
+for(const name of Object.keys(trainers)){
+  const draft=persisted.trainingDrafts?.[name];
+  if(name!==s.training.backend&&draft?.backend===name)
+    trainingDrafts.set(name,normalizeTraining(restoreSettings(trainingDefaults,draft)));
+}
 s.agent.maxTurns=Math.max(1,Math.min(24,Math.trunc(s.agent.maxTurns)));
 // Window-only state never enters session storage or backend payloads.
-const ui={benchmarks:[],logPaused:false,error:'',messageLimit:80};
-const meta={models:["Models","local registry and compute"],benchmark:["Benchmarks","measured runtime results"],api:["API access","local REST interfaces"],workspace:["Overview","models and activity"],chat:["Chat","conversation"],playground:["Playground","generation controls"],training:["Training","native C trainer"],logs:["Logs","engine and trainer"]};
+const ui={benchmarks:[],logPaused:false,error:'',messageLimit:80,trainingDevices:null,trainingDevicesPending:false,trainingDevicesChecked:false,trainingDevicesError:''};
+const meta={workflows:["Workflows","steps, checks and saved results"],agents:["Agents","profiles, tools and run history"],evaluations:["Evaluations","saved tests and model quality"],datasets:["Datasets","prepare training data"],explore:["Explore","worlds and lore"],writing:["Writing","local text, characters and revisions"],context:["Context","permission-checked generation and receipts"],resources:["Resources","local documents and notes"],models:["Models","local registry and compute"],benchmark:["Benchmarks","measured runtime results"],api:["API access","local REST interfaces"],workspace:["Overview","models and activity"],chat:["Chat","conversation"],playground:["Playground","generation controls"],training:["Training","train with your data"],logs:["Logs","engine and trainer"]};
 const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+"";
 const mid=m=>m.id??m.model_id;
 const mname=m=>m.name||m.path?.split(/[\\/]/).pop()||`model ${mid(m)}`;
 const root=document.querySelector("#app");
-function save(){try{localStorage.setItem("fyodor-state",JSON.stringify({view:s.view,selected:s.selected,chats:s.chats,active:s.active,params:s.params,provider:{...s.provider,apiKey:s.provider.remember?s.provider.apiKey:""},agent:s.agent,training:s.training}))}catch{toast("Session storage is full; export chats to keep a copy.","error")}}
-function log(message,source="ui"){s.appLogs.push(`[${new Date().toLocaleTimeString()}] [${source}] ${message}`);if(s.appLogs.length>400)s.appLogs.shift()}
+function save(){try{localStorage.setItem("fyodor-state",JSON.stringify({view:s.view,recents:s.recents,hideHistory:s.hideHistory,selected:s.selected,chats:s.chats,active:s.active,params:s.params,...savedProviders(s.provider,profiles),agent:s.agent,training:s.training,trainingDrafts:Object.fromEntries([...trainingDrafts].filter(([name])=>name!==s.training.backend))}))}catch{toast("Session storage is full; export chats to keep a copy.","error")}}
+const sanitize=text=>redact(text,[profiles.openai.apiKey,profiles[LLAMA].apiKey,ui.localToken]);
+function log(message,source="ui"){message=sanitize(message);s.appLogs.push(`[${new Date().toLocaleTimeString()}] [${source}] ${message}`);if(s.appLogs.length>400)s.appLogs.shift()}
 function toast(text,kind=""){const node=document.querySelector("#toast");if(!node)return;node.textContent=text;node.className="show "+kind;clearTimeout(toast.timer);toast.timer=setTimeout(()=>node.className="",2600)}
 function newChat(open=true){const c={id:id(),title:"New chat",created:Date.now(),messages:[],draft:""};s.chats.unshift(c);s.active=c.id;if(open)s.view="chat";save();return c}
 if(!s.chats.length)newChat(false);
 if(!s.chats.some(c=>c.id===s.active))s.active=s.chats[0].id;
 const chat=()=>s.chats.find(c=>c.id===s.active)||s.chats[0];
 
-root.innerHTML=`<div class="app-shell"><aside class="rail"><button class="wordmark" data-view="workspace" aria-label="Fyodor overview"><span>F</span><b>fyodor</b></button><nav aria-label="Workspaces">${navigationMarkup()}</nav><div class="rail-bottom"><button id="collapse-sidebar" aria-label="Toggle sidebar" title="Toggle sidebar">${icon('sidebar')}<span>Collapse sidebar</span></button><div class="rail-status"><i></i><span id="engine-state">starting</span></div></div></aside>
-<aside class="history-panel"><div class="history-head"><b>Chats</b><button id="new-chat" aria-label="New conversation">+</button></div><label class="search">⌕<input id="chat-search" placeholder="Search chats"></label><div id="history"></div><div class="history-tools"><button id="import-chat">import</button><button id="export-chat">export</button><input type="file" id="import-file" accept=".json" hidden></div></aside>
-<section class="stage"><header><button class="mobile-menu" aria-label="Open navigation">${icon('menu')}</button><div><b id="view-title"></b><span id="view-meta"></span></div><span class="provider-pill" id="provider-pill"></span><select id="global-model" aria-label="Active model"></select><button class="load-model">Load model</button><button class="settings-button" id="open-settings" aria-label="Settings">${icon('settings')}</button></header><main id="workspace" aria-label="Workspace"></main><footer><span><i class="dot"></i><b id="footer-engine">backend</b></span><span id="footer-stat">0 models</span></footer></section></div><div class="scrim"></div><dialog id="settings" aria-label="Settings"></dialog><div id="toast" role="status" aria-live="polite"></div>`;
+const brandMark=`<img class="brand-mark" src="${logoUrl}" alt="" draggable="false">`;
+root.innerHTML=`<div class="app-shell"><aside class="rail"><button class="wordmark" data-view="workspace" aria-label="Fyodor overview">${brandMark}<b>fyodor</b></button><nav aria-label="Workspaces">${navigationMarkup()}</nav><div class="rail-bottom"><button id="collapse-sidebar" aria-label="Toggle sidebar" title="Toggle sidebar">${icon('sidebar')}<span>Collapse sidebar</span></button><div class="rail-status"><i></i><span id="engine-state">starting</span></div></div></aside>
+<aside class="history-panel" id="sessions" aria-label="Conversation history"><div class="history-head"><b>Chats</b><button id="new-chat" aria-label="New conversation">+</button></div><label class="search">⌕<input id="chat-search" placeholder="Search chats"></label><div id="history"></div><div class="history-tools"><button id="import-chat">import</button><button id="export-chat">export</button><input type="file" id="import-file" accept=".json" hidden></div></aside>
+<section class="stage"><header><button class="mobile-menu" aria-label="Open navigation">${icon('menu')}</button><div><b id="view-title"></b><span id="view-meta"></span></div><span class="provider-pill" id="provider-pill"></span><select id="global-model" aria-label="Active model"></select><button class="load-model">Load model</button><button class="settings-button" id="open-switcher" aria-label="Quick switcher" title="Quick switcher (Ctrl/Cmd+K)">${icon('search')}</button><button class="settings-button" id="open-settings" aria-label="Settings">${icon('settings')}</button></header><main id="workspace" aria-label="Workspace"></main><footer><span><i class="dot"></i><b id="footer-engine">backend</b></span><span id="footer-stat">0 models</span><button id="open-jobs" aria-haspopup="dialog">${icon("workflows")}<span>Jobs</span></button></footer></section></div><div class="scrim"></div><dialog id="settings" aria-label="Settings"></dialog><div id="toast" role="status" aria-live="polite"></div><span id="generation-status" aria-live="polite"></span>`;
 const viewRoot=document.querySelector("#workspace");
+const modelInspector=installModelInspector({api:backend,getState:()=>s});
+const jobs=installJobs({trigger:document.querySelector('#open-jobs'),getState:()=>s,getRequest:()=>ui.request,getBenchmarkJob,stop:stopGeneration,navigate});
 const narrowNavigation=matchMedia('(max-width:940px)');
 function syncNavigation(){
   const open=narrowNavigation.matches&&document.body.classList.contains('menu-open');
@@ -73,58 +107,234 @@ function syncNavigation(){
 }
 new MutationObserver(syncNavigation).observe(document.body,{attributes:true,attributeFilter:['class']});
 narrowNavigation.addEventListener('change',syncNavigation);syncNavigation();
+function navigate(view){
+  if(!Object.hasOwn(meta,view))throw Error('Choose an available workspace.');
+  s.view=view;document.body.classList.remove('menu-open');syncNavigation();render();if(view==='logs')refreshLogs();
+}
+installSwitcher({button:document.querySelector('#open-switcher'),api:backend,getItems:()=>switcherItems(navigationGroups,s.chats),
+  onOpen:()=>{document.body.classList.remove('menu-open');syncNavigation();},
+  openResource:reference=>{queueResourceInspection(reference);navigate('resources');},
+  execute:item=>{
+    if(item.kind==='view')navigate(item.id);
+    else if(item.kind==='chat'){if(!s.chats.some(chat=>chat.id===item.id))throw Error('This conversation is no longer available.');s.active=item.id;navigate('chat');}
+    else if(item.kind==='action'){
+      if(item.id==='new-chat'){newChat();render();}
+      else if(item.id==='settings')openSettings();
+      else if(item.id==='jobs')jobs.show();
+      else if(item.id==='memory')inspectMemory();
+      else if(item.id==='load')void load();
+      else if(item.id==='sidebar')document.querySelector('#collapse-sidebar').click();
+    }
+  }
+});
 
 function history(){const q=s.query.toLowerCase(),list=s.chats.filter(c=>!q||c.title.toLowerCase().includes(q));document.querySelector("#history").innerHTML=list.map(c=>`<button class="history-item ${c.id===s.active?"active":""}" data-chat="${c.id}"><span>${esc(c.title)}</span><small>${c.messages.length} messages</small></button>`).join("")||'<p class="no-results">No matching chats.</p>'}
-function modelOptions(){if(s.provider.type==="openai")return `<option value="remote">${esc(s.provider.model||"Set endpoint model")}</option>`;return '<option value="">No model</option>'+s.models.filter(m=>m.generation_supported).map(m=>`<option value="${mid(m)}" ${mid(m)===s.selected?"selected":""}>${esc(mname(m))}</option>`).join("")}
-function render(){
+function modelOptions(){
+  if(s.provider.type===LLAMA)return llamaOptions(selectedModels(s.provider),s.provider.model);
+  if(s.provider.type==="openai")return `<option value="remote">${esc(s.provider.model||"Set endpoint model")}</option>`;
+  return '<option value="">No model</option>'+s.models.filter(m=>m.generation_supported).map(m=>`<option value="${mid(m)}" ${mid(m)===s.selected?"selected":""}>${esc(mname(m))}</option>`).join("");
+}
+function syncHeader(){
   document.body.dataset.view=s.view;
+  document.body.classList.toggle('hide-history',s.hideHistory);
+  jobs.update();
   document.querySelectorAll("[data-view]").forEach(n=>n.classList.toggle("active",n.dataset.view===s.view));
   document.querySelector("#view-title").textContent=meta[s.view][0];document.querySelector("#view-meta").textContent=meta[s.view][1];
   document.querySelector("#global-model").innerHTML=modelOptions();
-  document.querySelector("#provider-pill").textContent=s.provider.type==="local"?"LOCAL":"OPENAI";
-  document.querySelector(".stage>header .load-model").hidden=s.provider.type!=="local";
+  const server=s.provider.type===LLAMA;
+  document.querySelector("#provider-pill").textContent=server?'llama.cpp':s.provider.type==="local"?s.engine.toUpperCase():"OpenAI API";
+  const endpointView=s.provider.type!=='local'&&['chat','playground'].includes(s.view);
+  document.querySelector('#footer-engine').textContent=endpointView ? (server?'llama.cpp · local server':'OpenAI-compatible endpoint') :
+    !s.health?'disconnected':s.engine==='nya'?'nya · C runtime':'llama-fyodor';
+  document.querySelector(".stage>header .load-model").hidden=s.provider.type!=="local"||s.view==='workspace'||s.view==='models';
   document.querySelectorAll('.rail [data-view]').forEach(n=>n.setAttribute('aria-current',n.dataset.view===s.view?'page':'false'));
   const activeRuntime=s.runtime?.models?.find(m=>m.model_id===s.selected);
-  document.querySelector('#footer-stat').textContent=`${s.models.length} models · ${activeRuntime?.compute?.toUpperCase()||'no active compute'}${s.busy?' · generating':s.actionBusy?' · loading':s.trainStatus.running?' · training':''}`;
+  const activeDevice=activeRuntime && s.engine==='llama-fyodor' && s.forkAvailable && s.forkSplit
+    ?'CPU + CUDA':activeRuntime?.compute?.toUpperCase()||'no active compute';
+  const activity=s.busy?' · generating':s.actionBusy?' · loading':s.trainStatus.running?' · training':'';
+  document.querySelector('#footer-stat').textContent=endpointView ? (s.provider.model?'Endpoint model selected':'Choose a model in Settings')+activity :
+    `${s.models.length} ${s.models.length===1?'model':'models'} · ${activeDevice}${activity}`;
   document.querySelector('#global-model').disabled=s.busy||s.actionBusy;
   document.querySelectorAll('.stage>header .load-model').forEach(n=>n.disabled=s.actionBusy||s.busy);
-  history();({workspace,models:()=>{viewRoot.innerHTML=workspaceMarkup(s,true)},benchmark:()=>{viewRoot.innerHTML=benchmarkMarkup(ui.benchmarks)},chat:chatView,playground,training:trainingView,logs:logsView,api:()=>viewRoot.innerHTML=apiMarkup(s)}[s.view]||workspace)();save();paintRanges();
+  history();
+}
+function render(){
+  syncHeader();({workspace,resources:()=>resourceWorkspace(viewRoot),writing:()=>resourceWorkspace(viewRoot,'writing',s.selected),explore:()=>exploreWorkspace(viewRoot),datasets:()=>datasetWorkspace(viewRoot,prepareDatasetTraining,()=>s.chats,contextIdentity),evaluations:()=>evaluationWorkspace(viewRoot,s.selected),agents:()=>agentWorkspace(viewRoot,()=>s.provider),workflows:()=>workflowWorkspace(viewRoot,()=>s.provider,s.selected),context:()=>contextWorkspace(viewRoot,s.selected),models:()=>{viewRoot.innerHTML=workspaceMarkup(s,true)},benchmark:()=>benchmarkView(viewRoot,s,ui.benchmarks,backend,render,download),chat:chatView,playground,training:trainingView,logs:logsView,api:()=>viewRoot.innerHTML=apiMarkup(s)}[s.view]||workspace)();save();paintRanges();
+}
+function prepareDatasetTraining({mode}){
+  // Until the native service materializes a resource revision as a training
+  // file, export and require explicit path selection. Clear stale format/path
+  // combinations so the handoff cannot launch against a previous dataset.
+  s.training.mode=mode;s.training.data='';s.training.evalData='';s.training.resume='';s.view='training';
+  render();toast('Choose your exported file in Training’s dataset field.');
 }
 
 function workspace(){viewRoot.innerHTML=workspaceMarkup(s);}
 
-function messageMarkup(m,index){return `<article class="message ${m.role}"><i>${m.role==="assistant"?"F":m.role==="tool"?"T":"YOU"}</i><div><header><b>${m.role==="assistant"?"Fyodor":m.role}</b><span>${m.tokens?m.tokens+" tokens":""}${m.seconds?' · '+m.seconds.toFixed(2)+'s':''}</span></header>${messageBody(m.text)}<footer><button data-copy="${index}">Copy</button>${m.role==="assistant"?`<button data-regen="${index}" ${s.busy?'disabled':''}>Regenerate</button>`:`<button data-edit="${index}" ${s.busy?'disabled':''}>Edit & resend</button>`}</footer></div></article>`}
+function messageMarkup(m,index){
+  const disabled=s.busy||s.actionBusy?'disabled':'';
+  const action=m.role==='assistant'
+    ? `<button data-regen="${index}" title="Regenerate in a new conversation" ${disabled}>Regenerate</button>`
+    : `<button data-edit="${index}" ${disabled}>Edit in new chat</button>`;
+  const details=[m.stopped?'Stopped':'',m.tokens?m.tokens+' tokens':'',m.seconds?m.seconds.toFixed(2)+'s':''].filter(Boolean);
+  return `<article class="message ${m.role}">${m.role==='assistant'?brandMark:`<i aria-hidden="true">${m.role==='tool'?'T':'YOU'}</i>`}<div>
+    <header><b>${m.role==='assistant'?'Fyodor':m.role==='tool'?'Tool':'You'}</b><span>${details.join(' · ')}</span></header>
+    ${messageBody(m.text)}<footer><button data-copy="${index}">Copy</button>${action}</footer></div></article>`;
+}
+function branchChat(index){
+  const original=chat();
+  const branch=newChat();
+  branch.messages=original.messages.slice(0,index);
+  branch.title='Branch · '+original.title.slice(0,150);
+  branch.draft=original.messages[index].text;
+  return branch;
+}
 function chatView(){
-  const c=chat(),offset=Math.max(0,c.messages.length-ui.messageLimit),messages=(offset?'<button id="older-messages">Show earlier messages</button>':'')+c.messages.slice(offset).map((m,i)=>messageMarkup(m,i+offset)).join("")||'<div class="chat-empty"><b>F</b><h2>Start a conversation</h2><p>Choose a model above, then send a message.</p><div><button data-prompt="Explain this clearly: ">Explain</button><button data-prompt="Help me write: ">Write</button><button data-prompt="Review this code: ">Review code</button></div></div>';
-  viewRoot.innerHTML=`<div class="chat-view"><header class="chat-toolbar"><div><label>CHAT</label><input id="chat-title" value="${esc(c.title)}"></div><div class="toolbar-actions"><button id="agent-toggle" class="${s.agent.enabled?"active":""}">◎ agent ${s.agent.enabled?"on":"off"}</button><button id="clear-active">× clear</button><button id="download-active">↓ json</button></div></header><section class="message-list">${messages}<div id="typing"></div></section>
-  <form class="composer"><div><textarea id="prompt" name="prompt" aria-label="Message" rows="2" placeholder="${s.agent.enabled?"Give the agent a goal…":"Message fyodor…"}" autofocus ${s.busy?"disabled":""}>${esc(c.draft||"")}</textarea><button class="send" aria-label="Send message" ${s.busy?"disabled":""}>↗</button></div><footer><button type="button" id="system-toggle">system prompt</button><span>${s.provider.type==="openai"?esc(s.provider.model||"configure model"):(s.selected?esc(mname(s.models.find(m=>mid(m)===s.selected)||{})):"select a model")} · enter to send</span></footer><textarea id="system-prompt" placeholder="System prompt…" ${s.params.system?"":"hidden"}>${esc(s.params.system)}</textarea></form></div>`;
-  if(ui.error){const n=document.createElement('div');n.className='error-banner';n.textContent=ui.error;viewRoot.querySelector('.message-list').append(n)}
+  const c=chat(), local=s.provider.type==='local', server=s.provider.type===LLAMA, active=ui.request?.chatId===c.id;
+  const previous=viewRoot.querySelector('.message-list');
+  const anchored=previous?.dataset.session===c.id && previous.scrollHeight-previous.scrollTop-previous.clientHeight>=80;
+  const top=anchored?previous.scrollTop:null;
+  const offset=Math.max(0,c.messages.length-ui.messageLimit);
+  const messages=(offset?'<button id="older-messages">Show earlier messages</button>':'')+c.messages.slice(offset).map((m,i)=>messageMarkup(m,i+offset)).join('');
+  const model=local?s.models.find(m=>mid(m)===s.selected):null;
+  const modelLabel=local ? model?mname(model):'No model selected' : (server?'llama.cpp · ':'')+(s.provider.model||'Configure endpoint');
+  const empty=`<div class="chat-empty">${brandMark}<h2>Start a conversation</h2>
+    ${local&&!model?'<p>Open a local GGUF to start chatting.</p><button class="load-model primary">Choose a model</button>':
+    server&&!s.provider.model?'<p>Find a model on your local llama-server.</p><button class="primary" data-provider-settings>Connect llama.cpp</button>':
+    '<p>Ask a question or start with a prompt.</p><div><button data-prompt="Explain this clearly: ">Explain</button><button data-prompt="Help me write: ">Write</button><button data-prompt="Review this code: ">Review code</button></div>'}</div>`;
+  viewRoot.innerHTML=`<div class="chat-view"><header class="chat-toolbar">
+    <button id="toggle-sessions" class="icon-button" aria-label="Toggle conversation history" title="Toggle conversation history" aria-controls="sessions" aria-expanded="${!s.hideHistory}">${icon('sidebar')}</button>
+    <div class="conversation-title"><label for="chat-title">CONVERSATION</label><input id="chat-title" maxlength="160" value="${esc(c.title)}"></div>
+    <div class="toolbar-actions">
+      ${local?`<button data-memory aria-haspopup="dialog" ${model?'':'disabled'}>${icon('models')} Memory</button>`:
+      server?'<button data-provider-settings aria-haspopup="dialog">llama.cpp</button>':`<button id="agent-toggle" aria-pressed="${s.agent.enabled}">Agent ${s.agent.enabled?'on':'off'}</button>`}
+      <button id="clear-active" ${s.busy?'disabled':''}>Clear</button><button id="download-active">Export</button>
+    </div></header>
+    <section class="message-list" data-session="${c.id}" tabindex="0" aria-label="Conversation">${messages||empty}<div id="typing" aria-busy="${active}"></div></section>
+    <form class="composer"><div><textarea id="prompt" name="prompt" aria-label="Message" rows="2" placeholder="${s.provider.type==='openai'&&s.agent.enabled?'Give the agent a goal…':'Message Fyodor…'}" ${active?'disabled':''}>${esc(c.draft||'')}</textarea>
+      ${active&&ui.request.controller?'<button type="button" id="stop-generation" class="danger-action">Stop</button>':
+      `<button class="send" aria-label="Send message" ${s.busy||s.actionBusy?'disabled':''}>↑</button>`}
+    </div><footer><button type="button" id="system-toggle">System prompt</button><span>${esc(modelLabel)}</span>
+      <small>${active?'Generating…':'Enter to send'}</small></footer>
+    <textarea id="system-prompt" aria-label="System prompt" placeholder="System prompt…" ${s.params.system?'':'hidden'}>${esc(s.params.system)}</textarea></form></div>`;
+  if(ui.error&&ui.errorChat===c.id){
+    const n=document.createElement('div');n.className='error-banner';n.textContent=ui.error;viewRoot.querySelector('.message-list').append(n);
+  }
   const composer=viewRoot.querySelector('.composer');
-  composer.insertAdjacentHTML('beforeend',`<details class="generation-controls"><summary>Generation settings</summary><div class="config-grid">${[['temperature','Temperature',0,5,.01],['top_p','Top P',.01,1,.01],['top_k','Top K',0,1000000,1],['max_tokens','Max tokens',1,4096,1]].map(([key,label,min,max,step])=>`<label>${label}<input data-param="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(s.params[key])}"></label>`).join('')}</div></details>`);
-  if(s.busy&&ui.request?.chatId===c.id){viewRoot.querySelector('#typing').textContent=ui.request.partial||'Generating response…';if(ui.request.controller)composer.querySelector('footer').insertAdjacentHTML('afterbegin','<button type="button" id="stop-generation">Stop</button>');}
-  requestAnimationFrame(()=>{const n=viewRoot.querySelector(".message-list");if(n)n.scrollTop=n.scrollHeight});
+  composer.insertAdjacentHTML('beforeend',`<details class="generation-controls"><summary>Generation settings · ${local?esc(s.engine):server?'llama.cpp':'Endpoint'}</summary>${local?engineControl(s):''}<div class="config-grid">${[['temperature','Temperature',0,5,.01],['top_p','Top P',.01,1,.01],['top_k','Top K',0,1000000,1],['max_tokens','Max tokens',1,4096,1]].map(([key,label,min,max,step])=>`<label>${label}<input data-param="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(s.params[key])}"></label>`).join('')}</div></details>`);
+  if(active)viewRoot.querySelector('#typing').textContent=ui.request.partial||'Generating response…';
+  const list=viewRoot.querySelector('.message-list');
+  list.scrollTop=top??list.scrollHeight;
 }
 
 function range(id,label,min,max,step,value=s.params[id]){const pct=(value-min)/(max-min)*100;return `<label class="range"><span>${label}<output id="${id}-out">${value}</output></span><input id="${id}" data-param="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" style="--pct:${pct}%"></label>`}
-function labOutput(){if(s.busy&&ui.request&&!ui.request.chatId)return `<p class="thinking">${esc(ui.request.partial||'Generating response…')}</p>${ui.request.controller?'<button id="stop-generation">Stop</button>':''}`;const a=s.labAnswer;return a?`<header><span>${esc(a.tokens)} tokens · ${a.seconds.toFixed(2)}s · seed ${esc(a.seed??"—")}</span><button data-copy-lab>Copy</button></header><pre>${esc(a.text)}</pre>`:`<p>${esc(ui.error||'Output appears here.')}</p>`}
-function playground(){viewRoot.innerHTML=`<div class="playground-view"><section class="prompt-lab"><header><div><label>PLAYGROUND</label><h1>Prompt lab</h1></div><button id="reset-params">reset</button></header><textarea id="lab-prompt" placeholder="Write a prompt to test against the selected model…">${esc(s.lastPrompt)}</textarea><div class="lab-actions"><span id="lab-count">${s.lastPrompt.length} chars</span><button id="run-lab" class="orange-action">run inference ↗</button></div><section id="lab-output">${labOutput()}</section></section><aside class="controls"><header><div><label>GENERATION</label><h2>Controls</h2></div></header>
-  ${range("temperature","temperature",0,2,.01)}${range("top_p","top p",.01,1,.01)}${range("top_k","top k",0,200,1)}${range("max_tokens","max tokens",1,4096,1)}${s.provider.type==="openai"?range("frequency_penalty","frequency penalty",-2,2,.05)+range("presence_penalty","presence penalty",-2,2,.05):""}
-  <label class="field">seed<input id="seed" data-param="seed" type="number" value="${esc(s.params.seed)}" placeholder="random"></label>${s.provider.type==="openai"?`<label class="field">stop sequences<input id="stop" data-param="stop" value="${esc(s.params.stop)}" placeholder="comma separated"></label>`:`<label class="field">Draft model<select data-param="draft_model_id"><option value="">No draft</option>${s.models.filter(m=>mid(m)!==s.selected&&(m.generation_supported||m.draft_supported)).map(m=>`<option value="${mid(m)}" ${String(mid(m))===String(s.params.draft_model_id)?"selected":""}>${esc(mname(m))}</option>`).join("")}</select></label>${range("speculative_tokens","draft window",1,32,1)}`}<label class="field">system prompt<textarea id="lab-system" data-param="system" rows="5">${esc(s.params.system)}</textarea></label><div class="presets"><label>PRESETS</label><button data-preset="precise">precise</button><button data-preset="balanced">balanced</button><button data-preset="creative">creative</button></div></aside></div>`}
+function labOutput(){if(s.busy&&ui.request&&!ui.request.chatId)return `${ui.request.controller?'<button id="stop-generation" class="danger-action">Stop</button>':''}<p class="thinking">${esc(ui.request.partial||'Generating response…')}</p>`;const a=s.labAnswer;return a?`<header><span>${esc(a.tokens)} tokens · ${a.seconds.toFixed(2)}s · seed ${esc(a.seed??"—")}</span><button data-copy-lab>Copy</button></header><pre>${esc(a.text)}</pre>`:`<p>${esc(ui.error||'Output appears here.')}</p>`}
+function playground(){viewRoot.innerHTML=`<div class="playground-view"><section class="prompt-lab"><header><div><label>PLAYGROUND</label><h1>Prompt lab</h1></div><button id="reset-params">reset</button></header><textarea id="lab-prompt" placeholder="Write a prompt to test against the selected model…">${esc(s.lastPrompt)}</textarea><div class="lab-actions"><span id="lab-count">${s.lastPrompt.length} chars</span><button id="run-lab" class="orange-action">run inference ↗</button></div><section id="lab-output">${labOutput()}</section></section><aside class="controls"><header><div><label>GENERATION</label><h2>Controls</h2></div></header>${s.provider.type==='local'?engineControl(s):''}
+  ${range("temperature","temperature",0,2,.01)}${range("top_p","top p",.01,1,.01)}${range("top_k","top k",0,200,1)}${range("max_tokens","max tokens",1,4096,1)}${s.provider.type!=="local"?range("frequency_penalty","frequency penalty",-2,2,.05)+range("presence_penalty","presence penalty",-2,2,.05):""}
+  <label class="field">seed<input id="seed" data-param="seed" type="number" value="${esc(s.params.seed)}" placeholder="random"></label>${s.provider.type!=="local"?`<label class="field">stop sequences<input id="stop" data-param="stop" value="${esc(s.params.stop)}" placeholder="comma separated"></label>`:`<label class="field">Stop sequences<input id="localStop" data-param="localStop" value="${esc(s.params.localStop)}" placeholder="Up to 4, comma separated" ${!s.nativeStreaming&&!s.params.localStop?'disabled':''}></label><label class="field">Draft model<select data-param="draft_model_id"><option value="">No draft</option>${s.models.filter(m=>mid(m)!==s.selected&&(m.generation_supported||m.draft_supported)).map(m=>`<option value="${mid(m)}" ${String(mid(m))===String(s.params.draft_model_id)?"selected":""}>${esc(mname(m))}</option>`).join("")}</select></label>${range("speculative_tokens","draft window",1,32,1)}`}<label class="field">system prompt<textarea id="lab-system" data-param="system" rows="5">${esc(s.params.system)}</textarea></label><div class="presets"><label>PRESETS</label><button data-preset="precise">precise</button><button data-preset="balanced">balanced</button><button data-preset="creative">creative</button></div></aside></div>`}
 
-function trainingInput(id,label,type="text",extra=""){return `<label class="field">${label}<div class="path-field"><input id="train-${id}" data-train="${id}" type="${type}" value="${esc(s.training[id])}" ${extra}><button type="button" data-pick="${id}">browse</button></div></label>`}
+function trainingInput(id,label){
+  return `<div class="field"><label for="train-${id}">${label}</label><div class="path-field">
+    <input id="train-${id}" data-train="${id}" type="text" value="${esc(s.training[id])}">
+    <button type="button" data-pick="${id}" aria-label="Browse for ${label}">Browse</button></div></div>`;
+}
 function trainingView(){
-  const needsBase=s.training.mode!=="pretrain";
-  viewRoot.innerHTML=`<div class="training-view"><section class="training-head orange-white"><div><label>NATIVE TRAINING</label><h1>Training workspace</h1><p>Pretrain, continue, supervise, or preference-tune with the bundled C trainer.</p></div><span class="train-state ${s.trainStatus.running?"running":""}">${s.trainStatus.running?(s.trainStatus.stopping?"SAVING / STOPPING":"RUNNING"):s.trainStatus.exitCode==null?"IDLE":"EXIT "+s.trainStatus.exitCode}</span></section>
-  <form id="training-form"><section class="panel training-files"><header><div><label>RUN</label><h2>Inputs</h2></div></header><label class="field">mode<select id="train-mode" data-train="mode"><option value="pretrain">pretrain · random weights</option><option value="cpt">CPT · continued pretraining</option><option value="sft">SFT · supervised</option><option value="dpo">DPO · preference</option></select></label>
-  ${trainingInput("data","dataset")}${trainingInput("evalData","validation dataset (optional)")}${needsBase?trainingInput("base","base model"):""}${trainingInput("output","output GGUF")}${trainingInput("checkpoint","checkpoint (optional)")}${trainingInput("resume","resume checkpoint (optional)")}
-  <div class="run-actions"><button class="blue-action" id="start-training" type="submit" ${s.trainStatus.running?"disabled":""}>start training ↗</button><button class="danger-action" id="stop-training" type="button" ${s.trainStatus.running&&!s.trainStatus.stopping?"":"disabled"}>stop &amp; save</button></div><p>Stop finishes the current update and saves the output model and optional checkpoint. Closing the app waits for saving.</p></section>
-  <section class="panel training-config"><header><div><label>CONFIGURATION</label><h2>Optimizer + graph</h2></div></header><div class="config-grid">
-  ${trainingNumber("steps","optimizer updates",1)}${trainingNumber("evalEvery","evaluate every N updates",1)}${trainingNumber("evalRecords","validation records (0 = all)",0)}${trainingNumber("threads","CPU threads (0 = auto)",0,'max="64" step="1"')}${trainingNumber("accumulate","sequences / pairs per update",1,'max="1024" step="1"')}${trainingNumber("learningRate","learning rate",.000001,"step=\"0.0001\"")}${trainingNumber("rank","LoRA rank",0)}${trainingNumber("beta","DPO beta",.0001,"step=\"0.01\"")}${trainingNumber("context","context",1)}${trainingNumber("memoryMib","memory MiB",1)}
-  ${trainingNumber("dimension","dimension",1)}${trainingNumber("feedForward","feed-forward",1)}${trainingNumber("layers","layers",1)}${trainingNumber("heads","heads",1)}${trainingNumber("kvHeads","KV heads",1)}${trainingNumber("seed","seed",0)}</div>
-  <div class="training-note"><b>Gradient accumulation</b><p>Each update processes the selected number of sequences, or preference pairs for DPO, one at a time. Loss averages supervised tokens (DPO: pairs). Memory holds one sequence graph, or one pair.</p><b>Held-out evaluation</b><p>Optional validation uses the same data format, before training, at the selected interval, and at the end. A record limit selects a fixed prefix. Validation never updates weights; Stop can interrupt a validation pass between records.</p><b>Native limitations</b><p>CPU backward. Dense LLaMA and Gemma 4 imports. MoE, MTP training, encoders, mixed precision, and distributed runs are not implemented.</p></div></section></form></div>`;
-  document.querySelector("#train-mode").value=s.training.mode;
-  viewRoot.querySelector('.training-view').insertAdjacentHTML('beforeend','<section class="panel training-live" id="training-live" aria-label="Training telemetry"></section>');updateTrainingLive();
-  if(!window.__TAURI_INTERNALS__){document.querySelector('#start-training').disabled=true;document.querySelector('#start-training').title='Training launches from the desktop app';}
+  const {backend:trainer,mode,compute,qlora}=s.training, native=trainer==='native';
+  const suffix=native?'.ckpt':'.npz';
+  const about=qlora?'Train a separate LoRA adapter while keeping the quantized base in VRAM and system memory.':
+    mode==='pretrain'?'Train a new model from UTF-8 text and export a GGUF file.':
+    'Continue from a GGUF model. Use rank 0 for full training or a positive rank for LoRA.';
+  const datasetLabel=mode==='sft'?'SFT dataset · prompt and response (TSV)':
+    mode==='dpo'?'DPO dataset · prompt, chosen and rejected (TSV)':'Training text · UTF-8';
+  viewRoot.innerHTML=`<div class="training-view"><section class="training-head"><div><label>TRAINING</label><h1>Training workspace</h1>
+    <p>${about}</p></div><span class="train-state ${s.trainStatus.running?"running":""}">${s.trainStatus.running?(s.trainStatus.stopping?"SAVING / STOPPING":"RUNNING"):s.trainStatus.exitCode==null?"IDLE":"EXIT "+s.trainStatus.exitCode}</span></section>
+    <form id="training-form">
+      <section class="panel training-engine" aria-label="Training backend">
+        <label class="field">Training backend<select id="train-backend" aria-describedby="training-backend-note">
+          ${Object.entries(trainers).map(([id,title])=>`<option value="${id}" ${id===trainer?'selected':''}>${title}</option>`).join('')}
+        </select></label>
+        <p class="muted" id="training-backend-note" role="status"></p>
+        <button type="button" id="refresh-training">Check availability</button>
+      </section>
+      <section class="panel training-files"><header><div><label>RUN</label><h2>Inputs</h2></div></header>
+        <label class="field">Training mode<select id="train-mode" data-train="mode">
+          <option value="pretrain">Pretrain · random weights</option>
+          <option value="cpt">CPT · continued pretraining</option>
+          <option value="sft">SFT · supervised</option>
+          <option value="dpo">DPO · preference</option>
+        </select></label>
+        ${trainingInput("data",datasetLabel)}
+        ${trainingInput("evalData","Validation dataset (optional)")}
+        ${mode!=='pretrain'?trainingInput("base","Base model"):""}
+        ${trainingInput("output",qlora?"Output adapter · .gguf":"Output model · .gguf")}
+        ${trainingInput("checkpoint",`Save checkpoint · ${suffix} (optional)`)}
+        ${trainingInput("resume",native?'Resume native checkpoint (.ckpt, optional)':'Resume Python checkpoint (.npz, optional)')}
+        ${qlora?'<p class="fine-print">Load the adapter with the original base. Resume training with that base and its QLoRA checkpoint.</p>':native?'':'<p class="fine-print">PyTorch and TensorFlow can resume each other’s .npz checkpoints. Use new paths for saved files.</p>'}
+        ${trainingInput("metrics","Metrics CSV (optional)")}
+        <div class="run-actions"><button class="blue-action" id="start-training" type="submit">Start training</button><button class="danger-action" id="stop-training" type="button" ${s.trainStatus.running&&!s.trainStatus.stopping?"":"disabled"}>Stop &amp; save</button></div>
+        <p class="fine-print">Stop finishes the current update and saves the output model and optional checkpoint. Closing the app waits for saving.</p>
+      </section>
+      <section class="panel training-config"><header><div><label>CONFIGURATION</label><h2>Optimizer and model</h2></div></header>
+        <div class="config-grid">
+          <label class="field">Training device<select id="train-compute" data-train="compute"><option value="cpu">CPU</option><option value="cuda">CUDA</option></select></label>
+          <p id="training-device-note" class="fine-print"></p>
+          ${trainer==='pytorch' && mode!=='pretrain'?`<label class="field">Base weights<select id="train-qlora">
+            <option value="dense">Full precision</option><option value="packed" ${qlora?'selected':''}>QLoRA · quantized GGUF</option>
+          </select></label><p class="fine-print">${qlora?'The frozen GPU cache counts toward the total GPU budget. Remaining blocks stay in RAM.':'Choose QLoRA to train a quantized base with CUDA and CPU offload.'}</p>`:''}
+          ${compute==="cuda"?trainingNumber("deviceMemoryMib","GPU training budget (MiB)",1):""}
+          ${qlora?trainingNumber('qloraGpuMib','Frozen weights in VRAM (MiB)',0)+trainingNumber('qloraCpuMib','Frozen weights in RAM (MiB)',0):''}
+          ${qlora?`<label class="field">Gemma 4 activations<select id="train-recompute" data-train="qloraRecompute">
+            <option value="off">Keep for backward</option><option value="on" ${s.training.qloraRecompute==='on'?'selected':''}>Recompute to save VRAM</option>
+          </select></label>`:''}
+          ${trainingNumber("steps","Optimizer updates",1)}
+          ${trainingNumber("learningRate","Learning rate",.000001,'step="any"')}
+          ${trainingNumber("evalEvery","Evaluate every N updates",1)}
+          ${trainingNumber("evalRecords","Validation records (0 = all)",0)}
+          ${trainingNumber("threads","CPU threads (0 = auto)",0,'max="64" step="1"')}
+          ${trainingNumber("accumulate","Sequences per update",1,'max="1024" step="1"')}
+          ${mode!=='pretrain'?trainingNumber("rank","LoRA rank",0,'max="256"'):''}
+          ${mode==='dpo'?trainingNumber("beta","DPO beta",.0001,'step="any"'):''}
+          ${trainingNumber("context","Context",1)}${trainingNumber("memoryMib","Memory budget (MiB)",1)}
+          ${mode==='pretrain'?`${trainingNumber("dimension","Dimension",1)}${trainingNumber("feedForward","Feed-forward",1)}
+          ${trainingNumber("layers","Layers",1)}${trainingNumber("heads","Heads",1)}
+          ${trainingNumber("kvHeads","KV heads",1)}`:'<p class="fine-print">The base model supplies the decoder dimensions and attention heads.</p>'}
+          ${trainingNumber("seed","Seed",0)}
+        </div>
+      </section>
+    </form>
+    <section class="panel training-live" id="training-live" aria-label="Training telemetry"></section>
+  </div>`;
+  const selector=viewRoot.querySelector('#train-backend');
+  selector.onchange=()=>{
+    if (s.trainStatus.running || !hasTrainer(selector.value,ui.trainingBackends)) {selector.value=trainer;return;}
+    collectTraining();
+    s.training=switchTrainer(s.training,selector.value,trainingDrafts);
+    save();
+    trainingView();
+    viewRoot.querySelector('#train-backend').focus();
+  };
+  viewRoot.querySelector('#refresh-training').onclick=refreshTrainingDevices;
+  document.querySelector("#train-mode").value=mode;
+  document.querySelector("#train-compute").value=compute;
+  const packed=viewRoot.querySelector('#train-qlora');
+  if(packed) packed.onchange=()=>{
+    collectTraining();
+    const t=s.training;
+    t.qlora=packed.value==='packed';
+    t.resume=''; t.checkpoint=''; t.output='';
+    if(t.qlora){
+      t.compute='cuda';
+      if(!t.rank)t.rank=4;
+      if(t.deviceMemoryMib===1024)t.deviceMemoryMib=12288;
+      if(t.memoryMib===256)t.memoryMib=4096;
+      if(t.context===256)t.context=96;
+      if(t.learningRate===.001)t.learningRate=.00003;
+    }
+    save();trainingView();
+  };
+  updateTrainingDevices();
+  if(window.__TAURI_INTERNALS__&&!ui.trainingDevicesChecked)refreshTrainingDevices();
+  updateTrainingLive();
 }
 function trainingNumber(id,label,min,extra=""){return `<label>${label}<input data-train="${id}" type="number" min="${min}" value="${esc(s.training[id])}" ${extra}></label>`}
 
@@ -146,42 +356,72 @@ function updateLogOutput(){
   n.scrollTop=ui.logPaused?scroll:n.scrollHeight;
 }
 
-function settingsView(){
-  const d=document.querySelector("#settings");d.innerHTML=`<form method="dialog" class="settings-card"><header><div><label>CONFIGURATION</label><h2>Settings</h2></div><button value="close">×</button></header><div class="settings-grid"><label class="field">provider<select id="provider-type"><option value="local">local C runtime</option><option value="openai">OpenAI-compatible endpoint</option></select></label><label class="field remote-setting">base URL<input id="provider-endpoint" value="${esc(s.provider.endpoint)}" placeholder="https://api.openai.com/v1"></label><label class="field remote-setting">API key<input id="provider-key" type="password" value="${esc(s.provider.apiKey)}" autocomplete="off"></label><label class="field remote-setting">model ID<div class="path-field"><input id="provider-model" value="${esc(s.provider.model)}" placeholder="gpt-5"><button type="button" id="test-provider">test</button></div></label><label class="check"><input id="remember-key" type="checkbox" ${s.provider.remember?"checked":""}> remember API key on this device</label><hr><label class="check"><input id="agent-enabled" type="checkbox" ${s.agent.enabled?"checked":""}> enable Agent mode</label><label class="field">maximum agent turns<input id="agent-turns" type="number" min="1" max="24" value="${s.agent.maxTurns}"></label><p class="settings-note">Agent tools are intentionally read-only: runtime status, loaded models, and local time.</p></div><footer><button value="close">cancel</button><button type="button" id="save-settings" class="blue-action">save configuration</button></footer></form>`;d.querySelector("#provider-type").value=s.provider.type;toggleRemoteSettings();d.showModal();
-}
-function toggleRemoteSettings(){const remote=document.querySelector("#provider-type")?.value==="openai";document.querySelectorAll(".remote-setting").forEach(n=>n.hidden=!remote)}
-
-function appearanceSettings(){
+// Both the header and quick switcher use the same Settings initialization path.
+function openSettings(){
   const a=window.fyodorAppearance.get(),d=document.querySelector('#settings');
-  d.querySelector('.settings-card>header').insertAdjacentHTML('afterend',`<section class="settings-section"><h3>Appearance</h3><div class="theme-grid">${window.fyodorAppearance.themes.map(t=>`<button type="button" data-theme-choice="${t}" aria-pressed="${a.theme===t}">${t.replaceAll('-',' ')}</button>`).join('')}</div><label class="check"><input id="compact-density" type="checkbox" ${a.compact?'checked':''}>Compact spacing</label><p class="fine-print">Appearance changes apply immediately and persist on this device.</p></section>`);
-  d.querySelector('.settings-grid').insertAdjacentHTML('afterbegin',`<h3>Connection</h3><label class="check remote-setting"><input id="remote-stream" type="checkbox" ${s.provider.stream?'checked':''}>Stream responses from remote endpoints</label><p class="fine-print">The local C HTTP API currently returns completed responses. Remote streaming supports Stop; Agent mode uses complete tool-call responses.</p>`);
-  toggleRemoteSettings();d.querySelector('#save-settings').disabled=s.busy;
+  connectionSettings(d,s,profiles,backend,render);
+  d.querySelector('.settings-grid').insertAdjacentHTML('afterend',`<section class="settings-section"><h3>Appearance</h3><div class="theme-grid">${window.fyodorAppearance.themes.map(t=>`<button type="button" data-theme-choice="${t}" aria-pressed="${a.theme===t}">${window.fyodorAppearance.label(t)}</button>`).join('')}</div><label class="check"><input id="compact-density" type="checkbox" ${a.compact?'checked':''}>Compact spacing</label><p class="fine-print">Appearance changes apply immediately and persist on this device. <a href="/theme-licenses.txt" target="_blank" rel="noopener">Theme licenses</a></p>${appearanceControls(a)}</section>`);
+  syncAppearanceColors(a);
+  d.showModal();
+  d.scrollTop=0;
 }
-
-function paintRanges(){document.querySelectorAll('input[type="range"]').forEach(n=>{n.style.setProperty("--pct",(n.value-n.min)/(n.max-n.min)*100+"%")})}
+function paintRanges(){
+  if(s.provider.type==='local'&&s.engine==='llama-fyodor'){
+    viewRoot.querySelectorAll('[data-param=temperature],[data-param=top_p],[data-param=top_k],[data-param=draft_model_id],[data-param=speculative_tokens],[data-preset]').forEach(n=>n.disabled=true);
+  }
+  document.querySelectorAll('input[type="range"]').forEach(n=>{n.style.setProperty("--pct",(n.value-n.min)/(n.max-n.min)*100+"%")})}
 // Runtime data is read from the engine, including compiled capabilities and
 // the actual provider attached to each model. Never label an offline model CPU.
 async function refresh(){
   try {
-    const [h,m,r,c]=await Promise.all([backend.health(),backend.models(),backend.runtime(),getBackendConnection()]);
+    const [h,m,r,c,caps]=await Promise.all([backend.health(),backend.models(),backend.runtime(),getBackendConnection(),backend.capabilities().catch(()=>null)]);
+    ui.localToken=c.token;
+    s.nativeStreaming=caps?.native_streaming===true;
+    s.nativeCancel=caps?.native_cancel===true;
+    s.forkAvailable=caps?.llama_fyodor===true;
+    s.forkSplit=caps?.llama_fyodor_split===true;
+    s.forkReason=typeof caps?.llama_fyodor_error==='string'?sanitize(caps.llama_fyodor_error):'';
     s.health=h;s.models=m.models||[];s.runtime=r;s.baseUrl=c.baseUrl;
     if(!s.models.some(m=>mid(m)===s.selected&&m.generation_supported))s.selected=s.models.find(m=>m.generation_supported)?.id||null;
     document.body.classList.add("connected");document.querySelector("#engine-state").textContent="engine online";
-    document.querySelector("#footer-engine").textContent="C runtime";document.querySelector("#footer-stat").textContent=s.models.length+" models";
+    document.querySelector("#footer-engine").textContent="nya · C runtime";document.querySelector("#footer-stat").textContent=s.models.length+" models";
   } catch(error) {
-    s.health=null;s.runtime=null;s.models=[];s.selected=null;document.body.classList.remove("connected");
+    s.health=null;s.runtime=null;s.nativeStreaming=false;s.nativeCancel=false;s.forkAvailable=false;s.forkReason='Local engine offline.';s.models=[];s.selected=null;document.body.classList.remove("connected");
     document.querySelector("#engine-state").textContent="engine offline";document.querySelector("#footer-engine").textContent="disconnected";log(error.message,"engine");
   }
   render();
 }
-async function load(){
+function inspectMemory(){
+  const model=s.models.find(m=>mid(m)===s.selected);
+  if(!model?.path){toast('Choose a local model to inspect memory.');return;}
+  const compute=s.engine==='llama-fyodor'?s.engine:s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute;
+  previewModel({api:backend,path:model.path,current:true,compute,forkAvailable:s.forkAvailable,usage:ui.usage?.get(model.id)});
+}
+async function load(recent){
   if(s.actionBusy||s.busy)return;
-  const path=window.__TAURI_INTERNALS__?await chooseModel():window.prompt("Local model path (for example D:/Models/model.gguf)");
-  if(!path)return;
+  try {
+    const path=recent||(window.__TAURI_INTERNALS__?await chooseModel():window.prompt("Local model path (for example D:/Models/model.gguf)")?.trim());
+    if(!path)return;
+    if(/\.gguf$/i.test(path))previewModel({api:backend,path,onLoad:()=>registerModel(path),forkAvailable:s.forkAvailable,
+      compute:s.engine==='llama-fyodor'?s.engine:undefined});
+    else await registerModel(path);
+  } catch(error){toast(sanitize(error.message),'error');}
+}
+async function registerModel(path){
+  if(s.actionBusy||s.busy)return;
+  const origin=s.view;
   s.actionBusy=true;
   render();
-  try {const response=await backend.loadModel(path);if(response.model?.generation_supported)s.selected=response.model.id;log(`loaded ${path}`,"engine");}
-  catch(error){toast(error.message,"error");}
+  try {
+    const {model}=await backend.loadModel(path);
+    s.recents=recentModels([path,...s.recents]);
+    if(model?.generation_supported){
+      s.selected=model.id;
+      if(s.view===origin&&origin==='workspace'&&s.provider.type==='local')s.view='chat';
+    } else if(s.view===origin) s.view='models';
+    log('Registered model '+model?.id,'engine');
+  }
+  catch(error){toast(sanitize(error.message),"error");}
   finally{s.actionBusy=false;await refresh();}
 }
 async function setCompute(modelId,compute){
@@ -191,17 +431,12 @@ async function setCompute(modelId,compute){
   finally{s.actionBusy=false;await refresh();}
 }
 
-function download(data){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));a.download=(data.title||"fyodor-chat").replace(/\W+/g,"-").toLowerCase()+".json";a.click();URL.revokeObjectURL(a.href)}
+function download(data){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data,(_key,value)=>typeof value==="string"?sanitize(value):value,2)],{type:"application/json"}));a.download=sanitize(data.title||"fyodor-chat").replace(/\W+/g,"-").toLowerCase()+".json";a.click();URL.revokeObjectURL(a.href)}
 
 async function externalCompletion(messages,withTools=false,onUpdate){
-  if(!s.provider.model)throw new Error("Configure an endpoint model first");
-  const body={model:s.provider.model,messages,max_tokens:+s.params.max_tokens,temperature:+s.params.temperature,top_p:+s.params.top_p,stream:false};
-  if(+s.params.frequency_penalty)body.frequency_penalty=+s.params.frequency_penalty;
-  if(+s.params.presence_penalty)body.presence_penalty=+s.params.presence_penalty;
-  if(s.params.stop.trim())body.stop=s.params.stop.split(",").map(x=>x.trim()).filter(Boolean);
-  if(withTools)body.tools=agentTools;
-  if(onUpdate&&!withTools&&s.provider.stream){body.stream=true;body.stream_options={include_usage:true};return backend.openaiChat(s.provider,body,{onUpdate,signal:ui.request?.controller?.signal});}
-  return backend.openaiChat(s.provider,body);
+  const stream=!!onUpdate&&!withTools&&s.provider.stream;
+  const body=endpointRequest(s.provider,s.params,messages,{stream,tools:withTools?agentTools:null});
+  return backend.openaiChat(s.provider,body,stream?{onUpdate,signal:ui.request?.controller?.signal}:{});
 }
 const agentTools=[
   {type:"function",function:{name:"runtime_status",description:"Read the current Fyodor runtime status",parameters:{type:"object",properties:{}}}},
@@ -210,7 +445,6 @@ const agentTools=[
 ];
 async function runTool(name){if(name==="runtime_status")return JSON.stringify(s.health||{online:false});if(name==="list_loaded_models")return JSON.stringify(s.models.map(m=>({id:mid(m),name:mname(m),architecture:m.architecture})));if(name==="local_time")return new Date().toString();return JSON.stringify({error:"Unknown tool"})}
 async function agentCompletion(messages){
-  if(s.provider.type!=="openai"){const system=(s.params.system?s.params.system+"\n":"")+"You are in Agent mode. Work through the goal carefully and return the completed result.";return localCompletion(messages.at(-1).content,system)}
   const work=[...messages];
   for(let turn=0;turn<s.agent.maxTurns;turn++){
     const result=await externalCompletion(work,true),choice=result.choices?.[0]?.message;if(!choice)throw new Error("Endpoint returned no assistant message");
@@ -219,22 +453,50 @@ async function agentCompletion(messages){
   }
   throw new Error("Agent reached its turn limit");
 }
-async function localCompletion(prompt,system=s.params.system){
+async function localCompletion(prompt,onUpdate){
   if(!s.models.find(m=>mid(m)===s.selected)?.generation_supported)throw new Error("Select a local text model first");
-  return backend.generate({model_id:s.selected,prompt,...generationOptions(s.params),...(s.params.draft_model_id?{draft_model_id:Number(s.params.draft_model_id),speculative_tokens:Number(s.params.speculative_tokens)}:{})});
+  const payload={model_id:s.selected,prompt,...generationOptions(s.params)};
+  if(s.engine==='llama-fyodor'){
+    if(!s.forkAvailable)throw Error(s.forkReason||'Companion unavailable. Choose nya in Models.');
+    if(s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute!=='cpu')
+      throw Error('Select CPU as the base provider in Models. The companion manages its own GPU placement.');
+    Object.assign(payload,{engine:s.engine,temperature:0,top_p:1,top_k:1});
+  }else if(s.params.draft_model_id)Object.assign(payload,{draft_model_id:Number(s.params.draft_model_id),speculative_tokens:Number(s.params.speculative_tokens)});
+  if(!s.nativeStreaming){
+    if(s.params.localStop.trim())throw Error('This engine cannot apply your saved stop sequences. Clear them in Playground or connect an updated backend.');
+    return backend.generate(payload);
+  }
+  const stop=s.params.localStop.split(',').map(x=>x.trim()).filter(Boolean);
+  if(stop.length>4)throw Error('Use up to four comma-separated stop sequences.');
+  if(stop.length)payload.stop=stop;
+  payload.stream=true;
+  if(ui.request.generationId)payload.generation_id=ui.request.generationId;
+  return backend.generate(payload,{onUpdate,signal:ui.request.controller.signal});
 }
 async function complete(messages,raw=false,onUpdate){
   if(s.agent.enabled&&s.provider.type==="openai")return agentCompletion(messages);
-  if(s.provider.type==="openai"){const result=await externalCompletion(messages,false,onUpdate);if(typeof result.text==='string')return result;const choice=result.choices?.[0]?.message;if(!choice)throw new Error("Endpoint returned no assistant message");return{text:choice.content||"",tokens:result.usage?.completion_tokens||0};}
-  return localCompletion(raw?messages.at(-1).content:formatConversation(messages,s.models.find(m=>mid(m)===s.selected)?.architecture));
+  if(s.provider.type!=="local"){const result=await externalCompletion(messages,false,onUpdate);if(typeof result.text==='string')return result;const choice=result.choices?.[0]?.message;if(!choice)throw new Error("Endpoint returned no assistant message");return{text:choice.content||"",tokens:result.usage?.completion_tokens||0};}
+  return localCompletion(raw?messages.at(-1).content:formatConversation(messages,s.models.find(m=>mid(m)===s.selected)?.architecture),onUpdate);
 }
 
+function stopGeneration(){
+  const request=ui.request;
+  if(!request?.controller||request.controller.signal.aborted)return;
+  if(request.generationId)backend.cancelGeneration(request.generationId).catch(()=>log('Cancellation could not be confirmed by the engine.','engine'));
+  request.controller.abort();
+}
 async function generate(prompt,source="chat"){
   if(s.busy||s.actionBusy)return;
+  if(s.provider.type==='local'&&getBenchmarkJob().running){toast('Wait for the local benchmark or cancel it in Benchmarks.');return;}
   s.busy=true;s.lastPrompt=prompt;ui.error='';
   const target=source==='chat'?chat():null,started=performance.now();
-  const request={chatId:target?.id,partial:'',frame:0,controller:s.provider.type==='openai'&&s.provider.stream&&!s.agent.enabled?new AbortController():null};
+  const local=s.provider.type==='local', streaming=local?s.nativeStreaming:s.provider.type===LLAMA||s.provider.stream&&!s.agent.enabled;
+  const request={chatId:target?.id,partial:'',frame:0,modelId:local?s.selected:null,
+    controller:streaming?new AbortController():null,generationId:local&&streaming&&s.nativeCancel?id():null};
+  ui.errorChat=target?.id;
+  if(!target)s.labAnswer=null;
   ui.request=request;
+  document.querySelector('#generation-status').textContent='Generating response.';
   if(target){target.draft='';target.messages.push({role:'user',text:prompt});if(target.title==='New chat')target.title=prompt.slice(0,42)}
   render();
   const update=text=>{
@@ -248,69 +510,181 @@ async function generate(prompt,source="chat"){
       const n=target&&s.view==='chat'&&chat().id===target.id?document.querySelector('#typing'):!target&&s.view==='playground'?document.querySelector('#lab-output .thinking'):null;
       if(!n)return;
       const list=n.closest('.message-list'),follow=list&&list.scrollHeight-list.scrollTop-list.clientHeight<80;
-      n.textContent=text;
+      // The same node receives only new committed text. A remount after
+      // navigation starts with a fresh node and the complete partial answer.
+      if(n.firstChild===request.node&&request.node)request.node.appendData(request.partial.slice(request.painted));
+      else{n.textContent=request.partial;request.node=n.firstChild;}
+      request.painted=request.partial.length;
       if(follow)list.scrollTop=list.scrollHeight;
     });
   };
   try{
     const messages=target?[{role:'system',content:s.params.system||'You are Fyodor.'},...target.messages.map(m=>({role:m.role==='tool'?'user':m.role,content:m.text}))]:[{role:'system',content:s.params.system||'You are Fyodor.'},{role:'user',content:prompt}];
     const result=await complete(messages,!target,update);
+    request.controller?.signal.throwIfAborted();
     const answer={role:'assistant',text:result.text||'',tokens:result.generated_tokens||result.tokens||0,seconds:(performance.now()-started)/1000,seed:Number.isSafeInteger(result.seed)?result.seed:undefined};
+    if(local&&Number.isSafeInteger(result.prompt_tokens)){
+      ui.usage??=new Map();
+      ui.usage.set(request.modelId,{prompt:result.prompt_tokens,output:answer.tokens,metrics:result.metrics,stop:result.stop_reason});
+      if(result.stop_reason==='context'){
+        ui.error='The model reached its context limit. Continue in a shorter conversation.';
+        toast(ui.error);
+      }
+    }
     if(target)target.messages.push(answer);else s.labAnswer=answer;
+    document.querySelector('#generation-status').textContent='Response ready'+(answer.tokens?' · '+answer.tokens+' tokens':'')+'.';
     log(`Completion finished in ${answer.seconds.toFixed(2)}s`);
   }catch(error){
-    const stopped=error.name==='AbortError';
-    ui.error=stopped?'Generation stopped.':error.message;
+    const stopped=request.controller?.signal.aborted||error.name==='AbortError';
+    ui.error=stopped?'Generation stopped.':sanitize(error.message);
+    document.querySelector('#generation-status').textContent='';
     log(ui.error);toast(ui.error,stopped?'':'error');
-    if(request.partial){const answer={role:'assistant',text:request.partial,seconds:(performance.now()-started)/1000,tokens:0};if(target)target.messages.push(answer);else s.labAnswer=answer;}
+    if(request.partial){const answer={role:'assistant',text:request.partial,seconds:(performance.now()-started)/1000,tokens:0,stopped};if(target)target.messages.push(answer);else s.labAnswer=answer;}
     else if(target){target.messages.pop();target.draft=prompt;}
   }finally{
-    cancelAnimationFrame(request.frame);ui.request=null;s.busy=false;save();render();
+    cancelAnimationFrame(request.frame);ui.request=null;s.busy=false;
+    // A background completion must not remount an unrelated editor or trainer.
+    syncHeader();
+    if(s.view==='benchmark')render();
+    else if(s.view==='chat'){
+      if(!target||target.id!==chat().id){
+        // Keep the cursor and unsent draft intact in another conversation.
+        viewRoot.querySelectorAll('.send,[data-edit],[data-regen],#clear-active,[data-engine]').forEach(n=>n.disabled=false);
+      }else{
+        const wasGenerating=document.activeElement===document.body||document.activeElement.id==='stop-generation';
+        chatView();
+        if(wasGenerating&&!document.querySelector('dialog[open]'))document.querySelector('#prompt').focus({preventScroll:true});
+      }
+    }
+    else if(s.view==='playground')playground();
+    else if(['models','workspace'].includes(s.view))viewRoot.innerHTML=workspaceMarkup(s,s.view==='models');
+    if(s.view==='chat'||s.view==='playground')paintRanges();
+    save();
   }
 }
 
-async function refreshTraining(){if(!window.__TAURI_INTERNALS__)return;try{s.trainStatus=await invokeDesktop("training_status");if(s.view==="training"){const n=document.querySelector('.train-state');if(n){n.textContent=s.trainStatus.running?(s.trainStatus.stopping?'SAVING / STOPPING':'RUNNING'):s.trainStatus.exitCode==null?'IDLE':'EXIT '+s.trainStatus.exitCode;n.classList.toggle('running',s.trainStatus.running)}const start=document.querySelector('#start-training'),stop=document.querySelector('#stop-training');if(start)start.disabled=s.trainStatus.running;if(stop)stop.disabled=!s.trainStatus.running||s.trainStatus.stopping;await refreshLogs();updateTrainingLive()}}catch(error){log(error.message,"trainer")}}
-async function refreshLogs(){if(window.__TAURI_INTERNALS__)try{s.logs=(await invokeDesktop("runtime_logs")).slice(-2000)}catch(error){log(error.message,"ui")}if(s.view==="logs")updateLogOutput()}
+function updateTrainingDevices(){
+  const desktop=!!window.__TAURI_INTERNALS__, trainer=s.training.backend;
+  const selector=document.querySelector('#train-backend');
+  if(!selector)return;
+  const pending=ui.trainingDevicesPending, canUse=hasTrainer(trainer,ui.trainingBackends);
+  selector.disabled=s.trainStatus.running || ui.launchingTraining;
+  for(const opt of selector.options){
+    opt.disabled=!hasTrainer(opt.value,ui.trainingBackends);
+    opt.textContent=trainers[opt.value]+(opt.disabled?(pending?' · checking…':' · unavailable'):'');
+  }
+  const missing=['pytorch','tensorflow'].filter(t=>!hasTrainer(t,ui.trainingBackends)).map(t=>trainers[t]);
+  const backendNote=document.querySelector('#training-backend-note');
+  const support=!desktop?'Open Fyodor Desktop to check installed backends and start training.':
+    pending?'Checking the bundled trainer and optional Python frameworks…':
+    ui.trainingBackendsError?'Could not check the Python frameworks. Update the bundled trainer, then check again.':
+    !canUse?`${trainers[trainer]} is unavailable. Choose another backend or install it and check again.`:
+    missing.length?`Unavailable in the trainer environment · ${missing.join(' and ')}. Check again after installing.`:
+    'Native Fyodor, PyTorch and TensorFlow are available.';
+  if(backendNote.textContent!==support)backendNote.textContent=support;
+  document.querySelector('#refresh-training').disabled=!desktop || pending || s.trainStatus.running || ui.launchingTraining;
+  const cuda=document.querySelector('#train-compute option[value="cuda"]');
+  cuda.disabled=trainer==='native'?ui.trainingDevices?.cuda!==true:!canUse;
+  cuda.textContent=cuda.disabled?(pending?'CUDA (checking…)':'CUDA (unavailable)'):'CUDA';
+  const deviceNote=document.querySelector('#training-device-note');
+  deviceNote.textContent=trainer!=='native'?
+    `${trainers[trainer]} checks CUDA when you start a GPU run. If CUDA is unavailable, the run stops without switching to CPU.`:ui.trainingDevicesError||
+    (!desktop?'Device selection is available in the desktop app.':pending?'Checking the bundled trainer…':
+      ui.trainingDevices?.cuda?'CUDA is available. Training stays on your selected device.':'The bundled trainer currently supports CPU training.');
+  document.querySelector('#start-training').disabled=!desktop || !canUse || !!ui.launchingTraining || s.trainStatus.running ||
+    (trainer!=='native' && pending) || (s.training.compute==='cuda' && cuda.disabled);
+}
+async function refreshTrainingDevices(){
+  if(ui.trainingDevicesPending || !window.__TAURI_INTERNALS__)return;
+  ui.trainingDevicesPending=true;ui.trainingDevicesChecked=true;updateTrainingDevices();
+  const [devices,backends]=await Promise.allSettled([invokeDesktop('training_capabilities'),invokeDesktop('training_backends')]);
+  for(const [field,probe] of [['trainingDevices',devices],['trainingBackends',backends]]){
+    ui[field]=probe.status==='fulfilled'?probe.value:null;
+    ui[field+'Error']=probe.status==='rejected'?sanitize(probe.reason?.message||probe.reason):'';
+    if (ui[field+'Error'])log(ui[field+'Error'],'trainer');
+  }
+  ui.trainingDevicesPending=false;updateTrainingDevices();
+}
+async function refreshTraining(){
+  if(!window.__TAURI_INTERNALS__)return;
+  try {
+    s.trainStatus=await invokeDesktop('training_status');
+    jobs.update();
+    if(s.view!=='training')return;
+    const t=s.trainStatus, banner=document.querySelector('.train-state');
+    if(banner){
+      banner.textContent=t.running?(t.stopping?'SAVING / STOPPING':'RUNNING'):t.exitCode==null?'IDLE':'EXIT '+t.exitCode;
+      banner.classList.toggle('running',t.running);
+    }
+    const stop=document.querySelector('#stop-training');
+    if(stop)stop.disabled=!t.running||t.stopping;
+    updateTrainingDevices();
+    await refreshLogs();
+    updateTrainingLive();
+  } catch(error){log(error.message,'trainer')}
+}
+async function refreshLogs(){if(window.__TAURI_INTERNALS__)try{s.logs=(await invokeDesktop("runtime_logs")).slice(-2000).map(sanitize)}catch(error){log(error.message,"ui")}if(s.view==="logs")updateLogOutput()}
 function updateTrainingLive(){
   const n=document.querySelector('#training-live');if(!n)return;
   const lines=currentTrainingLines(s.logs),points=[];
-  for(const line of lines){const metric=parseTrainingMetric(line);if(metric)points.push(metric)}
+  for(const line of lines){const metric=parseTrainingMetric(line);if(metric)points.push({...metric,...parseTrainingDeviceMetric(line)})}
   const latest=points.at(-1),evaluation=lines.map(parseEvaluationMetric).filter(Boolean).at(-1);let chart='';
   if(points.length>1){const lo=Math.min(...points.map(p=>p.loss)),hi=Math.max(...points.map(p=>p.loss));const coords=points.map((p,i)=>`${(i/(points.length-1)*580+10).toFixed(2)},${(110-(p.loss-lo)/(hi-lo||1)*100).toFixed(2)}`).join(' ');chart=`<svg class="loss-chart" viewBox="0 0 600 120" role="img" aria-label="Training loss over recent logged steps"><polyline points="${coords}" fill="none" stroke="currentColor" stroke-width="2"/></svg>`}
   const throughput=latest?.tokensPerSecond==null?'':` · ${latest.tokensPerSecond.toFixed(1)} tokens/s`;
   const threads=latest?.cpuThreads==null?'':` · ${latest.cpuThreads} CPU threads`;
   const memory=latest?.graphBytes==null?'':` · graph ${(latest.graphBytes/1048576).toFixed(1)} MiB`;
-  n.innerHTML=`<h2>${latest?`Step ${latest.step} · loss ${latest.loss.toFixed(6)}${throughput}${memory}${threads}`:'Run telemetry'}</h2>${chart}${evaluation?`<p>Validation loss ${evaluation.loss.toFixed(6)} · step ${evaluation.step}${evaluation.records==null?'':` · ${evaluation.records} records`}</p>`:''}<pre>${esc(lines.join('\n')||'Trainer output appears here during a desktop run.')}</pre>`;
+  const device=latest?.compute?` · ${latest.compute.toUpperCase()}`:'';
+  const resident=latest?.devicePeakBytes==null?'':` · GPU training peak ${(latest.devicePeakBytes/1048576).toFixed(1)} MiB`;
+  const norm=latest?.gradientNorm==null?'':` · gradient norm ${latest.gradientNorm.toPrecision(4)}`;
+  n.innerHTML=`<h2>${latest?`Step ${latest.step} · loss ${latest.loss.toFixed(6)}${throughput}${device}${memory}${resident}${norm}${threads}`:'Run telemetry'}</h2>${chart}${evaluation?`<p>Validation loss ${evaluation.loss.toFixed(6)} · step ${evaluation.step}${evaluation.records==null?'':` · ${evaluation.records} records`}</p>`:''}<pre>${esc(lines.join('\n')||'Trainer output appears here during a desktop run.')}</pre>`;
 }
 function collectTraining(){document.querySelectorAll("[data-train]").forEach(n=>{s.training[n.dataset.train]=n.type==="number"?+n.value:n.value});save()}
 
 document.addEventListener("click",async event=>{
-  if(event.target.closest('#stop-generation')){ui.request?.controller?.abort();return;}
+  const clearAppearance=event.target.closest('[data-appearance-clear]');
+  if(clearAppearance){window.fyodorAppearance.set({[clearAppearance.dataset.appearanceClear]:''});syncAppearanceColors(window.fyodorAppearance.get());return;}
+  if(event.target.closest('#appearance-reset')){
+    window.fyodorAppearance.reset();const a=window.fyodorAppearance.get();
+    document.querySelectorAll('[data-appearance]').forEach(n=>{if(n.type==='checkbox')n.checked=a[n.dataset.appearance];else n.value=a[n.dataset.appearance]||'#215ea8';});
+    document.querySelectorAll('[data-theme-choice]').forEach(n=>n.setAttribute('aria-pressed',n.dataset.themeChoice===a.theme));
+    document.querySelector('#compact-density').checked=a.compact;syncAppearanceColors(a);return;
+  }
+  if(event.target.closest('#stop-generation')){stopGeneration();return;}
   if(event.target.closest('#collapse-sidebar')){const a=window.fyodorAppearance.get();window.fyodorAppearance.set({collapsed:!a.collapsed});return;}
-  const theme=event.target.closest('[data-theme-choice]');if(theme){window.fyodorAppearance.set({theme:theme.dataset.themeChoice});document.querySelectorAll('[data-theme-choice]').forEach(n=>n.setAttribute('aria-pressed',n===theme));return;}
+  const theme=event.target.closest('[data-theme-choice]');if(theme){window.fyodorAppearance.set({theme:theme.dataset.themeChoice});document.querySelectorAll('[data-theme-choice]').forEach(n=>n.setAttribute('aria-pressed',n===theme));syncAppearanceColors(window.fyodorAppearance.get());return;}
   if(event.target.closest('#pause-logs')){ui.logPaused=!ui.logPaused;const n=event.target.closest('#pause-logs');n.textContent=ui.logPaused?'Resume scrolling':'Pause scrolling';n.setAttribute('aria-pressed',ui.logPaused);updateLogOutput();return;}
   if(event.target.closest('#older-messages')){ui.messageLimit+=80;const list=document.querySelector('.message-list'),height=list.scrollHeight;chatView();requestAnimationFrame(()=>{const n=document.querySelector('.message-list');if(n)n.scrollTop=n.scrollHeight-height});return;}
   const code=event.target.closest('[data-copy-code]');if(code){await navigator.clipboard.writeText(code.closest('.code-block').querySelector('code').textContent);toast('Code copied');return;}
-  const edit=event.target.closest('[data-edit]');if(edit&&!s.busy){const index=+edit.dataset.edit;chat().draft=chat().messages[index].text;ui.editIndex=index;ui.editChatId=chat().id;chatView();document.querySelector('#prompt').focus();return;}
+  const edit=event.target.closest('[data-edit]');if(edit&&!s.busy&&!s.actionBusy){branchChat(+edit.dataset.edit);render();document.querySelector('#prompt').focus();return;}
   if(event.target.closest("[data-refresh]")){await refresh();return;}
+  const inspect=event.target.closest('[data-inspect]');if(inspect){try{await modelInspector.open(Number(inspect.dataset.inspect),inspect)}catch(error){toast(error.message,'error')}return;}
   const compute=event.target.closest("[data-compute]");if(compute&&!compute.disabled){await setCompute(+compute.dataset.id,compute.dataset.compute);return;}
   const url=event.target.closest("[data-copy-url]");if(url){await navigator.clipboard.writeText(s.baseUrl+url.dataset.copyUrl);toast("URL copied");return;}
   if(event.target.closest("[data-copy-token]")){const c=await getBackendConnection();if(c.token){await navigator.clipboard.writeText(c.token);toast("Local token copied");}return;}
   // The body also has data-view for CSS. Match navigation buttons only, or
   // every click would find the body, rerender, and discard its actual action.
   const view=event.target.closest("button[data-view]")?.dataset.view;if(view){s.view=view;document.body.classList.remove("menu-open");render();if(view==="logs")refreshLogs();return}
-  const selectedChat=event.target.closest("[data-chat]")?.dataset.chat;if(selectedChat){s.active=selectedChat;s.view="chat";render();return}
-  if(event.target.closest("#new-chat,[data-new-chat]")){newChat();render()}
-  if(event.target.closest(".load-model"))load();
+  const selectedChat=event.target.closest("[data-chat]")?.dataset.chat;if(selectedChat){s.active=selectedChat;navigate('chat');return}
+  if(event.target.closest("#new-chat,[data-new-chat]")){newChat();navigate("chat");return;}
+  if(event.target.closest(".load-model")){void load();return;}
+  const recent=event.target.closest('[data-recent]');
+  if(recent){void load(s.recents[Number(recent.dataset.recent)]);return;}
+  if(event.target.closest('[data-forget]')){s.recents=[];render();return;}
+  if(event.target.closest('[data-memory]')){inspectMemory();return;}
+  const sessions=event.target.closest('#toggle-sessions');
+  if(sessions){
+    s.hideHistory=!s.hideHistory;document.body.classList.toggle('hide-history',s.hideHistory);
+    sessions.setAttribute('aria-expanded',String(!s.hideHistory));save();return;
+  }
   const model=event.target.closest("[data-model]");if(model){s.selected=+model.dataset.model;render()}
-  const unload=event.target.closest("[data-unload]");if(unload)try{await backend.unloadModel(+unload.dataset.unload);await refresh()}catch(error){toast(error.message,"error")}
+  const unload=event.target.closest("[data-unload]");if(unload)try{await backend.unloadModel(+unload.dataset.unload);ui.usage?.delete(+unload.dataset.unload);await refresh()}catch(error){toast(error.message,"error")}
   if(event.target.closest("#clear-chats")&&!s.busy){s.chats=[];newChat(false);render()}
-  if(event.target.closest("#clear-active")&&!s.busy){chat().messages=[];render()}
+  if(event.target.closest("#clear-active")&&!s.busy){chat().messages=[];ui.error='';render()}
   if(event.target.closest("#download-active,#export-chat"))download(chat());
   if(event.target.closest("#import-chat"))document.querySelector("#import-file").click();
-  const prompt=event.target.closest("[data-prompt]")?.dataset.prompt;if(prompt){document.querySelector("#prompt").value=prompt;document.querySelector("#prompt").focus()}
+  const prompt=event.target.closest("[data-prompt]")?.dataset.prompt;if(prompt){chat().draft=prompt;save();document.querySelector("#prompt").value=prompt;document.querySelector("#prompt").focus()}
   const copy=event.target.closest("[data-copy]");if(copy){await navigator.clipboard.writeText(chat().messages[+copy.dataset.copy].text);toast("copied","success")}
-  const regenerate=event.target.closest("[data-regen]");if(regenerate&&!s.busy){const i=+regenerate.dataset.regen;let index=i-1;while(index>=0&&chat().messages[index].role!=='user')index--;if(index>=0){const prompt=chat().messages[index].text;chat().messages.splice(index);generate(prompt)}}
+  const regenerate=event.target.closest("[data-regen]");if(regenerate&&!s.busy&&!s.actionBusy){const i=+regenerate.dataset.regen;let index=i-1;while(index>=0&&chat().messages[index].role!=='user')index--;if(index>=0){generate(branchChat(index).draft)}}
   if(event.target.closest("#system-toggle"))document.querySelector("#system-prompt").toggleAttribute("hidden");
   if(event.target.closest("#agent-toggle")){if(s.provider.type!=="openai"){toast("Agent tools require an OpenAI-compatible endpoint.");return}s.agent.enabled=!s.agent.enabled;render()}
   if(event.target.closest("#reset-params")){s.params={...defaults};render()}
@@ -318,10 +692,17 @@ document.addEventListener("click",async event=>{
   if(event.target.closest("#run-lab")){const p=document.querySelector("#lab-prompt").value.trim();if(p)generate(p,"lab")}
   if(event.target.closest("[data-copy-lab]"))navigator.clipboard.writeText(s.labAnswer?.text||"");
   if(event.target.closest(".mobile-menu")){document.body.classList.toggle("menu-open");syncNavigation();if(document.body.classList.contains('menu-open'))document.querySelector('.rail nav button').focus();}if(event.target.closest(".scrim")){document.body.classList.remove("menu-open");syncNavigation();document.querySelector('.mobile-menu').focus();}
-  if(event.target.closest("#open-settings")){settingsView();appearanceSettings()}if(event.target.closest("#provider-type"))toggleRemoteSettings();
-  if(event.target.closest("#save-settings")&&!s.busy){s.provider.type=document.querySelector("#provider-type").value;s.provider.endpoint=document.querySelector("#provider-endpoint").value.trim();s.provider.apiKey=document.querySelector("#provider-key").value.trim();s.provider.model=document.querySelector("#provider-model").value.trim();s.provider.remember=document.querySelector("#remember-key").checked;s.provider.stream=document.querySelector('#remote-stream').checked;s.agent.enabled=document.querySelector("#agent-enabled").checked;s.agent.maxTurns=Math.max(1,Math.min(24,+document.querySelector("#agent-turns").value||6));save();document.querySelector("#settings").close();render()}
-  if(event.target.closest("#test-provider"))try{const p={type:"openai",endpoint:document.querySelector("#provider-endpoint").value,apiKey:document.querySelector("#provider-key").value};const result=await backend.openaiModels(p);toast(`connected · ${result.data?.length||0} models`,"success")}catch(error){toast(error.message,"error")}
-  const pick=event.target.closest("[data-pick]")?.dataset.pick;if(pick){let path;if(pick==="data"||pick==="evalData")path=await chooseDataset();else if(pick==="output")path=await chooseOutput();else if(pick==="checkpoint"||pick==="resume")path=await chooseCheckpoint(pick==="checkpoint");else path=await chooseModel();if(path){s.training[pick]=path;trainingView()}}
+  if(event.target.closest("#open-settings,[data-provider-settings]"))openSettings();
+  const pick=event.target.closest("[data-pick]")?.dataset.pick;
+  if(pick){
+    let path;
+    if(pick==="data"||pick==="evalData")path=await chooseDataset();
+    else if(pick==="output")path=await chooseOutput();
+    else if(pick==="metrics")path=await chooseMetrics();
+    else if(pick==="checkpoint"||pick==="resume")path=await chooseCheckpoint(pick==="checkpoint",s.training.backend==='native'?'ckpt':'npz');
+    else path=await chooseModel();
+    if(path){s.training[pick]=path;save();trainingView()}
+  }
   if(event.target.closest("#stop-training"))try{await invokeDesktop("stop_training");await refreshTraining()}catch(error){toast(error.message,"error")}
   if(event.target.closest("#refresh-logs"))refreshLogs();if(event.target.closest("#copy-logs")){await navigator.clipboard.writeText([...s.appLogs,...s.logs].join("\n"));toast("logs copied","success")}
   if(event.target.closest("#clear-logs")){s.appLogs=[];if(window.__TAURI_INTERNALS__)await invokeDesktop("clear_runtime_logs");s.logs=[];logsView()}
@@ -331,22 +712,63 @@ document.addEventListener("input",event=>{
   if(event.target.id==="chat-search"){s.query=event.target.value;history()}
   if(event.target.id==="lab-prompt"){s.lastPrompt=event.target.value;document.querySelector("#lab-count").textContent=event.target.value.length+" chars";}
   if(event.target.matches("[data-param]")){s.params[event.target.dataset.param]=event.target.type==="range"?+event.target.value:event.target.value;const out=document.querySelector("#"+event.target.dataset.param+"-out");if(out)out.value=event.target.value;paintRanges();save()}
-  if(event.target.matches("[data-train]")){collectTraining();if(event.target.id==="train-mode")trainingView()}
+  if(event.target.matches("[data-train]")){
+    if(event.target.id==='train-mode' && s.training.mode!==event.target.value)
+      document.querySelector('#train-resume').value='';
+    collectTraining();
+    if(s.training.qlora && (s.training.mode==='pretrain' || s.training.compute!=='cuda')){
+      s.training.qlora=false; s.training.output=''; s.training.resume=''; s.training.checkpoint=''; save();
+    }
+    if(["train-mode","train-compute"].includes(event.target.id))trainingView()
+  }
   if(event.target.id==="log-filter"){s.logFilter=event.target.value;logsView()}
-  if(event.target.id==="provider-type")toggleRemoteSettings();
 });
 document.addEventListener("change",event=>{
+  if(event.target.matches('[data-appearance]')){
+    const n=event.target,value=n.type==='checkbox'?n.checked:n.type==='number'?Number(n.value):n.value;
+    window.fyodorAppearance.set({[n.dataset.appearance]:value});
+    if(n.type==='color')syncAppearanceColors(window.fyodorAppearance.get());
+    if(n.type==='number')n.value=window.fyodorAppearance.get()[n.dataset.appearance];
+    return;
+  }
   if(event.target.id==='compact-density')window.fyodorAppearance.set({compact:event.target.checked});
   if(event.target.id==='benchmark-file'&&event.target.files[0]){const file=event.target.files[0];if(file.size>1024*1024){toast('Benchmark files are limited to 1 MiB.','error');return}file.text().then(text=>{ui.benchmarks.unshift(parseBenchmark(text));ui.benchmarks=ui.benchmarks.slice(0,12);if(s.view==='benchmark')render()}).catch(error=>toast(error.message,'error'));}
+  if(event.target.matches('[data-engine]')){
+    const engine=event.target.value;
+    if(s.busy||s.actionBusy||getBenchmarkJob().running){event.target.value=s.engine;toast('Wait for the current job to finish.');return;}
+    if(engine==='nya'||(engine==='llama-fyodor'&&s.forkAvailable))s.engine=engine;
+    render();
+    const controls=document.querySelector('.generation-controls');
+    if(controls)controls.open=true;
+    document.querySelector('[data-engine]')?.focus();
+    return;
+  }
   if(event.target.id==="global-model"&&s.provider.type==="local"){s.selected=+event.target.value||null;render()}
-  if(event.target.id==="chat-title"){chat().title=event.target.value.trim()||"New chat";render()}
+  if(event.target.id==="global-model"&&s.provider.type===LLAMA&&!s.busy){
+    const id=event.target.value;
+    if(selectedModels(s.provider).includes(id)){s.provider.model=id;render()}
+  }
+  if(event.target.id==="chat-title"){chat().title=event.target.value.trim()||"New chat";event.target.value=chat().title;history();save()}
   if(event.target.id==="system-prompt"){s.params.system=event.target.value;save()}
   if(event.target.id==="import-file"&&event.target.files[0]){if(event.target.files[0].size>4*1024*1024){toast("Chat imports are limited to 4 MiB.","error");return;}const reader=new FileReader();reader.onload=()=>{try{const c=normalizeChat(JSON.parse(reader.result),id());s.chats.unshift(c);s.active=c.id;s.view="chat";render()}catch{toast("invalid chat file","error")}};reader.readAsText(event.target.files[0])}
 });
-document.addEventListener("keydown",event=>{if(event.key==='Escape'){document.body.classList.remove('menu-open');syncNavigation();if(narrowNavigation.matches)document.querySelector('.mobile-menu').focus();}if(event.key==='Tab'&&narrowNavigation.matches&&document.body.classList.contains('menu-open')){const nodes=[...document.querySelectorAll('.rail button,.history-panel button,.history-panel input')].filter(n=>!n.disabled&&n.offsetParent!==null),first=nodes[0],last=nodes.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}}if((event.ctrlKey||event.metaKey)&&event.key==='\\'){event.preventDefault();document.querySelector('#collapse-sidebar').click()}if(event.target.id==="prompt"&&event.key==="Enter"&&!event.shiftKey&&!event.isComposing){event.preventDefault();event.target.form.requestSubmit()}});
+document.addEventListener("keydown",event=>{if(event.defaultPrevented||document.querySelector('dialog[open]'))return;if(event.key==='Escape'){document.body.classList.remove('menu-open');syncNavigation();if(narrowNavigation.matches)document.querySelector('.mobile-menu').focus();}if(event.key==='Tab'&&narrowNavigation.matches&&document.body.classList.contains('menu-open')){const nodes=[...document.querySelectorAll('.rail button,.history-panel button,.history-panel input')].filter(n=>!n.disabled&&n.offsetParent!==null),first=nodes[0],last=nodes.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}}if((event.ctrlKey||event.metaKey)&&event.key==='\\'){event.preventDefault();document.querySelector('#collapse-sidebar').click()}if(event.target.id==="prompt"&&event.key==="Enter"&&!event.shiftKey&&!event.isComposing){event.preventDefault();event.target.form.requestSubmit()}});
 document.addEventListener("submit",async event=>{
-  if(event.target.matches(".composer")){event.preventDefault();const p=event.target.prompt.value.trim();if(p&&!s.busy){if(Number.isInteger(ui.editIndex)&&ui.editChatId===chat().id)chat().messages.splice(ui.editIndex);delete ui.editIndex;delete ui.editChatId;generate(p)}return}
-  if(event.target.id==="training-form"){event.preventDefault();collectTraining();try{await invokeDesktop("start_training",{args:{...s.training,...(s.training.mode==="pretrain"?{rank:0,base:""}:{})}});log("training run launched","trainer");toast("training started","success");await refreshTraining()}catch(error){toast(error.message,"error");log(error.message,"trainer")}}
+  if(event.target.matches(".composer")){event.preventDefault();const p=event.target.prompt.value.trim();if(p&&!s.busy)generate(p);return}
+  if(event.target.id==="training-form"){
+    event.preventDefault();
+    if(document.querySelector('#start-training').disabled)return;
+    collectTraining();ui.launchingTraining=true;updateTrainingDevices();
+    try {
+      const args=trainingArgs(s.training,ui.trainingBackends,ui.trainingDevices);
+      await invokeDesktop('start_training',{args});
+      log(trainers[args.backend]+' training started','trainer');toast('Training started','success');
+      await refreshTraining();
+    } catch(error){
+      const message=sanitize(error.message||error);
+      toast(message,'error');log(message,'trainer');
+    } finally {ui.launchingTraining=false;updateTrainingDevices();}
+  }
 });
 
-render();refresh();setInterval(()=>{if(s.view==="training")refreshTraining();if(s.view==="logs")refreshLogs()},1500);
+render();refresh();refreshTraining();setInterval(()=>{if(s.view==="training"||s.trainStatus.running||document.querySelector("#jobs").open)refreshTraining();if(s.view==="logs")refreshLogs()},1500);

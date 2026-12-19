@@ -1,0 +1,849 @@
+{
+  "protocol": "four-model-mtp-1",
+  "files": {
+    "target": {
+      "name": "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf",
+      "sha256": "71667f9e601a4b914a98425c59150b731f6e15d260d661dbd1f1ee07469fc7db",
+      "size": 18687062176,
+      "modified": 1795857996663739600
+    },
+    "projector": {
+      "name": "mmproj-Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-BF16.gguf",
+      "sha256": "7bef0d0fb3e85fc2941ec5f1c375febf3742645f158132a43ced557093aea841",
+      "size": 1200726016,
+      "modified": 1795856413986061300
+    },
+    "mtp": {
+      "name": "mtp-gemma-4-31B-it.gguf",
+      "sha256": "b5c4e583fc5982439080114bbc1b7edaec361f9d4c9193d6bed606a3de401b62",
+      "size": 279954368,
+      "modified": 1795856250093131600
+    },
+    "embedding": {
+      "name": "nomic-embed-text-v2-moe-q8_0.gguf",
+      "sha256": "36c5817bc25f379e62021f49efde05b10ed3b0c93ab8059c43173a7a5de73565",
+      "size": 512225120,
+      "modified": 1774668435136274000
+    }
+  },
+  "inputs": {
+    "prose": "923529c658ab1d797bf4c796dc87583231cbadd66696d0222dbc595ceb3f3a7c",
+    "code": "ade67b87a0f8b79ea7b09e8071cb2215cde63ce518219209eb82b80fe9a7d155",
+    "retrieval": "e63ef84b336cbb61adc2715cb14acf1849144a6d9540a84faf8392ca4b563c7a"
+  },
+  "settings": {
+    "clock": "llama_time_us / QueryPerformanceCounter",
+    "threads": 4,
+    "ubatch": 512,
+    "kv": "f16",
+    "capacity": 66304,
+    "lookahead": 32,
+    "policy": "host-ffn",
+    "mtp": "shared-kv-cuda",
+    "projector": "cpu",
+    "embedding": "cpu",
+    "aux_threads_each": 1,
+    "aux_calls_per_trial": 1,
+    "offload_min_batch": 32,
+    "sampler": "greedy first maximum, fixed-length including EOS"
+  },
+  "changed_dlls": [
+    "llama.dll",
+    "ggml-cpu.dll"
+  ],
+  "results": [
+    {
+      "name": "prose",
+      "original_stock_median": 4.783803476569379,
+      "stock_indices": [
+        3,
+        12,
+        15,
+        21,
+        24
+      ],
+      "unused_stock_indices": [],
+      "stock": {
+        "output_hash": "66eeecc336eaae4d3a908320b344635df2809a4604a996788ecf7085f1e5666c",
+        "rates": [
+          4.7796880286421315,
+          4.916599964473725,
+          4.816653655273321,
+          4.816091343794461,
+          4.804784739778442
+        ],
+        "median": 4.816091343794461,
+        "p50_ms": 0.0,
+        "p95_ms": 573.65,
+        "max_ms": 775.704,
+        "prefill_s": 244.489263,
+        "ttft_s": 244.49002900000002,
+        "decode_s": 106.310276,
+        "verify_s": 102.98216,
+        "draft_s": 3.327363,
+        "aux_s": 14.257626,
+        "min_overlap_ms": 58.916,
+        "accepted": 1620,
+        "proposed": 2805,
+        "acceptance": 0.5775401069518716,
+        "cycles": 940,
+        "rollbacks": 565,
+        "kernel_calls": 0,
+        "handoff_ms": 0.785,
+        "peak_rss_bytes": 16663179264,
+        "effective_tokens_per_cycle": 2.723404255319149,
+        "remaining_ms": 174.30392447916665
+      },
+      "original_candidate_median": 6.415584577666452,
+      "candidate_indices": [
+        6,
+        9,
+        12,
+        15,
+        21
+      ],
+      "unused_candidate_indices": [],
+      "candidate": {
+        "output_hash": "66eeecc336eaae4d3a908320b344635df2809a4604a996788ecf7085f1e5666c",
+        "rates": [
+          5.728820358124001,
+          6.415584577666452,
+          6.502115397207372,
+          6.477600766512717,
+          6.166406278519252
+        ],
+        "median": 6.415584577666452,
+        "p50_ms": 0.0,
+        "p95_ms": 458.778,
+        "max_ms": 751.466,
+        "prefill_s": 248.06677299999998,
+        "ttft_s": 248.067538,
+        "decode_s": 79.805666,
+        "verify_s": 76.843891,
+        "draft_s": 3.168459,
+        "aux_s": 14.739942999999998,
+        "min_overlap_ms": 63.04,
+        "accepted": 1620,
+        "proposed": 2805,
+        "acceptance": 0.5775401069518716,
+        "cycles": 940,
+        "rollbacks": 565,
+        "kernel_calls": 169235,
+        "handoff_ms": 0.765,
+        "peak_rss_bytes": 16663281664,
+        "effective_tokens_per_cycle": 2.723404255319149,
+        "remaining_ms": 122.53710807291668
+      },
+      "matched": 5,
+      "first_different_index": null,
+      "identical_commit_groups": 5,
+      "output_parity": true,
+      "speedup": 1.3321143889708282,
+      "baseline_parity": true
+    },
+    {
+      "name": "code",
+      "original_stock_median": 4.839877977979519,
+      "stock_indices": [
+        4,
+        10,
+        13,
+        16,
+        22
+      ],
+      "unused_stock_indices": [
+        25
+      ],
+      "stock": {
+        "output_hash": "67e6c2279cc490b2e442c0b3cbd5641b2be13c9463c5cd0adf7e9d4c4144e543",
+        "rates": [
+          4.765447512239545,
+          4.940204421799439,
+          4.942961936132703,
+          4.839877977979519,
+          4.836735840018916
+        ],
+        "median": 4.839877977979519,
+        "p50_ms": 0.0,
+        "p95_ms": 573.437,
+        "max_ms": 666.604,
+        "prefill_s": 243.70713500000002,
+        "ttft_s": 243.70791699999998,
+        "decode_s": 105.787791,
+        "verify_s": 102.497957,
+        "draft_s": 3.289068,
+        "aux_s": 14.252369,
+        "min_overlap_ms": 60.322,
+        "accepted": 1625,
+        "proposed": 2790,
+        "acceptance": 0.5824372759856631,
+        "cycles": 935,
+        "rollbacks": 570,
+        "kernel_calls": 0,
+        "handoff_ms": 0.779,
+        "peak_rss_bytes": 16663179264,
+        "effective_tokens_per_cycle": 2.7379679144385025,
+        "remaining_ms": 173.28344596354168
+      },
+      "original_candidate_median": 6.375452594873956,
+      "candidate_indices": [
+        7,
+        10,
+        13,
+        16,
+        22
+      ],
+      "unused_candidate_indices": [],
+      "candidate": {
+        "output_hash": "67e6c2279cc490b2e442c0b3cbd5641b2be13c9463c5cd0adf7e9d4c4144e543",
+        "rates": [
+          5.934093890230273,
+          6.375452594873956,
+          6.555578211281036,
+          6.5012058975079805,
+          6.391664550364063
+        ],
+        "median": 6.391664550364063,
+        "p50_ms": 0.0,
+        "p95_ms": 450.137,
+        "max_ms": 739.709,
+        "prefill_s": 242.56697200000002,
+        "ttft_s": 242.567731,
+        "decode_s": 80.104329,
+        "verify_s": 76.843333,
+        "draft_s": 3.142893,
+        "aux_s": 14.58426,
+        "min_overlap_ms": 65.342,
+        "accepted": 1625,
+        "proposed": 2790,
+        "acceptance": 0.5824372759856631,
+        "cycles": 935,
+        "rollbacks": 570,
+        "kernel_calls": 168330,
+        "handoff_ms": 0.767,
+        "peak_rss_bytes": 16663281664,
+        "effective_tokens_per_cycle": 2.7379679144385025,
+        "remaining_ms": 123.12043424479165
+      },
+      "matched": 5,
+      "first_different_index": null,
+      "identical_commit_groups": 5,
+      "output_parity": true,
+      "speedup": 1.3206251437422316,
+      "baseline_parity": true
+    },
+    {
+      "name": "retrieval",
+      "original_stock_median": 6.386665998561528,
+      "stock_indices": [
+        11,
+        14,
+        17,
+        23,
+        26
+      ],
+      "unused_stock_indices": [],
+      "stock": {
+        "output_hash": "dcec79c28a58360d0b0e04a146ee62c4e8f71cbd14aeafa1beee6fa2b1b69375",
+        "rates": [
+          6.584696709576897,
+          6.386665998561528,
+          6.449263830389601,
+          6.4341816705520785,
+          6.273285513825886
+        ],
+        "median": 6.4341816705520785,
+        "p50_ms": 0.0,
+        "p95_ms": 575.844,
+        "max_ms": 780.553,
+        "prefill_s": 244.231266,
+        "ttft_s": 244.232019,
+        "decode_s": 79.574999,
+        "verify_s": 77.061763,
+        "draft_s": 2.499374,
+        "aux_s": 14.396716,
+        "min_overlap_ms": 60.921,
+        "accepted": 1860,
+        "proposed": 2095,
+        "acceptance": 0.8878281622911695,
+        "cycles": 700,
+        "rollbacks": 105,
+        "kernel_calls": 0,
+        "handoff_ms": 0.753,
+        "peak_rss_bytes": 16663179264,
+        "effective_tokens_per_cycle": 3.657142857142857,
+        "remaining_ms": 122.08658658854168
+      },
+      "original_candidate_median": 8.357117111905684,
+      "candidate_indices": [
+        8,
+        11,
+        14,
+        17,
+        23
+      ],
+      "unused_candidate_indices": [],
+      "candidate": {
+        "output_hash": "dcec79c28a58360d0b0e04a146ee62c4e8f71cbd14aeafa1beee6fa2b1b69375",
+        "rates": [
+          7.46432188990099,
+          8.357117111905684,
+          8.715728695094889,
+          8.688907645464871,
+          8.50367873792652
+        ],
+        "median": 8.50367873792652,
+        "p50_ms": 0.0,
+        "p95_ms": 448.518,
+        "max_ms": 963.77,
+        "prefill_s": 240.755009,
+        "ttft_s": 240.755868,
+        "decode_s": 60.209236,
+        "verify_s": 57.765103,
+        "draft_s": 2.40784,
+        "aux_s": 14.571786,
+        "min_overlap_ms": 59.412,
+        "accepted": 1860,
+        "proposed": 2095,
+        "acceptance": 0.8878281622911695,
+        "cycles": 700,
+        "rollbacks": 105,
+        "kernel_calls": 125795,
+        "handoff_ms": 0.859,
+        "peak_rss_bytes": 16663281664,
+        "effective_tokens_per_cycle": 3.657142857142857,
+        "remaining_ms": 84.26283072916667
+      },
+      "matched": 5,
+      "first_different_index": null,
+      "identical_commit_groups": 5,
+      "output_parity": true,
+      "speedup": 1.321641068489891,
+      "baseline_parity": true
+    }
+  ],
+  "matched_with_warmups": 18,
+  "pairs": 15,
+  "matched": 15,
+  "outputs_per_engine": 7680,
+  "output_parity": true,
+  "baseline_parity": true,
+  "candidate_gate": "FAIL",
+  "stock": {
+    "build": {
+      "engine": "stock",
+      "revision": "0c4e8c850d34eaa7e6db4760ed764a3ade667f28",
+      "patch": null,
+      "executable": "133c936db5afbdb595c11ac4b6c96e3523adbe0ced8cd73cc1db9572f8a1ea85",
+      "sources": {
+        "parity_driver.cpp": "23424f6f98d0dbb7d2c890b30bff2a69ae18b4ac17f75e7470ab350152e33256",
+        "mtp_greedy.h": "8354ace8d334326f2bdedd6e780a33e7f7ef67fdf28f647255c49a184d4fe231",
+        "parity_aux.h": "7fa8de3aeebc88974cc72711439ba40141045857f2dbaf33cacd64e59699c663"
+      },
+      "dlls": {
+        "llama.dll": "ed4f0ea45ee7c7b08c226c553b2f0c58df9e91822492dc315be7b54f278c2ab2",
+        "mtmd.dll": "c012a5d1f7c3f8ed881e30258e7622db7b8208808f2bdd3923cf12954df99028",
+        "ggml.dll": "d32d3aa3e116a88b572ce50bbadeda620a83351632a509c811770de6d8416165",
+        "ggml-base.dll": "ea0e132a9213f076f219d32a169d4720bcc7ba080940da0f4cd73f5febdeff64",
+        "ggml-cpu.dll": "611ca90e0656802722572773b34eba036d22c7061f45a683bc307aebdd557da3",
+        "ggml-cuda.dll": "13efe07945d79621c10a49b46b2b5d173f4326506c568377948958e88b8ec3c8",
+        "cudart64_13.dll": "b00ca6f53699120da815bf3e06e2e4285fae2f201235b883dcbb50eec51e2a2a",
+        "cublas64_13.dll": "f1d500d0cd892f5b8c6b6cdbffd82d0c55d5f5427215668e7ceb55aeeccc1b63",
+        "cublasLt64_13.dll": "b592cd016d7673e9cb97716a22b27c4010ee635377a3ba28f37070a9bdb76a68"
+      },
+      "flags": [
+        "-std=c++17",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O3",
+        "-static",
+        "-municode",
+        "-DLLAMA_SHARED",
+        "-DGGML_SHARED",
+        "-DMTMD_SHARED"
+      ],
+      "compiler": "g++ (GCC) 16.2.0"
+    },
+    "sha256": "e2bb8e6443a76dbdb03379c5cf969b13329ea581ed8f22f6342a27c43053e008",
+    "peak_process_bytes": 16663179264,
+    "free_ram_min_bytes": 2079944704,
+    "free_gpu_min_mib": 507,
+    "samples": 436,
+    "lookup": {
+      "queries": 1,
+      "repetitions": 5,
+      "target_percent": 90,
+      "exact": 5,
+      "contains": 5
+    }
+  },
+  "candidate": {
+    "build": {
+      "engine": "zen",
+      "revision": "0c4e8c850d34eaa7e6db4760ed764a3ade667f28",
+      "patch": "f8c0e88c2ce3620452c04a66aaecf2d3cb6c138decee471cd886747bc351bd17",
+      "executable": "3ce3251706776f480ce998cefde013ef2a8c03fdddda6deb76e6e231137c93be",
+      "sources": {
+        "parity_driver.cpp": "23424f6f98d0dbb7d2c890b30bff2a69ae18b4ac17f75e7470ab350152e33256",
+        "mtp_greedy.h": "8354ace8d334326f2bdedd6e780a33e7f7ef67fdf28f647255c49a184d4fe231",
+        "parity_aux.h": "7fa8de3aeebc88974cc72711439ba40141045857f2dbaf33cacd64e59699c663"
+      },
+      "dlls": {
+        "llama.dll": "39b40e4cfe3d80b88598c247eb945a698a8ade8107caed13cf7ecc7941f2d91d",
+        "mtmd.dll": "c012a5d1f7c3f8ed881e30258e7622db7b8208808f2bdd3923cf12954df99028",
+        "ggml.dll": "d32d3aa3e116a88b572ce50bbadeda620a83351632a509c811770de6d8416165",
+        "ggml-base.dll": "ea0e132a9213f076f219d32a169d4720bcc7ba080940da0f4cd73f5febdeff64",
+        "ggml-cpu.dll": "3563c87157f024ea660e795a0c19191ca1b735ffdc005d2f3dd40791b40132fd",
+        "ggml-cuda.dll": "13efe07945d79621c10a49b46b2b5d173f4326506c568377948958e88b8ec3c8",
+        "cudart64_13.dll": "b00ca6f53699120da815bf3e06e2e4285fae2f201235b883dcbb50eec51e2a2a",
+        "cublas64_13.dll": "f1d500d0cd892f5b8c6b6cdbffd82d0c55d5f5427215668e7ceb55aeeccc1b63",
+        "cublasLt64_13.dll": "b592cd016d7673e9cb97716a22b27c4010ee635377a3ba28f37070a9bdb76a68"
+      },
+      "flags": [
+        "-std=c++17",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O3",
+        "-static",
+        "-municode",
+        "-DLLAMA_SHARED",
+        "-DGGML_SHARED",
+        "-DMTMD_SHARED",
+        "-DFY_FORK"
+      ],
+      "compiler": "g++ (GCC) 16.2.0"
+    },
+    "sha256": "3589f2559c99afcdc5c5b7eec4d34760d2ae609dc45d42e3b38bf1f173e46f8b",
+    "peak_process_bytes": 16662085632,
+    "free_ram_min_bytes": 457482240,
+    "free_gpu_min_mib": 95,
+    "samples": 514,
+    "lookup": {
+      "queries": 1,
+      "repetitions": 5,
+      "target_percent": 90,
+      "exact": 5,
+      "contains": 5
+    }
+  },
+  "selection": {
+    "rule": {
+      "declared": "2026-12-18T06:00:19.0003608Z",
+      "reason": "RobloxPlayerBeta active during stock run. Minimum free VRAM in uncontended trials had been over 1,200 MiB, falling to 507-621 MiB in affected windows.",
+      "rule": "Exclude an entire trial if any monitoring sample between start and finish shows less than 900 MiB free VRAM, including prefill. Show original rows as well. Use first five eligible timings in execution order per workload. No timing-based exclusions.",
+      "floor_mib": 900,
+      "additional_stock_rounds": 2,
+      "repeat_warmups": 1,
+      "known_affected_stock_indices": [
+        5,
+        6,
+        7,
+        8,
+        9
+      ]
+    },
+    "stock_mib": [
+      1334,
+      1254,
+      1412,
+      1373,
+      1231,
+      587,
+      545,
+      507,
+      619,
+      513,
+      1352,
+      1372,
+      1372,
+      1372,
+      1145,
+      1254,
+      1289,
+      1316,
+      1579,
+      1726,
+      1939,
+      1914,
+      1922,
+      1924,
+      1854,
+      1916,
+      1889
+    ],
+    "candidate_mib": [
+      327,
+      95,
+      135,
+      145,
+      126,
+      114,
+      2775,
+      2655,
+      2580,
+      2495,
+      2124,
+      2447,
+      2489,
+      2534,
+      2536,
+      2535,
+      2537,
+      2537,
+      970,
+      926,
+      1539,
+      1695,
+      1858,
+      1893
+    ],
+    "supplement_sha256": "95efe0d3935923bf46ef381aa70eada81bd5caae236b7682cf6a27c1279b1012",
+    "supplement_monitor": {
+      "pid": 25424,
+      "samples": 218,
+      "start_utc": "2026-12-19T01:10:56.667+00:00",
+      "end_utc": "2026-12-19T02:05:18.871+00:00",
+      "elapsed_s": 3262.204549,
+      "exited": true,
+      "exit_code": 0,
+      "gpu_missing_samples": 0,
+      "counters": {
+        "cpu_s": {
+          "samples": 219,
+          "last": 6124.828125,
+          "delta": 6124.765625
+        },
+        "user_s": {
+          "samples": 219,
+          "last": 4631.921875,
+          "delta": 4631.890625
+        },
+        "kernel_s": {
+          "samples": 219,
+          "last": 1492.90625,
+          "delta": 1492.875
+        },
+        "io_read_bytes": {
+          "samples": 219,
+          "last": 20785703853,
+          "delta": 20785703853
+        },
+        "io_write_bytes": {
+          "samples": 219,
+          "last": 185713,
+          "delta": 185713
+        },
+        "io_read_ops": {
+          "samples": 219,
+          "last": 309734,
+          "delta": 309734
+        },
+        "io_write_ops": {
+          "samples": 219,
+          "last": 11840,
+          "delta": 11840
+        },
+        "page_faults": {
+          "samples": 219,
+          "last": 4237910,
+          "delta": 4207029
+        }
+      },
+      "memory": {
+        "ram_total_bytes": {
+          "samples": 218,
+          "min": 33410097152,
+          "max": 33410097152,
+          "mean": 33410097152.0
+        },
+        "ram_available_bytes": {
+          "samples": 218,
+          "min": 514994176,
+          "max": 16774488064,
+          "mean": 4567201604.11
+        },
+        "working_set_bytes": {
+          "samples": 218,
+          "min": 124784640,
+          "max": 16661032960,
+          "mean": 16054300916.257
+        },
+        "peak_working_set_bytes": {
+          "samples": 219,
+          "min": 124784640,
+          "max": 16662937600,
+          "mean": 16198440969.352
+        },
+        "private_commit_bytes": {
+          "samples": 218,
+          "min": 260874240,
+          "max": 29580324864,
+          "mean": 29093005124.11
+        },
+        "peak_private_commit_bytes": {
+          "samples": 219,
+          "min": 518983680,
+          "max": 29582311424,
+          "mean": 29101462738.411
+        }
+      },
+      "gpus": {
+        "00000000:01:00.0": {
+          "total_mib": {
+            "samples": 218,
+            "min": 16311,
+            "max": 16311,
+            "mean": 16311.0
+          },
+          "free_mib": {
+            "samples": 218,
+            "min": 1579,
+            "max": 13453,
+            "mean": 2203.619
+          },
+          "used_mib": {
+            "samples": 218,
+            "min": 2598,
+            "max": 14472,
+            "mean": 13847.312
+          },
+          "gpu_pct": {
+            "samples": 218,
+            "min": 0,
+            "max": 97,
+            "mean": 54.766
+          },
+          "memory_pct": {
+            "samples": 218,
+            "min": 2,
+            "max": 84,
+            "mean": 25.17
+          },
+          "sm_mhz": {
+            "samples": 218,
+            "min": 210,
+            "max": 2850,
+            "mean": 2347.807
+          },
+          "memory_mhz": {
+            "samples": 218,
+            "min": 405,
+            "max": 13801,
+            "mean": 11328.872
+          },
+          "power_w": {
+            "samples": 218,
+            "min": 7.59,
+            "max": 116.54,
+            "mean": 75.553
+          },
+          "power_limit_w": {
+            "samples": 218,
+            "min": 180,
+            "max": 180,
+            "mean": 180.0
+          },
+          "temperature_c": {
+            "samples": 218,
+            "min": 32,
+            "max": 59,
+            "mean": 47.56
+          },
+          "pcie_gen": {
+            "samples": 218,
+            "min": 1,
+            "max": 5,
+            "mean": 4.872
+          },
+          "pcie_width": {
+            "samples": 218,
+            "min": 8,
+            "max": 8,
+            "mean": 8.0
+          }
+        }
+      }
+    },
+    "candidate_supplement_sha256": "03a176145a2a9d823697a181704957b101fe1edb0a132c27616034da959dbf0e",
+    "candidate_supplement_monitor": {
+      "pid": 16260,
+      "samples": 148,
+      "start_utc": "2026-12-19T02:05:26.259+00:00",
+      "end_utc": "2026-12-19T02:42:19.140+00:00",
+      "elapsed_s": 2212.881239,
+      "exited": true,
+      "exit_code": 0,
+      "gpu_missing_samples": 0,
+      "counters": {
+        "cpu_s": {
+          "samples": 149,
+          "last": 3611.890625,
+          "delta": 3611.8125
+        },
+        "user_s": {
+          "samples": 149,
+          "last": 2725.375,
+          "delta": 2725.359375
+        },
+        "kernel_s": {
+          "samples": 149,
+          "last": 886.515625,
+          "delta": 886.453125
+        },
+        "io_read_bytes": {
+          "samples": 149,
+          "last": 20784582732,
+          "delta": 20784582732
+        },
+        "io_write_bytes": {
+          "samples": 149,
+          "last": 153966,
+          "delta": 153966
+        },
+        "io_read_ops": {
+          "samples": 149,
+          "last": 309463,
+          "delta": 309463
+        },
+        "io_write_ops": {
+          "samples": 149,
+          "last": 8678,
+          "delta": 8678
+        },
+        "page_faults": {
+          "samples": 149,
+          "last": 4314003,
+          "delta": 4272239
+        }
+      },
+      "memory": {
+        "ram_total_bytes": {
+          "samples": 148,
+          "min": 33410097152,
+          "max": 33410097152,
+          "mean": 33410097152.0
+        },
+        "ram_available_bytes": {
+          "samples": 148,
+          "min": 707166208,
+          "max": 20594778112,
+          "mean": 4796038310.054
+        },
+        "working_set_bytes": {
+          "samples": 148,
+          "min": 168222720,
+          "max": 16661540864,
+          "mean": 15678124945.297
+        },
+        "peak_working_set_bytes": {
+          "samples": 149,
+          "min": 168222720,
+          "max": 16663281664,
+          "mean": 15988175507.758
+        },
+        "private_commit_bytes": {
+          "samples": 148,
+          "min": 260923392,
+          "max": 29577322496,
+          "mean": 28868486503.784
+        },
+        "peak_private_commit_bytes": {
+          "samples": 149,
+          "min": 519004160,
+          "max": 29579341824,
+          "mean": 28880979184.537
+        }
+      },
+      "gpus": {
+        "00000000:01:00.0": {
+          "total_mib": {
+            "samples": 148,
+            "min": 16311,
+            "max": 16311,
+            "mean": 16311.0
+          },
+          "free_mib": {
+            "samples": 148,
+            "min": 926,
+            "max": 13701,
+            "mean": 2019.581
+          },
+          "used_mib": {
+            "samples": 148,
+            "min": 2350,
+            "max": 15125,
+            "mean": 14031.419
+          },
+          "gpu_pct": {
+            "samples": 148,
+            "min": 0,
+            "max": 100,
+            "mean": 61.088
+          },
+          "memory_pct": {
+            "samples": 148,
+            "min": 1,
+            "max": 80,
+            "mean": 27.25
+          },
+          "sm_mhz": {
+            "samples": 148,
+            "min": 195,
+            "max": 2835,
+            "mean": 2506.797
+          },
+          "memory_mhz": {
+            "samples": 148,
+            "min": 405,
+            "max": 13801,
+            "mean": 12072.892
+          },
+          "power_w": {
+            "samples": 148,
+            "min": 6.63,
+            "max": 138.88,
+            "mean": 84.658
+          },
+          "power_limit_w": {
+            "samples": 148,
+            "min": 180,
+            "max": 180,
+            "mean": 180.0
+          },
+          "temperature_c": {
+            "samples": 148,
+            "min": 31,
+            "max": 63,
+            "mean": 49.331
+          },
+          "pcie_gen": {
+            "samples": 148,
+            "min": 1,
+            "max": 5,
+            "mean": 4.892
+          },
+          "pcie_width": {
+            "samples": 148,
+            "min": 8,
+            "max": 8,
+            "mean": 8.0
+          }
+        }
+      }
+    },
+    "excluded": [
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "excluded_candidate": [
+      3,
+      4,
+      5
+    ]
+  }
+}

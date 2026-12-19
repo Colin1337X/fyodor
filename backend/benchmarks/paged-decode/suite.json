@@ -1,0 +1,57 @@
+{
+  "base": "0c4e8c850d34eaa7e6db4760ed764a3ade667f28",
+  "upstream": "https://github.com/ggml-org/llama.cpp.git",
+  "cases": {
+    "prose-512.txt": {
+      "tokens": 512,
+      "ids_sha256": "476cd9f48ac8ba308cdc9f1a12dde6c367f679d853491ab89ccbd4a3cf6aaf29",
+      "body_sha256": "a715cfc532e87d52fe7e1e91c6035a1ee6502687f3042ada562a90fd36c16e08"
+    },
+    "prose-32768.txt": {
+      "tokens": 32768,
+      "ids_sha256": "fd58d02ce9aebc22aa48b15cb4d953ad38c3ed7e0bfa6e59a77b34556dd43743",
+      "body_sha256": "2aaf0a0ec79d2758458bb99497c815ed8688f0469597502a319a007697e34057"
+    },
+    "prose-65536.txt": {
+      "tokens": 65536,
+      "ids_sha256": "923529c658ab1d797bf4c796dc87583231cbadd66696d0222dbc595ceb3f3a7c",
+      "body_sha256": "f7c78151b842ce3295ef55831f7a3db64a74aef336624c2d4a2975e1b2f6ae7f"
+    },
+    "code-512.txt": {
+      "tokens": 512,
+      "ids_sha256": "2a029e64a65f2d101bf1777ae270f8d583728dba9096adb490c479613debbeca",
+      "body_sha256": "14b2727016f690f533848fd581a20246c8d42f84cce3398d6cf3318177f74350"
+    },
+    "code-32768.txt": {
+      "tokens": 32768,
+      "ids_sha256": "f73ccd3d530c9464bb9ffb1313f5bca7b534fca0b44024685cfffe731d7489bb",
+      "body_sha256": "326b210bbd58938bf1e392aa9b811541b7ea291626f57b8d264fcab79526bb78"
+    },
+    "code-65536.txt": {
+      "tokens": 65536,
+      "ids_sha256": "ade67b87a0f8b79ea7b09e8071cb2215cde63ce518219209eb82b80fe9a7d155",
+      "body_sha256": "7af1c8a3ce212931c7668567294a3a531a0e6c765fe03528a9fbea9e2c26ed63"
+    },
+    "retrieval-512.txt": {
+      "tokens": 512,
+      "ids_sha256": "476ba070e224763ea080770d0ff8a570405fb7fec49160b40f6409543f367a41",
+      "body_sha256": "ae90d570696c871eebff58d2cc98c1b4cc399cda628b5bdd92b6e802fc68249f",
+      "target_percent": 10,
+      "key_token": 51
+    },
+    "retrieval-32768.txt": {
+      "tokens": 32768,
+      "ids_sha256": "0f87bfeb7a658ba88c904639e3a7c10c0a750519bd009e29148aab5c50974c2d",
+      "body_sha256": "1c5a4e0f6d4bbbef4f42035e211dfdab496ea8cb9689fac6039ec452e04a7145",
+      "target_percent": 50,
+      "key_token": 16384
+    },
+    "retrieval-65536.txt": {
+      "tokens": 65536,
+      "ids_sha256": "e63ef84b336cbb61adc2715cb14acf1849144a6d9540a84faf8392ca4b563c7a",
+      "body_sha256": "5ff17b96e7f28e5bac25f5f9ef219378605470b520e7475c24d5f420929fef25",
+      "target_percent": 90,
+      "key_token": 58982
+    }
+  }
+}

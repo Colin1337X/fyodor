@@ -1,0 +1,64 @@
+{
+  "mode": "hardware",
+  "model": "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf",
+  "configs": {
+    "fork-host-ffn": {
+      "engine": "llama-fyodor",
+      "compute": "split",
+      "page": 0,
+      "kv": "f16",
+      "policy": "host-ffn",
+      "execution": "cuda-attn-cpu-ffn",
+      "layers": 60,
+      "threads": 4,
+      "ubatch": 512
+    }
+  },
+  "blockers": [],
+  "summary": [
+    {
+      "config": "fork-host-ffn",
+      "workload": "prose",
+      "size": 65536,
+      "status": "FAIL",
+      "trials": 5,
+      "median": 3.0133335235343175,
+      "p50_ms": 331.2689,
+      "p95_ms": 367.0781,
+      "max_ms": 789.2873,
+      "peak_rss_bytes": 14535450624,
+      "remaining_ms": 298.52505279947917,
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "fork-host-ffn",
+      "workload": "code",
+      "size": 65536,
+      "status": "FAIL",
+      "trials": 5,
+      "median": 3.0231790955658786,
+      "p50_ms": 332.4766,
+      "p95_ms": 376.1705,
+      "max_ms": 988.7054,
+      "peak_rss_bytes": 14535450624,
+      "remaining_ms": 297.44429127604167,
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "fork-host-ffn",
+      "workload": "retrieval",
+      "size": 65536,
+      "status": "FAIL",
+      "trials": 5,
+      "median": 3.002627371670093,
+      "p50_ms": 331.7761,
+      "p95_ms": 346.3701,
+      "max_ms": 528.4324,
+      "peak_rss_bytes": 14526685184,
+      "remaining_ms": 299.7083252604167,
+      "reason": "Median below 30 tok/s"
+    }
+  ],
+  "selected_gate": "FAIL",
+  "reference_gate": "UNVERIFIED"
+}

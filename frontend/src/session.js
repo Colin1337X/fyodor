@@ -6,7 +6,8 @@ export function normalizeChat(value, newId) {
     if (!message || !["user", "assistant", "tool"].includes(message.role) || typeof message.text !== "string" || message.text.length > 2000000)
       throw new Error("Each message needs a supported role and text.");
     return { role: message.role, text: message.text, tokens: Number.isFinite(message.tokens) ? Math.max(0, message.tokens) : 0,
-      seconds: Number.isFinite(message.seconds) ? Math.max(0, message.seconds) : 0 };
+      seconds: Number.isFinite(message.seconds) ? Math.max(0, message.seconds) : 0,
+      ...(message.role==='assistant' && message.stopped===true ? {stopped:true} : {}) };
   });
   return { id: newId, title: typeof value.title === "string" ? value.title.slice(0, 160) : "Imported chat",
     created: Number.isFinite(value.created) && value.created > 0 && value.created < 8640000000000000 ? value.created : Date.now(),

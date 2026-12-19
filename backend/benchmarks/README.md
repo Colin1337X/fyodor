@@ -1,6 +1,20 @@
 # Runtime benchmark evidence
 
-**Training:** [September 27 resident matrix foundation](TRAINING_DEVICE_20260927.md),
+**Current measured comparison:** [October 11 inference and PyTorch scorecard](SCORECARD.md).
+Older results below retain their original configurations and are historical.
+
+**Training:** [October 11 controlled Q4_K backward optimization](training-q4-dx-20261011/README.md),
+[October 12 small-batch LoRA block distribution](training-narrow-grid-20261012/README.md),
+[October 12 matrix shape profile](training-matrix-profile-20261012/README.md),
+[October 12 reprofile and rejected forward tile](training-forward-tile-20261012/README.md),
+[October 5 resident attention with bounded backward workspace](TRAINING_ATTENTION_20261005.md),
+[October 5 resident RoPE and large-angle CPU correction](TRAINING_ROPE_20261005.md),
+[September 29 resident embeddings and ordered matrix gradients](TRAINING_EMBEDDING_20260929.md),
+[September 29 resident RMSNorm](TRAINING_NORM_20260929.md),
+[September 29 resident activations and gated FFN](TRAINING_ELEMENTWISE_20260929.md),
+[September 28 resident finite checks](TRAINING_FINITE_20260928.md),
+[September 28 reusable scratch scopes](TRAINING_SCRATCH_20260928.md),
+[September 27 resident matrix foundation](TRAINING_DEVICE_20260927.md),
 [September 25 held-out evaluation](TRAINING_EVALUATION_20260925.md),
 [September 25 native CPU execution](TRAINING_EXECUTION_20260925.md),
 [September 24 Unicode paths and recovery validation](TRAINING_PATHS_20260924.md),
@@ -102,7 +116,7 @@ are retained. These are training results, separate from the inference tables.
 
 ## Profile and remaining bottlenecks
 
-`NYA_CUDA_PROFILE=1` records event timings per operation class and disables executable graphs. Its rates include diagnostic overhead and must not be quoted as normal throughput. [Current short-workload profile](profile-warp-attention.log), pp32 + tg16 without warmup: matrix kernels 136.993 ms, norm 6.046, RoPE 4.117, vector/gating 6.477, attention 3.074, gather 0.257. Matrix operations consume about 87.3% of recorded GPU kernel time. Profiles sum all plan work, including untimed prefix preparation when `--context` is used; they do not isolate decode automatically.
+`NYA_CUDA_PROFILE=1` records event timings per operation class and disables executable graphs. Its rates include diagnostic overhead and must not be quoted as normal throughput. [Current short-workload profile](profile-warp-attention.log), pp32 + tg16 without warmup: matrix kernels 136.993 ms, norm 6.046, RoPE 4.117, vector/gating 6.477, attention 3.074, gather 0.257. Matrix operations consume about 87.3% of recorded GPU kernel time. Profiles sum all plan work by default. `NYA_CUDA_PROFILE_FROM=N` excludes batches starting before absolute position N; use the `--context` prefix length plus `--warmup 0` to isolate decode. See the [Gemma decode-only profile](gemma4-decode-profile-20261113/README.md) for scope checks and limitations.
 
 Ranked next optimizations by expected benefit (qualitative, not promised speedups):
 
@@ -123,3 +137,15 @@ Coverage includes seven-format scalar/AVX2/AVX-512/CUDA fast/reference quantized
 On TinyLlama prefixes 8/7/6, current CUDA maximum absolute error was 0.000844, worst RMS 0.000206; CPU optimized maximum absolute error was 0.001307, worst RMS 0.000312. The optional real-model test enforces scaled error <=0.001 and prints absolute/RMS values. Independent Gemma fixtures retain 3e-5 bounds. The synthetic two-layer/64-wide model at 1024/1023/1022 tokens had maximum CUDA absolute error 1.79e-7. The supplied dense Gemma 12B Q4_K_M passed prefixes 3/2/1: maximum absolute error 0.000272, RMS <=0.000057 ([log](gemma12b-logit-parity.log)). These are numerical checks, not model-quality evaluations. The separate early Gemma pp16/tg8 smoke JSON is not comparable to the TinyLlama benchmark table.
 
 The UB sweep retained byte-safe packed weight decoding, checked allocation/stride/cache arithmetic and disjoint worker outputs; corrected physical-core record walking; and exercised parser, generation and training paths under ASan/UBSan with no findings. This is not proof of absence of all UB. Windows GCC and LLVM were tested; Linux/macOS and MSVC inference execution were not.
+
+- [Per-layer attention profiling](gemma4-attention-profile-20261113/README.md): decode-scoped layer attribution and C17/C23 checks.
+- [Optional wide value reduction](gemma4-wide-value-20261113/README.md): exact Gemma parity and sanitizer validation; isolated kernel timing only.
+
+- [Wide-value full-model timing](gemma4-wide-timing-20261113/README.md): 143.24% of matched llama.cpp at 8K in contaminated diagnostics; accepted scores unchanged.
+
+- [Gate scheduling sweep](gemma4-gate-schedule-20261113/README.md): modest isolated gains; runtime unchanged.
+- [Rejected compact Q4 gate](gemma4-gate-compact-20261113/README.md): exact synthetic parity but slower despite fewer weight bytes.
+
+- [Rejected multi-row Q6 decode](gemma4-q6-rows-20261113/README.md): exact synthetic parity, but both Gemma projection shapes regress.
+
+- [Batch verification API](gemma4-batch-verify-20261113/README.md): bounded all-position logits, CUDA batching, serial fallback, real Gemma parity, and failure/reset validation; no speed claim.

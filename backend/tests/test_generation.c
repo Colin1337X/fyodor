@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "llm_internal.h"
 
 #include <math.h>
@@ -20,6 +23,15 @@ enum fixture_kind {
     FIXTURE_ADD_EOS,
     FIXTURE_INVALID_UTF8_OUTPUT
 };
+
+static int speculative_batch(int enabled)
+{
+#ifdef _WIN32
+    return _putenv_s("NYA_SPECULATIVE_BATCH",enabled?"1":"0");
+#else
+    return setenv("NYA_SPECULATIVE_BATCH",enabled?"1":"0",1);
+#endif
+}
 
 static int write_u32(FILE *file, uint32_t value)
 {
@@ -298,6 +310,127 @@ static int test_tokenizer(void)
     return 0;
 }
 
+/* Compare boundary behavior with ordinary decoding, for both a wrong draft
+   and an identical draft. Stop flags are shared by these shallow fixtures. */
+static int test_speculative_boundaries(nya_llm_context *target, const nya_llm_context *draft,
+    const nya_generation_request *original)
+{
+    static const size_t limits[]={1,3,64},windows[]={1,8};
+    unsigned char saved_a=target->tokenizer.stop_tokens[4],saved_b=target->tokenizer.stop_tokens[5];
+    const char *batch_setting=getenv("NYA_SPECULATIVE_BATCH");
+    int previous_batch=batch_setting && !strcmp(batch_setting,"1"),result=1;
+    nya_generation_request request=*original;
+    nya_generation_response expected={0},actual={0};
+    char error[512]={0};unsigned cases=0;
+    request.temperature=0;request.top_k=0;request.top_p=1;request.max_output_bytes=64;
+    for(unsigned stop=0;stop<4;++stop) {
+        target->tokenizer.stop_tokens[4]=(unsigned char)(stop&1U);
+        target->tokenizer.stop_tokens[5]=(unsigned char)((stop>>1)&1U);
+        for(size_t limit=0;limit<sizeof(limits)/sizeof(limits[0]);++limit) {
+            request.max_tokens=limits[limit];
+            if(nya_llm_generate(target,&request,&expected,error,sizeof(error)))goto done;
+            for(int batch=0;batch<2;++batch)for(size_t w=0;w<sizeof(windows)/sizeof(windows[0]);++w) {
+                request.speculative_tokens=windows[w];
+                if(speculative_batch(batch) || nya_llm_generate_draft(target,draft,&request,&actual,error,sizeof(error)))goto done;
+                if(actual.generated_tokens!=expected.generated_tokens || actual.stop_reason!=expected.stop_reason ||
+                   actual.text_length!=expected.text_length || strcmp(actual.text,expected.text))goto done;
+                ++cases;nya_generation_response_free(&actual);
+            }
+            nya_generation_response_free(&expected);
+        }
+    }
+    /* A rejected draft EOS must not bypass the target's output-size failure. */
+    target->tokenizer.stop_tokens[4]=0;target->tokenizer.stop_tokens[5]=1;
+    request.max_tokens=4;request.max_output_bytes=1;
+    if(nya_llm_generate_draft(target,draft,&request,&actual,error,sizeof(error))==0 || actual.text)goto done;
+    printf("speculative boundary cases=%u plus output-limit failure passed\n",cases);
+    result=0;
+done:
+    target->tokenizer.stop_tokens[4]=saved_a;target->tokenizer.stop_tokens[5]=saved_b;
+    if(speculative_batch(previous_batch))result=1;
+    nya_generation_response_free(&expected);nya_generation_response_free(&actual);
+    return result?fail("speculative stop/context boundary mismatch",error):0;
+}
+
+typedef struct stream_fixture {
+    char text[128];
+    size_t length, calls;
+    int cancel_after_first, reject;
+} stream_fixture;
+
+static int stream_collect(void *user, const char *bytes, size_t length)
+{
+    stream_fixture *f = user;
+    if (!length || !nya_llm_text_is_utf8(bytes, length) || length >= sizeof(f->text)-f->length) return -1;
+    ++f->calls;
+    if (f->reject) return -1;
+    memcpy(f->text+f->length, bytes, length);
+    f->length += length;
+    f->text[f->length] = '\0';
+    return 0;
+}
+
+static int stream_cancel(void *user)
+{
+    stream_fixture *f = user;
+    return f->cancel_after_first && f->calls > 0;
+}
+
+static int test_stream_bytes(void)
+{
+    char text[] = "x\xf0\x9f\x98\x80" "abcXY";
+    stream_fixture fixture = {0};
+    nya_generation_stream stream = {&fixture, stream_cancel, stream_collect, {"abcd", "bc"}};
+    nya_llm_output output;
+    nya_generation_response response = {0};
+    response.text = text;
+    if (nya_llm_output_init(&output, &stream)) return 1;
+    for (size_t n = 1; n <= 7; ++n) {
+        response.text_length = n;
+        if (nya_llm_output_flush(&output, &response, 0) || fixture.length != (n < 5 ? 1U : 5U)) return 1;
+    }
+    response.text_length = sizeof(text)-1;
+    if (nya_llm_output_flush(&output, &response, 0) != 1 ||
+        strcmp(fixture.text, "x\xf0\x9f\x98\x80" "a") || strcmp(response.text, fixture.text) ||
+        response.stop_reason != NYA_GENERATION_STOP_SEQUENCE) return 1;
+    stream.stop[0] = "\xc0\x80";
+    if (nya_llm_output_init(&output, &stream) == 0) return 1;
+    stream.stop[0] = "";
+    if (nya_llm_output_init(&output, &stream) == 0) return 1;
+    return 0;
+}
+
+static int test_stream_generation(nya_llm_context *context, const nya_llm_context *draft,
+    const nya_generation_request *original)
+{
+    nya_generation_request request = *original;
+    nya_generation_response response;
+    stream_fixture fixture;
+    nya_generation_stream stream = {&fixture, stream_cancel, stream_collect, {NULL}};
+    request.stream = &stream;
+    request.speculative_tokens = draft ? 4 : 0;
+    char error[512] = {0};
+    for (int mode = 0; mode < 5; ++mode) {
+        memset(&fixture, 0, sizeof(fixture));
+        fixture.cancel_after_first = mode == 1;
+        fixture.reject = mode == 2;
+        stream.stop[0] = mode == 3 ? "aaa" : mode == 4 ? "aaaaa" : "b";
+        int result = nya_llm_generate_draft(context, draft, &request, &response, error, sizeof(error));
+        if (mode == 1 || mode == 2) {
+            if (!result || response.text || fixture.calls != 1 ||
+                strcmp(fixture.text, mode == 1 ? "a" : "")) return fail("stream cancellation", error);
+        } else {
+            if (result || strcmp(fixture.text, mode == 3 ? "" : "aaaa") ||
+                strcmp(fixture.text, response.text) ||
+                response.generated_tokens != (mode == 3 ? 3U : 4U) ||
+                response.stop_reason != (mode == 3 ? NYA_GENERATION_STOP_SEQUENCE : NYA_GENERATION_STOP_LENGTH))
+                return fail("committed stream differs from final output", error);
+            nya_generation_response_free(&response);
+        }
+    }
+    return 0;
+}
+
 int main(int argument_count, char **arguments)
 {
     static const uint32_t types[] = {NYA_LLM_TENSOR_F32, NYA_LLM_TENSOR_F16, NYA_LLM_TENSOR_Q4_0, NYA_LLM_TENSOR_Q8_0};
@@ -310,6 +443,7 @@ int main(int argument_count, char **arguments)
     char error[512] = "";
     if (argument_count != 2) return fail("usage", "test_generation SCRATCH_GGUF_PATH");
     if (test_tokenizer() != 0) return 1;
+    if (test_stream_bytes()) return fail("UTF-8 or overlapping stop prefix", "");
     memset(&request, 0, sizeof(request));
     request.prompt = "a";
     request.max_tokens = 4;
@@ -336,13 +470,23 @@ int main(int argument_count, char **arguments)
             draft_output.data = (const unsigned char *)(const void *)weights;
             draft.output = &draft_output;
             draft.compute = NULL;
+            if (test_stream_generation(context, NULL, &request) ||
+                test_stream_generation(context, &draft, &request) ||
+                test_stream_generation(context, context, &request)) return 1;
             for (size_t window = 1; window <= 8; ++window) {
                 request.speculative_tokens = window;
                 if (nya_llm_generate_draft(context, &draft, &request, &response, error, sizeof(error)) != 0 ||
                     strcmp(response.text, "aaaa") != 0 || response.accepted_draft_tokens != 0 ||
                     response.draft_tokens < 4) return fail("greedy draft rollback failed", error);
+                const char *early_setting=getenv("NYA_SPECULATIVE_EARLY_REJECT");
+                if((!early_setting || strcmp(early_setting,"0")) &&
+                   (response.draft_tokens!=response.generated_tokens ||
+                    response.target_steps!=response.prompt_tokens+response.generated_tokens-1))
+                    return fail("early rejection did not eliminate known-wrong work",error);
                 nya_generation_response_free(&response);
             }
+            if(test_speculative_boundaries(context,&draft,&request) ||
+               test_speculative_boundaries(context,context,&request))return 1;
             /* The corrected distribution must follow p(a)=exp(1)/(exp(1)+
                exp(.5)) ~= .62246, although this draft favors b. Independent
                seeds exercise both acceptance and residual sampling. */
@@ -368,6 +512,47 @@ int main(int argument_count, char **arguments)
                 strcmp(response.text, "aaaa") != 0 || response.accepted_draft_tokens != 4)
                 return fail("identical-model speculation failed", error);
             nya_generation_response_free(&response);
+            if(getenv("NYA_TEST_SPECULATIVE_BATCH")) {
+                /* Full acceptance computes all four proposal positions, including
+                   the final emitted position skipped by the scalar path. */
+                if(nya_llm_generate_draft(context,context,&request,&response,error,sizeof(error)) ||
+                   response.target_steps!=response.prompt_tokens+4 || !response.metrics.verification_batches)
+                    return fail("batched verification did not execute",error);
+                nya_generation_response_free(&response);
+                size_t total_accepted=0,total_emitted=0;
+                request.temperature=1;request.top_k=2;request.speculative_tokens=8;request.max_tokens=14;
+                context->layers[0].sliding_window=3;
+                for(request.seed=1;request.seed<=32;++request.seed) {
+                    nya_generation_response serial;
+                    if(speculative_batch(0) || nya_llm_generate_draft(context,&draft,&request,&serial,error,sizeof(error)))
+                        return fail("serial sampling oracle failed",error);
+                    if(speculative_batch(1) || nya_llm_generate_draft(context,&draft,&request,&response,error,sizeof(error)))
+                        return fail("batched sampling failed",error);
+                    if(strcmp(serial.text,response.text) || serial.generated_tokens!=response.generated_tokens ||
+                       serial.stop_reason!=response.stop_reason || serial.accepted_draft_tokens!=response.accepted_draft_tokens)
+                        return fail("batched sampling differs from serial",error);
+                    total_accepted+=response.accepted_draft_tokens;total_emitted+=response.generated_tokens;
+                    nya_generation_response_free(&serial);nya_generation_response_free(&response);
+                }
+                if(!total_accepted || total_accepted==total_emitted) return fail("accept/reject coverage missing",error);
+                if (!nya_llm_page_size()) {
+                    /* Fail CUDA verification immediately after prefill. */
+#ifdef _WIN32
+                    if(_putenv_s("NYA_CUDA_FAIL_AFTER","2")) return 1;
+#else
+                    if(setenv("NYA_CUDA_FAIL_AFTER","2",1)) return 1;
+#endif
+                    if(nya_llm_generate_draft(context,&draft,&request,&response,error,sizeof(error))==0 || response.text)
+                        return fail("failed verification returned partial output",error);
+#ifdef _WIN32
+                    if(_putenv_s("NYA_CUDA_FAIL_AFTER","")) return 1;
+#else
+                    if(unsetenv("NYA_CUDA_FAIL_AFTER")) return 1;
+#endif
+                }
+                request.temperature=0;request.top_k=0;request.max_tokens=4;
+                context->layers[0].sliding_window=0;
+            }
             draft.tokenizer.add_space_prefix = !draft.tokenizer.add_space_prefix;
             if (nya_llm_generate_draft(context, &draft, &request, &response, error, sizeof(error)) == 0 || response.text != NULL)
                 return fail("incompatible draft tokenizer accepted", error);

@@ -81,9 +81,9 @@ extern "C" __global__ void nya_add_norm(float *x, float *out, const float *resid
         out[base+i] = x[base+i]*scale*(w ? nya_weight(w,i,type) : 1.0f);
 }
 
-extern "C" __global__ void nya_rope(float *x, const float *frequencies,
+__device__ __forceinline__ void nya_rope_body(float *x, const float *frequencies,
     unsigned width, unsigned heads, unsigned position, unsigned gemma, unsigned batch,
-    const unsigned *request, float *cache_keys, float *cache_values, const float *value)
+    const unsigned *request, float *cache_keys, float *cache_values, const float *value, unsigned ring_capacity)
 {
     if (request) position = request[1];
     unsigned i = blockIdx.x * 256 + threadIdx.x, half = width / 2;
@@ -103,11 +103,27 @@ extern "C" __global__ void nya_rope(float *x, const float *frequencies,
        Query RoPE and ordinary prefill pass null cache pointers. Shared-KV
        consumers omit key RoPE and use their producer's existing cache. */
     if (cache_keys) {
-        unsigned long long offset = (unsigned long long)position * heads * width;
-        cache_keys[offset+a] = x[a]; cache_keys[offset+b] = x[b];
-        cache_values[offset+a] = value[a]; cache_values[offset+b] = value[b];
+        unsigned long long offset = (unsigned long long)(ring_capacity ? position % ring_capacity : position) * heads * width;
+        unsigned local_a = a-token*heads*width, local_b = b-token*heads*width;
+        cache_keys[offset+local_a] = x[a]; cache_keys[offset+local_b] = x[b];
+        cache_values[offset+local_a] = value[a]; cache_values[offset+local_b] = value[b];
     }
 }
+
+/* Linear entry preserves the existing ABI and compile-time linear addressing. */
+extern "C" __global__ void nya_rope(float *x, const float *frequencies,
+    unsigned width, unsigned heads, unsigned position, unsigned gemma, unsigned batch,
+    const unsigned *request, float *cache_keys, float *cache_values, const float *value)
+{ nya_rope_body(x,frequencies,width,heads,position,gemma,batch,request,cache_keys,cache_values,value,0); }
+
+/* Batched scratch is contiguous; cache writes wrap by logical token position.
+   RoPE still uses absolute positions. Caller admits batch <= ring_capacity and
+   nonaliasing scratch/cache buffers. This entry is not yet runtime-selected. */
+extern "C" __global__ void nya_rope_ring(float *x, const float *frequencies,
+    unsigned width, unsigned heads, unsigned position, unsigned gemma, unsigned batch,
+    const unsigned *request, float *cache_keys, float *cache_values, const float *value,
+    unsigned ring_capacity)
+{ nya_rope_body(x,frequencies,width,heads,position,gemma,batch,request,cache_keys,cache_values,value,ring_capacity); }
 
 /* kind: copy/scale, add, SiLU gate, GELU gate, multiply, logit softcap. */
 extern "C" __global__ void nya_vector(float *out, const float *x, const float *y,
@@ -175,7 +191,7 @@ extern "C" __global__ void nya_attention_reference(const float *q, const float *
 __device__ __forceinline__ void nya_attention_partition(const float *q, const float *keys,
     const float *values, float *out, float *scores, unsigned width, unsigned heads,
     unsigned kvheads, unsigned window, unsigned end, unsigned capacity, float scale,
-    const unsigned *request, unsigned partitions)
+    const unsigned *request, unsigned partitions, unsigned ring_capacity)
 {
     if (request) end = request[1];
     unsigned query = blockIdx.y/partitions, partition = blockIdx.y%partitions;
@@ -198,7 +214,7 @@ __device__ __forceinline__ void nya_attention_partition(const float *q, const fl
     for (unsigned t = first+warp; t <= end; t += 8) {
         float value = 0;
         for (unsigned j = lane; j < width; j += 32)
-            value += q[j]*keys[(unsigned long long)t*stride+kh*width+j];
+            value += q[j]*keys[(unsigned long long)(ring_capacity ? t%ring_capacity : t)*stride+kh*width+j];
         for (int step = 16; step; step >>= 1) value += __shfl_down_sync(0xffffffffU,value,step);
         if (!lane) { row[t] = value*scale; local_max = fmaxf(local_max,row[t]); }
     }
@@ -223,7 +239,7 @@ __device__ __forceinline__ void nya_attention_partition(const float *q, const fl
         unsigned j = base+lane;
         float value = 0;
         if (j < width) for (unsigned t = first+warp; t <= end; t += 8)
-            value += row[t]*values[(unsigned long long)t*stride+kh*width+j];
+            value += row[t]*values[(unsigned long long)(ring_capacity ? t%ring_capacity : t)*stride+kh*width+j];
         partial[warp][lane] = value;
         __syncthreads();
         if (!warp && j < width) {
@@ -239,10 +255,24 @@ __device__ __forceinline__ void nya_attention_partition(const float *q, const fl
 extern "C" __global__ void NAME(const float *q, const float *keys, const float *values, \
     float *out, float *scores, unsigned width, unsigned heads, unsigned kvheads, \
     unsigned window, unsigned end, unsigned capacity, float scale, const unsigned *request) \
-{ nya_attention_partition(q,keys,values,out,scores,width,heads,kvheads,window,end,capacity,scale,request,PARTITIONS); }
+{ nya_attention_partition(q,keys,values,out,scores,width,heads,kvheads,window,end,capacity,scale,request,PARTITIONS,0); }
 NYA_ATTENTION_ENTRY(nya_attention, 1)
 NYA_ATTENTION_ENTRY(nya_attention_split, 4)
 #undef NYA_ATTENTION_ENTRY
+
+/* Ring addressing changes storage only: positions, masks and reduction order
+   remain absolute. The caller must retain window+batch-1 slots for batched
+   prefill (or the entire prefix for unbounded attention). Runtime planning does
+   not select these entries until eviction, rewind and snapshots are integrated. */
+#define NYA_ATTENTION_RING_ENTRY(NAME, PARTITIONS) \
+extern "C" __global__ void NAME(const float *q, const float *keys, const float *values, \
+    float *out, float *scores, unsigned width, unsigned heads, unsigned kvheads, \
+    unsigned window, unsigned end, unsigned capacity, float scale, const unsigned *request, \
+    unsigned ring_capacity) \
+{ nya_attention_partition(q,keys,values,out,scores,width,heads,kvheads,window,end,capacity,scale,request,PARTITIONS,ring_capacity); }
+NYA_ATTENTION_RING_ENTRY(nya_attention_ring, 1)
+NYA_ATTENTION_RING_ENTRY(nya_attention_ring_split, 4)
+#undef NYA_ATTENTION_RING_ENTRY
 
 /* Four independent context ranges expose more blocks for long decode. Combine
    unnormalized value sums using a common softmax maximum. This is an original
@@ -351,4 +381,25 @@ extern "C" __global__ void nya_attention_prefill(const float *q, const float *ke
     for (unsigned i = 0; i < 4; ++i)
         if (valid && lane+i*32 < width)
             out[((unsigned long long)query_index*heads+head)*width+lane+i*32] = numerator[i]/denominator;
+}
+
+/* Single-token interleaved Q/K RoPE; preserves the separate kernel arithmetic. */
+extern "C" __global__ void nya_rope_pair(float *q,float *k,const float *frequencies,
+ unsigned width,unsigned qheads,unsigned kheads,unsigned position,const unsigned *request,
+ float *cache_keys,float *cache_values,const float *value) {
+ if(request) position=request[1];
+ unsigned i=blockIdx.x*256+threadIdx.x,half=width/2,qp=qheads*half;
+
+ if(i>=qp+kheads*half) return;
+ bool key=i>=qp; unsigned local=key?i-qp:i;
+ float *x=key?k:q;
+ unsigned head=local/half,pair=local%half,a=head*width+pair*2,b=a+1;
+ float co=cosf((float)position*frequencies[pair]);float si=sinf((float)position*frequencies[pair]);
+ float first=x[a],second=x[b];
+ x[a]=first*co-second*si; x[b]=second*co+first*si;
+ if(key && cache_keys) {
+  unsigned long long off=(unsigned long long)position*kheads*width;
+  cache_keys[off+a]=x[a];cache_keys[off+b]=x[b];
+  cache_values[off+a]=value[a];cache_values[off+b]=value[b];
+ }
 }

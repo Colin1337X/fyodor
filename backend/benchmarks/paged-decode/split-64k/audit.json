@@ -1,0 +1,64 @@
+{
+  "model_sha256": "71667f9e601a4b914a98425c59150b731f6e15d260d661dbd1f1ee07469fc7db",
+  "driver_sha256": "781211d7bab459582683d63a3f6fad1e59c4a6302f489f209704be1aaceeaecc",
+  "measured": 15,
+  "warmups": 6,
+  "measured_tokens": 7680,
+  "output_sha256": {
+    "prose": "e21bc13fce99058b15915206d63f392d2d356aa2dae3dd810d15e9228bcbc03b",
+    "code": "012644737df108e89cad63191b8b13adece0d41390369bed82c7ad310a889f09",
+    "retrieval": "f7e53764d3aa03199862591004ce92610a8966b57d011706f0cb6c46ce4c557d"
+  },
+  "sessions": 2,
+  "summary": [
+    {
+      "config": "fork-host-ffn",
+      "workload": "prose",
+      "size": 65536,
+      "status": "FAIL",
+      "trials": 5,
+      "median": 3.0133335235343175,
+      "p50_ms": 331.2689,
+      "p95_ms": 367.0781,
+      "max_ms": 789.2873,
+      "peak_rss_bytes": 14535450624,
+      "remaining_ms": 298.52505279947917,
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "fork-host-ffn",
+      "workload": "code",
+      "size": 65536,
+      "status": "FAIL",
+      "trials": 5,
+      "median": 3.0231790955658786,
+      "p50_ms": 332.4766,
+      "p95_ms": 376.1705,
+      "max_ms": 988.7054,
+      "peak_rss_bytes": 14535450624,
+      "remaining_ms": 297.44429127604167,
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "fork-host-ffn",
+      "workload": "retrieval",
+      "size": 65536,
+      "status": "FAIL",
+      "trials": 5,
+      "median": 3.002627371670093,
+      "p50_ms": 331.7761,
+      "p95_ms": 346.3701,
+      "max_ms": 528.4324,
+      "peak_rss_bytes": 14526685184,
+      "remaining_ms": 299.7083252604167,
+      "reason": "Median below 30 tok/s"
+    }
+  ],
+  "lookup": {
+    "queries": 1,
+    "repetitions": 5,
+    "target_percent": 90,
+    "exact": 5,
+    "contains": 5
+  }
+}

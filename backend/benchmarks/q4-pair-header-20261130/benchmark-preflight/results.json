@@ -1,0 +1,43 @@
+{
+  "oracle": {
+    "report_sha256": "85e8d51e7bc11f236a2d2fe18d1316a681f1ff6bc9e0e64005bd543a33923ec6",
+    "source_sha256": "d0439a63c33e55b4e462b5542ea084fdd6842fa9dceb49629cf57e1e2b6e00f2",
+    "nvrtc_options": [
+      "--gpu-architecture=compute_120",
+      "--std=c++11",
+      "--fmad=true",
+      "-DNYA_CUDA_FAST_MATH=1"
+    ]
+  },
+  "harness_sha256": "304942973e05148f0565e984867445aa06f621860c0f3eca3c505aa5ef7deff3",
+  "environment_harness_sha256": "2cd87502b65114414875ebae20f5f17ac3e192e0c50b29371257fac35a92f558",
+  "accepted_benchmark": false,
+  "monitor_passed": false,
+  "mirror": false,
+  "preflight_only": true,
+  "shapes": [
+    [
+      3840,
+      512
+    ],
+    [
+      3840,
+      4096
+    ],
+    [
+      3840,
+      15360
+    ],
+    [
+      15360,
+      3840
+    ]
+  ],
+  "weight_banks": 4,
+  "nodes_per_graph": 16,
+  "sample_replays": 10,
+  "warmup_replays_per_round": 40,
+  "samples_per_round": 10,
+  "cases": [],
+  "failure": "Competing GPU process"
+}

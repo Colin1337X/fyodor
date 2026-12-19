@@ -53,12 +53,15 @@ struct TrainingProcess {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TrainArgs {
+    #[serde(default = "default_training_backend")]
+    backend: String,
     mode: String,
     data: String,
     output: String,
     base: Option<String>,
     checkpoint: Option<String>,
     resume: Option<String>,
+    metrics: Option<String>,
     steps: u32,
     #[serde(default = "default_accumulation")]
     accumulate: u32,
@@ -81,6 +84,18 @@ struct TrainArgs {
     kv_heads: u32,
     seed: u32,
     memory_mib: u32,
+    #[serde(default = "default_training_compute")]
+    compute: String,
+    #[serde(default = "default_device_memory")]
+    device_memory_mib: u32,
+    #[serde(default)]
+    qlora: bool,
+    #[serde(default)]
+    qlora_gpu_mib: u32,
+    #[serde(default)]
+    qlora_cpu_mib: u32,
+    #[serde(default)]
+    qlora_recompute: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -90,6 +105,10 @@ struct TrainStatus {
     stopping: bool,
     exit_code: Option<i32>,
 }
+
+fn default_training_backend() -> String { "native".into() }
+fn default_training_compute() -> String { "cpu".into() }
+fn default_device_memory() -> u32 { 1024 }
 
 fn default_accumulation() -> u32 {
     1
@@ -153,6 +172,113 @@ mod training_tests {
     }
 
     #[test]
+    fn bundled_training_capabilities() {
+        if let Some(executable)=std::env::var_os("FYODOR_TEST_TRAINER") {
+            let result=probe_training_capabilities(Path::new(&executable)).unwrap();assert!(result.cpu);
+        }
+    }
+
+    #[test]
+    fn installed_cpu_trainers_accept_desktop_arguments() {
+        let Some(exe) = std::env::var_os("FYODOR_TEST_FRAMEWORKS") else { return };
+        let executable = Path::new(&exe);
+        let installed: TrainingBackends = probe_training(executable, "--backends").unwrap();
+        assert!(installed.native && installed.pytorch && installed.tensorflow);
+        let root = std::env::temp_dir().join(format!("fyodor-train-雪-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let corpus = root.join("training text.txt");
+        std::fs::write(&corpus, "a small corpus with two windows").unwrap();
+        for backend in ["native", "pytorch", "tensorflow"] {
+            let model = root.join(format!("{backend}.gguf"));
+            let metrics = root.join(format!("{backend}.csv"));
+            let payload = serde_json::json!({
+                "backend":backend, "mode":"pretrain", "data":corpus, "output":model,
+                "steps":2, "learningRate":0.001, "rank":0, "beta":0.1, "threads":1,
+                "context":16, "dimension":16, "feedForward":32, "layers":1,
+                "heads":2, "kvHeads":1, "seed":42, "memoryMib":32, "metrics":metrics
+            });
+            let args = checked_training_args(serde_json::from_value(payload).unwrap()).unwrap();
+            let mut child = background_command(executable).args(args).stdin(Stdio::piped())
+                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            // Keep the desktop control channel open. EOF requests a graceful stop.
+            let control = child.stdin.take().unwrap();
+            let result = child.wait_with_output().unwrap();
+            drop(control);
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            assert!(String::from_utf8_lossy(&result.stdout).contains("step=2 loss="));
+            assert!(std::fs::read(model).unwrap().starts_with(b"GGUF"));
+            assert_eq!(std::fs::read_to_string(metrics).unwrap().lines().count(), 3);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn training_backend_dispatch_is_explicit_and_bounded() {
+        let mut input = serde_json::json!({
+            "mode":"pretrain", "data":"raw text.txt", "output":"weights.gguf",
+            "steps":2, "learningRate":0.001, "rank":0, "beta":0.1,
+            "context":16, "dimension":16, "feedForward":32, "layers":1,
+            "heads":2, "kvHeads":1, "seed":42, "memoryMib":32
+        });
+        let parse = |value| checked_training_args(serde_json::from_value(value).unwrap());
+        let native = parse(input.clone()).unwrap();
+        assert_eq!(native[0], "--control-stdin");
+        assert!(!native.contains(&"--backend".into()));
+        input["checkpoint"] = "saved weights.npz".into();
+        input["resume"] = "previous.npz".into();
+        input["metrics"] = "metrics file.csv".into();
+        for backend in ["pytorch", "tensorflow"] {
+            input["backend"] = backend.into();
+            let args = parse(input.clone()).unwrap();
+            assert_eq!(&args[..4], &["--backend", backend, "--control-stdin", "1"]);
+            for (key, value) in [("--metrics", "metrics file.csv"), ("--checkpoint", "saved weights.npz"),
+                                 ("--resume", "previous.npz"), ("--output", "weights.gguf")] {
+                assert!(args.windows(2).any(|pair| pair == [key, value]));
+            }
+            for mode in ["cpt", "sft", "dpo"] {
+                for compute in ["cpu", "cuda"] {
+                    for rank in [0, 16] {
+                        let mut tune = input.clone();
+                        tune["mode"] = mode.into();
+                        tune["compute"] = compute.into();
+                        tune["rank"] = rank.into();
+                        tune["base"] = "base model.gguf".into();
+                        tune["deviceMemoryMib"] = 4096.into();
+                        let args = parse(tune.clone()).unwrap();
+                        assert!(!args.iter().any(|arg|arg.starts_with("--qlora")));
+                        tune["qlora"] = true.into();
+                        tune["qloraGpuMib"] = 3072.into();
+                        tune["qloraCpuMib"] = 10240.into();
+                        tune["qloraRecompute"] = "on".into();
+                        if backend == "pytorch" && compute == "cuda" && rank > 0 {
+                            let options = parse(tune.clone()).unwrap();
+                            assert!(options.iter().any(|arg|arg=="--qlora"));
+                            assert!(options.windows(2).any(|a| a==["--qlora-gpu-mib","3072"]));
+                            assert!(options.windows(2).any(|a| a==["--qlora-cpu-mib","10240"]));
+                            assert!(options.windows(2).any(|a| a==["--qlora-recompute","on"]));
+                            tune["qloraGpuMib"] = 4096.into();
+                        }
+                        assert!(parse(tune).is_err());
+                        let rank_text = rank.to_string();
+                        for (key, value) in [("--backend", backend), ("--mode", mode), ("--compute", compute),
+                                ("--base", "base model.gguf"), ("--rank", rank_text.as_str()),
+                                ("--device-memory-mib", "4096")] {
+                            assert!(args.windows(2).any(|pair| pair == [key, value]));
+                        }
+                    }
+                }
+            }
+            for (key, value) in [("backend","other"),("mode","sft"),("compute","auto"),
+                                 ("checkpoint","x.ckpt"),("resume","y.ckpt"),("output","bad.npz"),("base","model.gguf")] {
+                let mut bad = input.clone();
+                bad[key] = value.into();
+                assert!(parse(bad).is_err(), "accepted {key}");
+            }
+        }
+    }
+
+    #[test]
     fn accumulation_deserialization_and_cli_boundary() {
         // Existing saved/UI arguments omit accumulation. Keep their meaning.
         let mut input = serde_json::json!({
@@ -164,6 +290,15 @@ mod training_tests {
         let old: TrainArgs = serde_json::from_value(input.clone()).unwrap();
         assert_eq!(old.accumulate, 1);
         assert_eq!(old.threads, 0);
+        assert_eq!(old.compute,"cpu");assert_eq!(old.device_memory_mib,1024);
+        input["compute"]="cuda".into();input["deviceMemoryMib"]=2048.into();
+        let gpu=checked_training_args(serde_json::from_value(input.clone()).unwrap()).unwrap();
+        for (flag,value) in [("--compute","cuda"),("--device-memory-mib","2048")] {
+            let at=gpu.iter().position(|s|s==flag).unwrap();assert_eq!(gpu[at+1],value);
+        }
+        input["compute"]="auto".into();assert!(checked_training_args(serde_json::from_value(input.clone()).unwrap()).is_err());
+        input["compute"]="cuda".into();input["deviceMemoryMib"]=0.into();assert!(checked_training_args(serde_json::from_value(input.clone()).unwrap()).is_err());
+        input["compute"]="cpu".into();input["deviceMemoryMib"]=1024.into();
         for count in [1, 7, 1024] {
             input["accumulate"] = count.into();
             let args = checked_training_args(serde_json::from_value(input.clone()).unwrap()).unwrap();
@@ -268,6 +403,10 @@ fn spawn_backend(app: &tauri::App, logs: Logs) -> Result<Backend, String> {
         .unwrap_or_default();
     let mut command = background_command(&exe);
     command.args(["--port", "0"]);
+    // Shared native workspace: Rust supplies the location, C owns persistence.
+    let workspace_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&workspace_dir).map_err(|error| error.to_string())?;
+    command.env("FYODOR_STORE_PATH", workspace_dir.join("workspace.db"));
     // Each model starts with the requested accelerator, with native CPU fallback.
     // The REST compute endpoint can later switch a single loaded model safely.
     command.env(
@@ -317,8 +456,14 @@ fn spawn_backend(app: &tauri::App, logs: Logs) -> Result<Backend, String> {
             .map(|_| line);
         let _ = tx.send(result);
     });
+    // A cold CUDA companion may load hundreds of MiB of DLLs from disk
+    // before the authenticated discovery pipe becomes ready.
+    let startup_seconds = match std::env::var("FYODOR_SPLIT").as_deref() {
+        Ok(value) if !value.is_empty() && value != "0" => 60,
+        _ => 12,
+    };
     let discovery = rx
-        .recv_timeout(Duration::from_secs(12))
+        .recv_timeout(Duration::from_secs(startup_seconds))
         .map_err(|_| "Backend startup timed out".to_string())
         .and_then(|result| result.map_err(|e| e.to_string()));
     let line = match discovery {
@@ -363,6 +508,89 @@ fn backend_connection(state: tauri::State<'_, Backend>) -> Connection {
     state.connection.clone()
 }
 
+#[derive(Deserialize)]
+struct CompanionProvider {
+    endpoint: String,
+    model: String,
+    token: String,
+}
+
+fn companion_profile(local: &Connection, hosted: Option<CompanionProvider>) -> Result<CompanionProvider, String> {
+    let Some(profile) = hosted else {
+        return Ok(CompanionProvider {
+            endpoint: format!("{}/v1", local.base_url.trim_end_matches('/')),
+            model: String::new(),
+            token: local.token.clone(),
+        });
+    };
+    let url = tauri::Url::parse(&profile.endpoint).map_err(|_| "Invalid Companion API URL")?;
+    let host = url.host_str().unwrap_or_default();
+    let loopback = host == "localhost" || host == "[::1]" ||
+        host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if host.is_empty() || !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+        || profile.model.trim().is_empty()
+        || [&profile.endpoint, &profile.model, &profile.token].iter()
+            .any(|s| s.len() > 8192 || s.chars().any(char::is_control))
+    {
+        return Err("Choose an HTTPS or loopback API base URL and a model in Settings.".into());
+    }
+    Ok(profile)
+}
+
+#[tauri::command]
+fn launch_companion(
+    state: tauri::State<'_, Backend>,
+    trainer: tauri::State<'_, Trainer>,
+    workspace: String,
+    hosted: Option<CompanionProvider>,
+) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Fyodor Companion needs Windows. Use fyodor agent for terminal access.".into());
+    }
+    let directory = Path::new(&workspace);
+    if !directory.is_absolute() || !directory.is_dir() {
+        return Err("Choose an existing workspace folder.".into());
+    }
+    let profile = companion_profile(&state.connection, hosted)?;
+    let root = trainer.executable.parent().ok_or("Missing installation directory")?;
+    let script = root.join("companions").join("Fyodor-Companion.ps1");
+    let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing Windows system directory")?)
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    if !script.is_file() || !shell.is_file() {
+        return Err("The installed desktop does not include the Windows Companion launcher.".into());
+    }
+    // Only the packaged user interface can be launched here. Model requests
+    // and action confirmations stay in the separate interactive process.
+    let mut cmd = background_command(&shell);
+    cmd.current_dir(root)
+        .args(["-NoProfile", "-STA", "-File"]).arg(script)
+        .arg("-Workspace").arg(directory)
+        .env("FYODOR_API_BASE", profile.endpoint)
+        .env("FYODOR_API_KEY", profile.token)
+        .env("FYODOR_MODEL", profile.model)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|_| "Unable to start Windows Companion")?;
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
+}
+
+#[test]
+fn companion_profiles_keep_local_credentials_separate() {
+    let local = Connection {base_url:"http://127.0.0.1:9001".into(),token:"local".into()};
+    assert_eq!(companion_profile(&local,None).unwrap().endpoint,"http://127.0.0.1:9001/v1");
+    let profile = |url:&str| Some(CompanionProvider {
+        endpoint:url.into(), model:"test".into(), token:"remote".into(),
+    });
+    for url in ["https://example.org/v1","http://127.0.0.1:9090/v1"] {
+        assert_eq!(companion_profile(&local,profile(url)).unwrap().token,"remote");
+    }
+    for url in ["http://example.org","file:///tmp","https://foo:bar@example.org","https://example.org/?token=a"] {
+        assert!(companion_profile(&local,profile(url)).is_err());
+    }
+}
+
 #[tauri::command]
 fn runtime_logs(state: tauri::State<'_, Trainer>) -> Vec<String> {
     state
@@ -380,6 +608,21 @@ fn clear_runtime_logs(state: tauri::State<'_, Trainer>) {
 }
 
 fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
+    if !matches!(input.backend.as_str(), "native" | "pytorch" | "tensorflow") {
+        return Err("Unknown training backend".into());
+    }
+    let python = input.backend != "native";
+    if python {
+        if input.mode == "pretrain" && (input.rank != 0
+            || input.base.as_deref().is_some_and(|s| !s.trim().is_empty())) {
+            return Err("Pretraining from scratch requires rank 0 and no base model".into());
+        }
+        if !input.output.to_ascii_lowercase().ends_with(".gguf")
+            || [input.resume.as_deref(),input.checkpoint.as_deref()].into_iter().flatten()
+                .any(|p| !p.trim().is_empty() && !p.to_ascii_lowercase().ends_with(".npz")) {
+            return Err("Select a .gguf output and Python checkpoints (.npz)".into());
+        }
+    }
     if !matches!(input.mode.as_str(), "pretrain" | "cpt" | "sft" | "dpo") {
         return Err("Unsupported training mode".into());
     }
@@ -395,6 +638,8 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
         || input.eval_every == 0
         || input.rank > 256
         || input.memory_mib == 0
+        || input.device_memory_mib == 0
+        || !matches!(input.compute.as_str(), "cpu" | "cuda")
         || !input.learning_rate.is_finite()
         || input.learning_rate <= 0.0
         || !input.beta.is_finite()
@@ -402,7 +647,17 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
     {
         return Err("Training configuration is outside supported limits".into());
     }
-    let mut args = vec![
+    let mut args = Vec::<String>::new();
+    if input.qlora && (input.backend != "pytorch" || input.compute != "cuda" ||
+        input.rank == 0 || input.mode == "pretrain" ||
+        input.qlora_gpu_mib >= input.device_memory_mib ||
+        (input.qlora_cpu_mib == 0 && input.qlora_gpu_mib == 0)) {
+        return Err("QLoRA needs PyTorch CUDA, a positive rank and room for updates beyond the frozen weight cache.".into());
+    }
+    if python {
+        args.extend(["--backend".into(),input.backend]);
+    }
+    args.extend([
         "--control-stdin".into(),
         "1".into(),
         "--mode".into(),
@@ -415,6 +670,10 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
         input.steps.to_string(),
         "--accumulate".into(),
         input.accumulate.to_string(),
+        "--compute".into(),
+        input.compute,
+        "--device-memory-mib".into(),
+        input.device_memory_mib.to_string(),
         "--threads".into(),
         input.threads.to_string(),
         "--lr".into(),
@@ -439,11 +698,12 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
         input.seed.to_string(),
         "--memory-mib".into(),
         input.memory_mib.to_string(),
-    ];
+    ]);
     for (flag, value) in [
         ("--base", input.base),
         ("--checkpoint", input.checkpoint),
         ("--resume", input.resume),
+        ("--metrics", input.metrics),
     ] {
         if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
             args.extend([flag.into(), value]);
@@ -453,7 +713,62 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
         args.extend(["--eval-data".into(), path, "--eval-every".into(), input.eval_every.to_string(),
                      "--eval-records".into(), input.eval_records.to_string()]);
     }
+    if input.qlora {
+        args.extend(["--qlora".into(),"--qlora-gpu-mib".into(),input.qlora_gpu_mib.to_string(),
+                     "--qlora-cpu-mib".into(),input.qlora_cpu_mib.to_string()]);
+        match input.qlora_recompute.as_deref() {
+            Some("on") => args.extend(["--qlora-recompute".into(), "on".into()]),
+            Some("off") | None => (),
+            _ => return Err("Invalid QLoRA activation setting.".into()),
+        }
+    }
     Ok(args)
+}
+
+#[derive(Deserialize, Serialize)]
+struct TrainingCapabilities { cpu: bool, cuda: bool }
+
+#[derive(Deserialize, Serialize)]
+struct TrainingBackends { native: bool, pytorch: bool, tensorflow: bool }
+
+fn probe_training<T: serde::de::DeserializeOwned>(executable: &Path, flag: &str) -> Result<T, String> {
+    let mut child=background_command(executable).arg(flag)
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    let result=(|| {
+        loop {
+            if let Some(status)=child.try_wait().map_err(|e|e.to_string())? {
+                if !status.success(){return Err(format!("Trainer query {flag} failed"));}
+                let mut data=Vec::new();
+                child.stdout.take().ok_or("Trainer response is missing")?.take(4097)
+                    .read_to_end(&mut data).map_err(|e|e.to_string())?;
+                if data.len()>4096{return Err("Trainer response is too large".into());}
+                return serde_json::from_slice(&data).map_err(|_|"Trainer response is invalid".into());
+            }
+            if std::time::Instant::now()>=deadline{return Err(format!("Trainer query {flag} timed out"));}
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })();
+    if result.is_err(){let _=child.kill();let _=child.wait();}
+    result
+}
+
+fn probe_training_capabilities(executable: &Path) -> Result<TrainingCapabilities, String> {
+    probe_training(executable,"--capabilities")
+}
+
+#[tauri::command]
+async fn training_backends(state: tauri::State<'_, Trainer>) -> Result<TrainingBackends, String> {
+    let executable=state.executable.clone();
+    tauri::async_runtime::spawn_blocking(move ||probe_training::<TrainingBackends>(&executable,"--backends"))
+        .await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+async fn training_capabilities(state: tauri::State<'_, Trainer>) -> Result<TrainingCapabilities, String> {
+    let executable=state.executable.clone();
+    tauri::async_runtime::spawn_blocking(move ||probe_training_capabilities(&executable))
+        .await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
@@ -589,10 +904,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             backend_connection,
+            launch_companion,
             runtime_logs,
             clear_runtime_logs,
             start_training,
             training_status,
+            training_capabilities,
+            training_backends,
             stop_training
         ])
         .on_window_event(|window, event| {

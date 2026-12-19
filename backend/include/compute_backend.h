@@ -12,7 +12,8 @@ struct nya_llm_context;
 typedef struct nya_backend_interface {
     nya_backend_type type;
     const char *name;
-    unsigned capabilities;
+    unsigned capabilities; /* Existing context flags. Extra compiled features
+                              are inferred from the optional callbacks. */
     void *(*create)(void);
     void (*destroy)(void *);
     int (*active)(const void *);
@@ -26,5 +27,10 @@ typedef struct nya_backend_interface {
     int (*attention_f32)(void *, const nya_compute_attention *);
     int (*plan_read_kv)(void *, size_t, size_t, size_t, float *, float *, size_t);
     void (*context_stats)(const void *, nya_compute_stats *);
+    int (*plan_verify)(void *, const uint32_t *, size_t, size_t, float *, size_t);
+    int (*plan_rewind)(void *, size_t);
+    int (*plan_hidden)(void *, float *, size_t);
+    int (*plan_borrow_attention)(void *, size_t, size_t, const float *, size_t, size_t, float *, size_t);
+    int (*ffn_f32)(void *, const nya_compute_ffn *);
 } nya_backend_interface;
 #endif

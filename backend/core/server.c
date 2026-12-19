@@ -3,7 +3,10 @@
 #include "nya.h"
 #include "execution.h"
 #include "generation.h"
+#include "companion.h"
 #include "thread.h"
+#include "fyodor_store.h"
+#include "fyodor_generate.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -16,6 +19,7 @@
 #include <string.h>
 #include <time.h>
 #include "llm_internal.h"
+#include "placement.h"
 
 #ifdef _WIN32
 /* Winsock is the native Windows sockets interface. */
@@ -24,6 +28,7 @@
 #include <windows.h>
 typedef SOCKET nya_socket;
 typedef int nya_socket_length;
+typedef int nya_socket_io_length;
 #define NYA_INVALID_SOCKET INVALID_SOCKET
 #else
 /* These headers provide the small POSIX sockets surface used below. */
@@ -35,6 +40,7 @@ typedef int nya_socket_length;
 #include <unistd.h>
 typedef int nya_socket;
 typedef socklen_t nya_socket_length;
+typedef size_t nya_socket_io_length;
 #define NYA_INVALID_SOCKET (-1)
 #endif
 
@@ -101,6 +107,9 @@ typedef struct nya_server_internal {
     nya_condition queue_ready;
     nya_mutex model_mutex;
     nya_mutex execution_mutex;
+    /* Linked under model_mutex, including streams queued for execution. */
+    struct nya_stream_client *streams;
+    nya_companion companion;
     int queue_mutex_initialized;
     int queue_condition_initialized;
     int model_mutex_initialized;
@@ -264,6 +273,7 @@ static int nya_server_workers_init(nya_server *server)
         return -1;
     }
     internal->execution_mutex_initialized = 1;
+    nya_companion_open(&internal->companion);
     for (index = 0; index < server->config.settings->worker_threads; ++index) {
         internal->workers[index].internal = internal;
         internal->workers[index].client = NYA_INVALID_SOCKET;
@@ -338,6 +348,7 @@ static void nya_server_workers_shutdown(nya_server *server)
     for (index = 0; index < internal->started_threads; ++index) {
         nya_thread_join(&internal->threads[index]);
     }
+    nya_companion_close(&internal->companion);
 
     if (internal->model_mutex_initialized) {
         nya_mutex_destroy(&internal->model_mutex);
@@ -712,9 +723,10 @@ static int nya_http_receive(
         int received;
         size_t available = capacity - total - 1;
 
+        /* Bound transfers for Winsock and for the shared int result below. */
         if (available > INT_MAX) available = INT_MAX;
         if (nya_socket_wait(client, 0, deadline, server) != 0) return -4;
-        received = (int)recv(client, buffer + total, (int)available, 0);
+        received = (int)recv(client, buffer + total, (nya_socket_io_length)available, 0);
         if (received < 0 && nya_socket_retryable()) continue;
         if (received <= 0) {
             return -1;
@@ -876,10 +888,12 @@ static void nya_builder_append_json_string(nya_text_builder *builder, const char
     nya_builder_append(builder, "\"");
 }
 
+static int nya_socket_send_until(nya_socket socket_value, const char *data, size_t length,
+    nya_server *server, uint64_t deadline);
+
 /* Send an entire buffer even when the socket accepts only a partial write. */
 static int nya_socket_send_all(nya_socket socket_value, const char *data, size_t length, nya_server *server)
 {
-    size_t total;
     uint64_t timeout_ms;
     uint64_t deadline;
 #ifdef _WIN32
@@ -902,8 +916,13 @@ static int nya_socket_send_all(nya_socket socket_value, const char *data, size_t
 #endif
     }
     deadline = nya_runtime_monotonic_milliseconds() + timeout_ms;
+    return nya_socket_send_until(socket_value, data, length, server, deadline);
+}
 
-    total = 0;
+static int nya_socket_send_until(nya_socket socket_value, const char *data, size_t length,
+    nya_server *server, uint64_t deadline)
+{
+    size_t total = 0;
     while (total < length) {
         int sent;
         int flags;
@@ -916,7 +935,7 @@ static int nya_socket_send_all(nya_socket socket_value, const char *data, size_t
 #endif
         if (remaining > INT_MAX) remaining = INT_MAX;
         if (nya_socket_wait(socket_value, 1, deadline, server) != 0) return -1;
-        sent = (int)send(socket_value, data + total, (int)remaining, flags);
+        sent = (int)send(socket_value, data + total, (nya_socket_io_length)remaining, flags);
         if (sent < 0 && nya_socket_retryable()) continue;
         if (sent <= 0) {
             return -1;
@@ -1640,6 +1659,27 @@ static int nya_handle_models(nya_socket client, nya_server *server, const char *
     return nya_http_send_response(server, client, 200, "OK", body, origin);
 }
 
+static int nya_handle_plan(nya_socket client, nya_server *server, const nya_http_request *request, const char *origin)
+{
+    char path[NYA_MODEL_PATH_LIMIT], compute[16] = "", body[6144], error[512] = "";
+    uint64_t capacity = 0;
+    if (!nya_content_type_is_json(request->content_type) ||
+        nya_json_string(request->body,request->body_length,"path",path,sizeof(path)) ||
+        nya_json_optional_u64(request->body,request->body_length,"context_length",&capacity) < 0 ||
+        capacity > 1048576 ||
+        (nya_json_value(request->body,request->body_length,"compute") &&
+         (nya_json_string(request->body,request->body_length,"compute",compute,sizeof(compute)) ||
+          (!nya_compute_backend_known(compute) && strcmp(compute,"llama-fyodor")))))
+        return nya_http_send_error(server,client,400,"Bad Request","invalid_plan","Expected a GGUF path, optional context_length and known compute provider.",origin);
+    if (!strcmp(compute,"llama-fyodor") && !((nya_server_internal *)server->internal)->companion.api)
+        return nya_http_send_error(server,client,409,"Conflict","companion_unavailable","The optional llama-fyodor companion is unavailable.",origin);
+    if (nya_server_execution_lock(server) != 0) return -1;
+    int result = nya_plan_json(path,(uint32_t)capacity,compute,body,sizeof(body),error,sizeof(error));
+    nya_server_execution_unlock(server);
+    if (result) return nya_http_send_error(server,client,422,"Unprocessable Content","plan_failed",error,origin);
+    return nya_http_send_response(server,client,200,"OK",body,origin);
+}
+
 /* Validate and register the model path from a JSON request body. */
 static int nya_handle_model_load(
     nya_socket client,
@@ -1748,6 +1788,8 @@ static int nya_handle_model_load(
     return nya_http_send_response(server, client, 200, "OK", body, origin);
 }
 
+static void nya_stream_cancel_model(nya_server *server, uint64_t model_id);
+
 /* Validate and remove a model ID from a JSON request body. */
 static int nya_handle_model_unload(
     nya_socket client,
@@ -1765,6 +1807,7 @@ static int nya_handle_model_unload(
         return nya_http_send_error(server, client, 400, "Bad Request", "invalid_json", "A positive integer field named model_id is required.", origin);
     }
 
+    nya_stream_cancel_model(server, model_id);
     if (nya_server_execution_lock(server) != 0) return -1;
     nya_server_models_lock(server);
     result = nya_model_unload(server->config.models, model_id);
@@ -1962,9 +2005,10 @@ static int nya_handle_model_run(
     return send_result;
 }
 
-/* Generate one complete text response from a supported local GGUF LLaMA model. */
+/* Native GGUF generation and compatible request adapters. */
 #include "server_compat.inc"
 #include "server_runtime.inc"
+#include "server_stream.inc"
 
 static int nya_handle_generate(
     nya_socket client,
@@ -2018,7 +2062,7 @@ static int nya_handle_generate(
         server->config.settings->max_generation_tokens : 128;
     request.temperature = 0.8f;
     request.top_p = 0.95f;
-    request.top_k = 40;
+    request.top_k = http_request->api_style == 0 ? 40 : 0;
     request.max_output_bytes = (server->config.settings->max_output_bytes - 1024) / 6;
     /* Native clients may tighten their raw UTF-8 output budget. The server's
        serialization limit remains an upper bound and cannot be bypassed. */
@@ -2107,14 +2151,67 @@ static int nya_handle_generate(
         return nya_api_error(server, client, http_request->api_style, 400, "Bad Request", "invalid_sampling", "top_p must be a finite number greater than 0 and at most 1.", origin);
     }
     if (parse_result > 0) request.top_p = (float)number_value;
+    if (http_request->api_style == 1 || http_request->api_style == 3) {
+        const char *fields[] = {"presence_penalty","frequency_penalty"};
+        float *penalties[] = {&request.presence_penalty, &request.frequency_penalty};
+        for (size_t i = 0; i < 2; ++i) {
+            parse_result = nya_json_optional_double(http_request->body,http_request->body_length,fields[i],&number_value);
+            if (parse_result < 0 || (parse_result > 0 && fabs(number_value) > 2.0)) {
+                free(prompt);
+                return nya_api_error(server,client,http_request->api_style,400,"Bad Request","invalid_sampling",
+                    "presence_penalty and frequency_penalty must be finite numbers from -2 through 2.",origin);
+            }
+            if (parse_result > 0) *penalties[i] = (float)number_value;
+        }
+    }
 
+    char engine[32] = "nya";
+    const nya_companion *companion = &((nya_server_internal *)server->internal)->companion;
+    if (http_request->api_style == 0 && nya_json_value(http_request->body, http_request->body_length, "engine") &&
+        (nya_json_string(http_request->body, http_request->body_length, "engine", engine, sizeof(engine)) ||
+         (strcmp(engine, "nya") && strcmp(engine, "llama-fyodor")))) {
+        free(prompt);
+        return nya_http_send_error(server,client,400,"Bad Request","invalid_engine","Select nya or llama-fyodor.",origin);
+    }
+    int use_fork = !strcmp(engine, "llama-fyodor");
+    if (use_fork && !companion->api) {
+        free(prompt);
+        return nya_http_send_error(server,client,409,"Conflict","companion_unavailable",
+            companion->error ? companion->error : "No compatible companion is available.",origin);
+    }
+    if (use_fork && (request.temperature != 0 || draft_model_id)) {
+        free(prompt);
+        return nya_http_send_error(server,client,400,"Bad Request","unsupported_sampling",
+            "Use temperature 0 and no draft model with this companion.",origin);
+    }
     memset(&response, 0, sizeof(response));
     generation_error[0] = '\0';
-    if (nya_server_execution_lock(server) != 0) { free(prompt); return -1; }
+    nya_stream_client stream = {0};
+    stream.server = server;
+    stream.socket = client;
+    stream.target = model_id;
+    stream.draft = draft_model_id;
+    if (http_request->api_style != 2 && nya_stream_options(&stream, http_request, &request)) {
+        free(prompt);
+        return nya_api_error(server,client,http_request->api_style,400,"Bad Request","invalid_stream_options",
+            http_request->api_style ?
+            "Use boolean stream, optional stream_options.include_usage for streams, and up to four stop strings of 1-128 UTF-8 bytes." :
+            "Use boolean stream, an optional 1-64 character generation_id (A-Z, a-z, 0-9, - or _) for a stream, and up to four stop strings of 1-128 UTF-8 bytes.",origin);
+    }
+    if (stream.enabled && nya_stream_register(&stream)) {
+        free(prompt);
+        return nya_http_send_error(server,client,409,"Conflict","generation_id_busy","This generation_id is already active.",origin);
+    }
+    if (nya_server_execution_lock(server) != 0) {
+        nya_stream_unregister(&stream);
+        free(prompt);
+        return -1;
+    }
     nya_server_models_lock(server);
     model = (nya_model *)nya_model_find(server->config.models, model_id);
     if (model == NULL) {
         nya_server_models_unlock(server);
+        nya_stream_unregister(&stream);
         nya_server_execution_unlock(server);
         free(prompt);
         return nya_api_error(server, client, http_request->api_style, 404, "Not Found", "model_not_loaded", "No loaded model has that ID.", origin);
@@ -2128,6 +2225,7 @@ static int nya_handle_generate(
                 "This container has no active text-generation provider." : model->generation_error
         );
         nya_server_models_unlock(server);
+        nya_stream_unregister(&stream);
         nya_server_execution_unlock(server);
         free(prompt);
         return nya_api_error(server, client, http_request->api_style, 409, "Conflict", "generation_not_supported", generation_error, origin);
@@ -2139,6 +2237,7 @@ static int nya_handle_generate(
         const nya_model *draft_model = nya_model_find(server->config.models, draft_model_id);
         if (draft_model == NULL) {
             nya_server_models_unlock(server);
+            nya_stream_unregister(&stream);
             nya_server_execution_unlock(server);
             free(prompt);
             return nya_api_error(server, client, http_request->api_style, 404, "Not Found", "draft_not_loaded", "No loaded draft model has that ID.", origin);
@@ -2150,21 +2249,29 @@ static int nya_handle_generate(
         request.draft_model = &draft_snapshot;
     }
     nya_server_models_unlock(server);
+    if (stream.enabled && nya_stream_start(&stream, origin)) {
+        nya_stream_unregister(&stream);
+        nya_server_execution_unlock(server);
+        free(prompt);
+        return -1;
+    }
     uint64_t generation_started = nya_runtime_monotonic_milliseconds();
     if (server->config.verbose) fprintf(stderr,"[generation] model=%" PRIu64 " compute=%s prompt_bytes=%zu max_tokens=%zu top_k=%zu temperature=%.3g top_p=%.3g draft=%" PRIu64 "\n",
         model_id,nya_compute_name(((nya_llm_context *)model->generation_context)->compute),strlen(prompt),request.max_tokens,
         request.top_k,(double)request.temperature,(double)request.top_p,draft_model_id);
-    generation_result = nya_generation_run(
-        model,
-        &request,
-        &response,
-        generation_error,
-        sizeof(generation_error)
-    );
+    generation_result = use_fork ?
+        nya_companion_generate(companion, model, &request, &response, generation_error, sizeof(generation_error)) :
+        nya_generation_run(model, &request, &response, generation_error, sizeof(generation_error));
     if (server->config.verbose) fprintf(stderr,"[generation] model=%" PRIu64 " result=%d elapsed_ms=%" PRIu64 " prompt_tokens=%zu output_tokens=%zu accepted_draft=%zu\n",
         model_id,generation_result,nya_runtime_monotonic_milliseconds()-generation_started,response.prompt_tokens,response.generated_tokens,response.accepted_draft_tokens);
+    nya_stream_unregister(&stream);
     nya_server_execution_unlock(server);
     free(prompt);
+    if (stream.enabled) {
+        send_result = nya_stream_finish(&stream, &response, generation_result ? generation_error : NULL);
+        nya_generation_response_free(&response);
+        return send_result;
+    }
     if (generation_result != 0) {
         nya_generation_response_free(&response);
         return nya_api_error(server, client, http_request->api_style, 422, "Unprocessable Content", "generation_failed", generation_error, origin);
@@ -2206,6 +2313,7 @@ static int nya_handle_generate(
     nya_builder_append_json_string(&builder, nya_generation_stop_reason_name(response.stop_reason));
     nya_builder_append(&builder, ",\"draft_tokens\":%zu,\"accepted_draft_tokens\":%zu,\"target_steps\":%zu",
         response.draft_tokens, response.accepted_draft_tokens, response.target_steps);
+    nya_generation_metrics_json(&builder, &response);
     nya_builder_append(&builder, "}");
     }
     nya_generation_response_free(&response);
@@ -2218,6 +2326,9 @@ static int nya_handle_generate(
     free(body);
     return send_result;
 }
+
+#include "server_resources.inc"
+#include "server_context.inc"
 
 /* Route one authenticated request to a small explicit endpoint handler. */
 static int nya_http_dispatch_request(
@@ -2276,6 +2387,10 @@ static int nya_http_dispatch_request(
 
     if (strcmp(request->path,"/v1/models") == 0 && strcmp(request->method,"GET") == 0)
         return nya_handle_compat_models(client,server,request,origin);
+    if(strncmp(request->path,"/resources/",11)==0 && request->api_style==0)
+        return nya_handle_resources(client,server,request,origin);
+    if(strncmp(request->path,"/context/",9)==0 && request->api_style==0)
+        return nya_handle_context(client,server,request,origin);
     if ((strcmp(request->path,"/v1/chat/completions") == 0 || strcmp(request->path,"/v1/completions") == 0 ||
          strcmp(request->path,"/v1/messages") == 0 || strcmp(request->path,"/v1/messages/count_tokens") == 0) && strcmp(request->method,"POST") == 0)
         return nya_handle_compat_generate(client,server,request,origin);
@@ -2285,11 +2400,27 @@ static int nya_http_dispatch_request(
         return nya_handle_model_compute(client,server,request,origin);
     if (strcmp(request->path,"/model/info") == 0 && strcmp(request->method,"POST") == 0)
         return nya_handle_model_info(client,server,request,origin);
-    if (strcmp(request->path,"/capabilities") == 0 && strcmp(request->method,"GET") == 0)
-        return nya_http_send_response(server,client,200,"OK",
+    if (strcmp(request->path,"/capabilities") == 0 && strcmp(request->method,"GET") == 0) {
+        const nya_companion *companion = &((nya_server_internal *)server->internal)->companion;
+        const char *split = getenv("FYODOR_SPLIT");
+        int configured = companion->api && (companion->api->capabilities & FY_COMPANION_SPLIT_F16)
+            && split && *split && strcmp(split,"0");
+        char body[1536];
+        nya_text_builder b;
+        nya_builder_init(&b, body, sizeof(body));
+        nya_builder_append(&b,
             "{\"version\":1,\"ok\":true,\"api\":{\"native\":\"/api/v1\",\"openai\":\"/openai/v1\",\"anthropic\":\"/anthropic\"},"
-            "\"compatibility\":{\"text\":true,\"streaming\":false,\"tools\":false,\"media\":false,\"stop_sequences\":false,\"multiple_choices\":false},"
-            "\"native_controls\":[\"model_load\",\"model_unload\",\"model_compute\",\"runtime\",\"tensor_execution\",\"tokenize\",\"top_k\",\"seed\",\"draft_model_id\",\"speculative_tokens\"]}",origin);
+            "\"native_streaming\":true,\"native_cancel\":true,\"native_stop_sequences\":true,"
+            "\"llama_fyodor\":%s,\"llama_fyodor_split\":%s,\"llama_fyodor_error\":",
+            companion->api ? "true" : "false", configured ? "true" : "false");
+        nya_builder_append_json_string(&b, companion->error ? companion->error : "");
+        nya_builder_append(&b, ","
+            "\"compatibility\":{\"text\":true,\"streaming\":true,\"tools\":false,\"media\":false,\"stop_sequences\":true,\"multiple_choices\":false,"
+            "\"openai\":{\"streaming\":true,\"stop_sequences\":true,\"penalties\":true},"
+            "\"anthropic\":{\"streaming\":false,\"stop_sequences\":false}},"
+            "\"native_controls\":[\"model_load\",\"model_unload\",\"model_compute\",\"runtime\",\"tensor_execution\",\"tokenize\",\"top_k\",\"seed\",\"draft_model_id\",\"speculative_tokens\",\"engine\",\"stream\",\"stop\",\"generation_id\"]}");
+        return b.failed ? -1 : nya_http_send_response(server,client,200,"OK",body,origin);
+    }
     if (strcmp(request->path,"/tokenize") == 0 && strcmp(request->method,"POST") == 0) {
         uint64_t id; char *text = (char *)malloc(request->body_length+1);
         if (text == NULL) return -1;
@@ -2308,6 +2439,9 @@ static int nya_http_dispatch_request(
     if (strcmp(request->path, "/models") == 0 && strcmp(request->method, "GET") == 0) {
         return nya_handle_models(client, server, origin);
     }
+
+    if (strcmp(request->path, "/models/plan") == 0 && strcmp(request->method, "POST") == 0)
+        return nya_handle_plan(client, server, request, origin);
 
     if (strcmp(request->path, "/model/load") == 0 && strcmp(request->method, "POST") == 0) {
         if (!nya_content_type_is_json(request->content_type)) {
@@ -2330,6 +2464,9 @@ static int nya_http_dispatch_request(
     if (strcmp(request->path, "/generate") == 0 && strcmp(request->method, "POST") == 0) {
         return nya_handle_generate(client, server, request, origin);
     }
+    if (request->api_style == 0 && strcmp(request->path, "/generate/cancel") == 0 && strcmp(request->method, "POST") == 0) {
+        return nya_handle_cancel_generation(client, server, request, origin);
+    }
 
     if (strcmp(request->path, "/shutdown") == 0 && strcmp(request->method, "POST") == 0) {
         int result;
@@ -2342,10 +2479,12 @@ static int nya_http_dispatch_request(
     /* Distinguish a wrong method from a path that does not exist. */
     known_path = strcmp(request->path, "/health") == 0 ||
                  strcmp(request->path, "/models") == 0 ||
+                 strcmp(request->path, "/models/plan") == 0 ||
                  strcmp(request->path, "/model/load") == 0 ||
                  strcmp(request->path, "/model/unload") == 0 ||
                  strcmp(request->path, "/model/run") == 0 ||
                  strcmp(request->path, "/generate") == 0 ||
+                 strcmp(request->path, "/generate/cancel") == 0 ||
                  strcmp(request->path, "/shutdown") == 0;
     known_path = known_path || strcmp(request->path,"/runtime") == 0 || strcmp(request->path,"/model/compute") == 0 || strcmp(request->path,"/model/info") == 0 ||
         strcmp(request->path,"/capabilities") == 0 || strcmp(request->path,"/tokenize") == 0 ||
@@ -2593,7 +2732,7 @@ int nya_server_run(nya_server *server)
 #ifdef MSG_NOSIGNAL
                 flags = MSG_NOSIGNAL;
 #endif
-                (void)send(client, busy, (int)(sizeof(busy) - 1), flags);
+                (void)send(client, busy, (nya_socket_io_length)(sizeof(busy) - 1), flags);
                 nya_socket_close(client);
             }
         }

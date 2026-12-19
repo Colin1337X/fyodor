@@ -1,5 +1,7 @@
 # Fyodor backend / nya 0.3
 
+See [training providers](training/README.md) for Native Fyodor, PyTorch and TensorFlow, [command-line workflows](RESOURCE_CLIENT.md) for the unified launcher and [the TUI](TUI.md) for the interactive workspace and training monitor.
+
 September 11 optimization checkpoint: [F32 matrix dispatch and validation](benchmarks/STAGE3.md).
 September 12 continuation: [persistent decode graphs and validation](benchmarks/STAGE4.md).
 Previous pass: [F32 fusion, cache diagnostics and a rejected F16 experiment](benchmarks/STAGE5.md).
@@ -119,24 +121,33 @@ temporary array memory are not fully captured; use device telemetry for totals.
 
 [CPP.MD](CPP.MD) governs optional C++. The core, providers' public interfaces,
 dispatch and fallback remain C17/C23. These ROCm/MLX adapters introduce no C++
-source. General optional C++ belongs only in `backend/optcpp`, CUDA C++ only
-in `/CUDA`. There is currently no `optcpp` implementation or dependency.
+source. The root `optcpp` directory contains removable experimental kernels.
+CUDA-specific vendor integration lives in `/CUDA`.
 
 ```sh
 cmake --build build --target verify-without-rocm
 cmake --build build --target verify-without-mlx
 cmake --build build --target verify-without-optcpp
 cmake --build build --target verify-without-cuda
+cmake --build build --target verify-without-vulkan
+cmake --build build --target verify-cpu-only
 cmake --build build --target verify-without-cutlass
 ```
 
-These targets create fresh source copies; they never move the live checkout's
-directories. Other providers are retained. The new removal targets build with
-warnings as errors and run the applicable complete CTest suite. They also
-record CPU pp8/tg8 before/after JSON; the default tiny generated model is a smoke
-benchmark. Set `-DNYA_VERIFY_MODEL=/absolute/model.gguf` for a real model. With
-no optcpp implementation, the comparison establishes the native C baseline;
-it is not evidence of an optional C++ speedup. UI/package checks are separate.
+These targets build fresh source copies with warnings treated as errors and run
+the applicable CTest suite. Individual removal targets retain the other
+providers. The CPU-only target leaves all accelerator directories and root
+`optcpp` out of the copy. The ROCm, MLX, optcpp and non-C targets also record
+CPU pp8/tg8 before/after JSON. The default tiny generated model is a smoke
+benchmark. Set `-DNYA_VERIFY_MODEL=/absolute/model.gguf` to compare a real model.
+
+In C, `nya_compute_backend_known` recognizes provider names, and
+`nya_compute_backend_compiled` reports which factories are in the binary.
+`nya_compute_backend_features` reports compiled inference operations without
+opening a device. Call `nya_compute_create_for_status` to open a context and
+distinguish an unknown name, omitted provider, or runtime initialization
+failure. An open context can still decline a given operation based on the
+model, shape, storage type, device or runtime options.
 
 `CUDA/cutlass` is a separately removable exception to the C-only host core: its
 C++/CUDA code builds an optional shared library behind a C ABI. Ordinary builds
@@ -158,12 +169,12 @@ pinned source, standalone build, precision policy and fallback behavior.
 | ONNX protobuf envelope inspection | Yes | Yes |
 | Dense LLaMA and Gemma 4 GGUF text generation | F32, F16, BF16, Q4_0, Q8_0, Q4_K, Q6_K kernels | Same CPU kernels, optional F32 matrix-vector dispatch to Vulkan |
 | Gemma 4 PLE, shared KV, dense/shared + routed MoE blocks | Native C; exact tensor shapes required | Same architecture support |
-| Ordinary draft and Gemma 4 MTP speculative decoding | Target verification and rejection sampling | Same; verification currently uses scalar steps |
+| Ordinary draft and Gemma 4 MTP speculative decoding | Target verification and rejection sampling | Optional batched verification on supported resident targets |
 | Gemma 4 Unified image/audio projection | Native `gemma4uv` / `gemma4ua` GGUF projectors | Optional F32 matrix-vector acceleration |
 | Projected multimodal prompt embeddings | C generation API; local image-block attention | Same; HTTP generation integration pending |
-| Autograd, LoRA/full-weight SFT/CPT/DPO, random-weight pretraining | C library and `fyodor-train`; dense LLaMA/Gemma 4 training | CPU training; resident GPU training integration pending |
+| Autograd, LoRA/full-weight SFT/CPT/DPO, random-weight pretraining | C library and `fyodor-train` with dense LLaMA/Gemma 4 training | CPU and CUDA through [Native Fyodor, PyTorch or TensorFlow](training/README.md) |
 | Generic ONNX graph execution | Optional external adapter, disabled by default | Same independent option |
-| Native REST plus OpenAI/Anthropic text compatibility | Model management, generation, tokenization; documented non-streaming subset | Same |
+| Native REST plus OpenAI/Anthropic text compatibility | Native streaming and cancellation, complete-response compatibility adapters | Same |
 
 Inspection and execution are separate capabilities. A valid model file can be loaded for inspection even when its architecture or quantization cannot execute. Check `generation_supported`, `draft_supported`, `inference_supported`, `generation_error`, and `execution_error` in model responses. `inference_supported` describes named-tensor execution through a native projector or the optional ONNX adapter. An MTP assistant is draft-only; load its target separately.
 
@@ -218,7 +229,11 @@ cmake --build build-vulkan --config Release --parallel
 ctest --test-dir build-vulkan -C Release --output-on-failure
 ```
 
-If SDK discovery needs help, set `VULKAN_SDK` or provide `Vulkan_INCLUDE_DIR` and `Vulkan_LIBRARY` to CMake. Vulkan executables require the Vulkan loader at process startup. Once started, a missing usable device falls back to CPU.
+Set `VULKAN_SDK` or provide `Vulkan_INCLUDE_DIR` and `Vulkan_LIBRARY` to guide
+CMake discovery. When the source directory or Vulkan 1.3 development files are
+absent, the build retains the other providers. Vulkan-enabled executables
+require the Vulkan loader at process startup. Once started, a missing usable
+device falls back to CPU.
 
 Vulkan execution is opt-in at runtime. Set the environment variable **before loading models**:
 
@@ -251,7 +266,31 @@ ctest --test-dir build-cuda --output-on-failure
 
 Headers are found through `CUDA_PATH`/`CUDA_HOME` or explicit `NYA_CUDA_INCLUDE_DIR` (contains `cuda.h`) and `NYA_NVRTC_INCLUDE_DIR` (contains `nvrtc.h`). Runtime selection is `NYA_COMPUTE=cuda`. Set `NYA_CUDA_NVRTC` to an absolute NVRTC library path, or configure `NYA_CUDA_NVRTC_LIBRARY`; Windows also searches the indicated `CUDA_PATH`, while Linux can use its system library loader. Keep the matching NVRTC builtins library beside NVRTC. NVIDIA libraries are external dependencies and are not bundled in source. `NYA_CUDA_DEBUG=1` prints compilation/fallback diagnostics to stderr.
 
+The experimental resident `NYA_CUDA_INTERLEAVED_REUSE=1` option converts four
+activation vectors to aligned float4 input for Q4_K/Q6_K verification projections.
+It requires `NYA_ENABLE_INTERLEAVED_REUSE=ON` and the optional source under
+`optcpp/matvec`; both switches default off. Scratch storage is budgeted before
+admission and other batch sizes retain existing dispatch. See the [correctness,
+memory and performance evidence](benchmarks/interleaved-reuse-20261114/README.md).
+Microbenchmark gains are not accepted whole-model decode scores.
+
+`NYA_CUDA_INTERLEAVED_TWO=1` independently enables aligned float2 inputs for
+two-token Q6_K projections when built with `NYA_ENABLE_INTERLEAVED_TWO=ON`.
+Both switches default off. Q4_K retains its existing dispatch because the
+batch-two experiment did not show a consistent benefit. The two paths share
+budgeted scratch when enabled together; missing optional source or functions
+retain the existing kernels. See the [batch-two validation](benchmarks/interleaved-two-20261114/README.md).
+
+The experimental `NYA_CUDA_ASSISTED_FFN=1` option keeps MTP assistant gate/up
+intermediates on device through the gated feed-forward chain. It defaults off,
+uses existing native CUDA kernels behind a plain C descriptor, and retains full
+caller recomputation when unavailable. See the [validation and diagnostic
+contract](benchmarks/assisted-ffn-20261114/README.md). This does not make the whole
+assistant resident.
+
 CUDA supports F32, F16, BF16, Q4_0, Q8_0, Q4_K and Q6_K projections. Dense LLaMA and dense Gemma 4 (including shared KV) now use persistent device execution plans: compressed weights, activations, Q/K/V, attention/FFN scratch, KV and logits remain on the GPU. Prefill uses custom F32 64×64 tiled GEMM (32×32 for small shapes) in chunks of up to 512 tokens (`NYA_CUDA_BATCH=1..512`, reduced when the memory budget requires it); decode uses format-specialized warp reductions and reusable CUDA executable graphs. Only final logits return to the CPU. `NYA_CUDA_REFERENCE=1` selects the generic matvec kernel and disables fused multiply-add; normal mode permits FMA without enabling unsafe fast-math. `NYA_CUDA_GRAPHS=0` disables graph submission for diagnosis.
+
+Single-token non-Gemma decode fuses matching Q4_K gate/up projections and SiLU into one kernel, sharing activation reads while retaining each dot's accumulation order. Packed scale/minimum metadata is loaded as aligned 32-bit words and extracted with constant shifts; weight and activation precision are unchanged. The standalone Q4_K decode dot kernels use the same metadata loads. Q4_K/Q6_K decode scales use direct two-byte-aligned FP16 loads; the generic byte-based helper and reference-math conversion are retained. The fused gate/up block loop uses eight-way compiler unrolling while retaining each accumulation sequence. Other formats, batched execution and reference mode retain separate kernels. `NYA_CUDA_GATE_UP=0` disables this optimization for comparison; the selection is fixed when the execution plan is created. No extra buffers or host transfers are introduced.
 
 Decode retains at most two graphs per resident session and replays them without
 recapturing on each token. For 64/128-wide heads after 256 cached tokens,
@@ -366,7 +405,7 @@ Every API call except CORS preflight requires the local process token. Native/Op
 
 ## HTTP API, version 1
 
-Requests use HTTP/1.0 or HTTP/1.1 with a fixed `Content-Length` for bodies. Each connection carries one request and closes after its response. Chunked bodies, WebSockets, SSE, persistent sessions, and token streaming are not implemented. Binary tensor payloads already use raw bytes regardless of size; the conversation's proposed 10 MB transport switch is not a second implemented protocol.
+Requests use HTTP/1.0 or HTTP/1.1 with a fixed `Content-Length` for bodies. Each connection carries one request and closes after its response. The native generation route can return a close-delimited SSE stream. Chunked request bodies, WebSockets and persistent sessions remain unsupported. Binary tensor payloads use raw bytes.
 
 JSON bodies must be complete UTF-8 objects with unique top-level keys. Unicode escapes and surrogate pairs decode correctly; malformed encodings, embedded NUL, trailing data, and duplicate escaped-equivalent keys fail before model state is changed. Unknown values can nest to 32 levels; top-level objects are bounded to 64 fields with decoded names up to 127 bytes. Headers have a separate 32 KiB limit. Duplicate recognized headers and ambiguous framing are rejected.
 
@@ -376,7 +415,8 @@ JSON bodies must be complete UTF-8 objects with unique top-level keys. Unicode e
 | `GET /models` | None | Registry entries, validated container metadata, execution capabilities and failure reasons |
 | `POST /model/load` | JSON `{"path":"/models/model.gguf"}` | Loaded model metadata; loading the identical path again returns its existing entry |
 | `POST /model/unload` | JSON `{"model_id":1}` | Removes the entry and frees provider state |
-| `POST /generate` | JSON described below | Complete generated text and token statistics |
+| `POST /generate` | JSON described below | Complete generated text or an opt-in SSE stream |
+| `POST /generate/cancel` | JSON `{"generation_id":"run-1"}` | Requests cancellation of the matching stream |
 | `POST /model/run` | Raw tensor bytes plus headers below | Raw output tensor from a native projector or supported ONNX session |
 | `POST /shutdown` | Empty body | Acknowledges shutdown and stops accepting work |
 | `OPTIONS` | None | Allowed-origin preflight, no bearer token needed |
@@ -400,11 +440,36 @@ Required fields are `model_id` and `prompt`. Defaults are `max_tokens = min(128,
 {"version":1,"ok":true,"model_id":1,"text":"...","prompt_tokens":2,"generated_tokens":64,"seed":42,"stop_reason":"length","draft_tokens":0,"accepted_draft_tokens":0,"target_steps":65}
 ```
 
-`stop_reason` is `length`, `eos`, or `context`. An EOS token counts as generated even though it adds no text. The prompt must leave space in the model context. Requests own a fresh KV cache; no conversation state is retained between calls. Output bounds reserve worst-case JSON escaping overhead. A generated sequence ending in invalid or incomplete UTF-8 produces an explicit generation error rather than malformed JSON.
+`stop_reason` is `length`, `eos`, `context`, or `stop`. Generated tokens include accepted EOS and tokens forming a stop string. The text omits both. The prompt must leave space in the model context. Requests own a fresh KV cache. Output bounds reserve worst-case JSON escaping overhead. Invalid or incomplete final UTF-8 produces a generation error. Native responses also include the [execution metrics described below](#native-streaming-and-cancellation).
 
 To use a draft, load it and add `"draft_model_id":2,"speculative_tokens":4` to the request. The window is 1–32; omitting it selects four. Ordinary drafts require matching tokenizer IDs and normalization. MTP assistants additionally require a target with compatible hidden width and local/global KV layouts. Both mappings remain pinned for the call.
 
-Sampling verifies proposals against the target after applying temperature/top-k/top-p. Rejected suffixes are rolled back, and replacements use the positive residual distribution. EOS is honored only after target acceptance. `draft_tokens` counts proposals, `accepted_draft_tokens` counts accepted proposals, and `target_steps` counts evaluated target positions, including prefill. Current verification evaluates positions serially: **acceptance counters do not imply a throughput improvement**. Independent draft randomness is separate from target randomness; sampled strings can differ from a non-speculative run while preserving the target distribution.
+Sampling verifies proposals against the target after applying temperature/top-k/top-p. Rejected suffixes are rolled back, and replacements use the positive residual distribution. EOS is honored only after target acceptance. `draft_tokens` counts proposals, `accepted_draft_tokens` counts accepted proposals, and `target_steps` counts evaluated target positions, including prefill. See [optional batching](#experimental-standalone-speculative-batching) for supported paths. Independent draft randomness is separate from target randomness, so sampled strings can differ from a non-speculative run while preserving the target distribution.
+
+### Native streaming and cancellation
+
+Read `GET /api/v1/capabilities` for `native_streaming`, `native_stop_sequences` and `native_cancel`. The bearer token is required for generation, cancellation and capability discovery. The two commands below run in separate terminals with the same credentials.
+
+```sh
+curl -N "$BASE/api/v1/generate" -H "Authorization: Bearer $FYODOR_TOKEN" -H "Content-Type: application/json" --data '{"model_id":1,"prompt":"Hello","temperature":0,"stream":true,"generation_id":"run-1","stop":["\nUser:"]}'
+curl "$BASE/api/v1/generate/cancel" -H "Authorization: Bearer $FYODOR_TOKEN" -H "Content-Type: application/json" --data '{"generation_id":"run-1"}'
+```
+
+Use a fresh, unpredictable `generation_id` per stream, for example a UUID. It is optional and accepts 1–64 ASCII letters, digits, underscores or hyphens. Duplicate active IDs return 409. A successful cancellation response reports whether the request was active. The server checks for disconnects, cancellation, shutdown and unload of either model at execution boundaries. Active provider calls may finish before the request releases its state. An explicit cancel request needs a free HTTP worker. Closing the stream also signals cancellation.
+
+Read UTF-8 SSE `data:` records delimited by a blank line. Append each `choices[0].delta.content` to the visible partial response. A stop can be a single nonempty string or up to four strings of 1–128 UTF-8 bytes each, including with complete responses. The engine withholds partial stops and unfinished UTF-8 characters across token boundaries. It sends only target-approved text through synchronous writes with a one-second maximum deadline per emission. A slow reader cannot grow an application queue.
+
+The final success record contains `choices[0].finish_reason`, `usage.prompt_tokens`, `usage.completion_tokens`, the seed, stop reason, draft counters and `metrics`, then `data: [DONE]`. After streaming begins, an error record replaces the success record. Retain the visible text on cancellation or a truncated stream. Require both success and the terminator before treating output as complete.
+
+The metrics identify the execution path, provider, KV precision, page size, dispatches and allocated target buffers. Host KV can include reserved replay space. These byte counts exclude process and driver overhead and do not represent memory peaks. `prompt_ms` measures prefill. `ttft_ms` includes tokenization, setup and the first target token commit. Client-visible time can differ. `decode_ms` starts after that commit and includes subsequent synchronous delivery. `decode_tokens` excludes the first token and EOS. `tokens_per_second` is null for stop-string runs or missing intervals. The draft, batched verification and explicit rewind timers describe parts of the run. These are interactive diagnostics and cannot qualify the 64K release test.
+
+### Optional llama.cpp companion
+
+Build the private fork as a shared library with `-DLLAMA_FYODOR_DECODE=/absolute/path/to/fyodor/backend/decode`. Keep ggml dependencies beside the library. Set `FYODOR_LLAMA_LIBRARY` to the absolute path of the trusted library before launching the backend or desktop. Public HTTP requests cannot set this path. A missing library or incompatible ABI leaves native generation available. Read `llama_fyodor` and `llama_fyodor_error` from capabilities. A request explicitly selecting an unavailable engine fails.
+
+Add `"engine":"llama-fyodor","temperature":0` to native generation for a CPU model. The default engine is `nya`. The companion uses native token IDs, greedy sampling, stop handling and output decoding with the fork's FP16 KV graph. It requires a supported native GGUF, no draft, and enough room for the full continuation. It opens a read-only mapping per request, disables optional weight repacking, and frees that mapping and the context when generation finishes. Reopening adds setup cost. The private module stays loaded until the server joins its workers. Use `FYODOR_LLAMA_PAGE_SIZE=16`, `32` or `64` to require the CPU page-table path during decode. A missing dispatch fails that request. Omit the setting for the default fork graph.
+
+Run `python backend/tests/stream_http.py BACKEND TINYLLAMA_GGUF` from the repository root with a local TinyLlama model for the real worker, disconnect, cancellation, unload and recovery checks. Append `llama-fyodor` for the configured fork. Append `incompatible` with a stock library selected to verify rejection and native recovery.
 
 ### Binary tensor execution
 
@@ -442,7 +507,7 @@ All three interfaces execute **local loaded models**. They do not forward reques
 
 | Interface | Base URL | Implemented endpoints |
 |---|---|---|
-| Native | `http://127.0.0.1:PORT/api/v1` | `GET /health`, `/models`, `/capabilities`; `POST /model/load`, `/model/unload`, `/model/run`, `/generate`, `/tokenize`, `/shutdown` |
+| Native | `http://127.0.0.1:PORT/api/v1` | `GET /health`, `/models`, `/capabilities` and `POST /model/load`, `/model/unload`, `/model/run`, `/generate`, `/generate/cancel`, `/tokenize`, `/shutdown` |
 | OpenAI | `http://127.0.0.1:PORT/openai/v1` | `GET /models`; `POST /chat/completions`, `/completions` |
 | Anthropic | `http://127.0.0.1:PORT/anthropic` | `GET /v1/models`; `POST /v1/messages`, `/v1/messages/count_tokens` |
 
@@ -450,15 +515,17 @@ Existing unprefixed native routes remain available. `/v1/chat/completions`, `/v1
 
 ### Supported compatibility subset
 
-OpenAI Chat accepts `model`, `messages`, `max_tokens` **or** `max_completion_tokens`, `temperature`, `top_p`, `seed`, `stream:false`, and `n:1`. Completions accepts a single string `prompt` instead of `messages` and uses `max_tokens`. Anthropic Messages accepts `model`, `messages`, required `max_tokens`, optional `system`, `temperature`, `top_p`, `top_k`, and `stream:false`. Send `anthropic-version: 2023-06-01`. Anthropic authentication accepts the local token in either `x-api-key` or `Authorization`; if both are present, both must match.
+OpenAI Chat accepts `model`, `messages`, `max_tokens` **or** `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `presence_penalty`, `frequency_penalty`, `stream`, `stream_options.include_usage`, `stop` and `n:1`. Completions accepts a single string `prompt` and uses `max_tokens`. Both support server-sent events with a final `[DONE]` marker, an optional usage event and up to four stop strings of 1–128 UTF-8 bytes. See the [SillyTavern setup guide](../docs/sillytavern.md).
 
-Messages accept text strings or arrays of `{ "type": "text", "text": "..." }` blocks. Roles are `user` and `assistant`; OpenAI also accepts one leading `system` or `developer` message. Anthropic puts system instructions in the top-level `system` field. At most 256 messages/blocks are accepted, and the last message must be a user turn. Duplicate interpreted fields, non-text blocks and unknown fields are rejected.
+Anthropic Messages accepts `model`, `messages`, required `max_tokens`, optional `system`, `temperature`, `top_p`, `top_k`, and `stream:false`. Send `anthropic-version: 2023-06-01`. Anthropic authentication accepts the local token in either `x-api-key` or `Authorization`. When both are present, both must match.
 
-**Not implemented:** SSE/token streaming, tool calls, JSON-schema output constraints, user stop sequences, logprobs, multiple choices, image/audio message input, assistant prefills, OpenAI Responses/embeddings/batch APIs, or provider model retrieval/pagination. Requests for these features fail clearly; they are not silently ignored. Model listing returns the complete small local registry in one response. Compatibility errors use the respective provider's error envelope; malformed HTTP framing rejected before routing retains the native transport error format.
+Messages accept text strings or arrays of `{ "type": "text", "text": "..." }` blocks. Roles include `user` and `assistant`. OpenAI also accepts interleaved `system` or `developer` messages and optional speaker names. A final assistant message after a user turn prefills the reply. Anthropic puts system instructions in the top-level `system` field and requires a final user turn. At most 256 messages and 256 blocks per message are accepted. Duplicate interpreted fields, non-text blocks and unknown fields are rejected.
+
+The local compatibility adapters reject tool calls, JSON-schema output constraints, active logprobs or logit bias, multiple choices, image/audio message input, OpenAI Responses/embeddings/batch APIs and provider model retrieval/pagination. Anthropic also rejects streaming, stop strings and assistant prefills. Model listing returns the complete small local registry in one response. Compatibility errors use the respective provider's error envelope. Malformed HTTP framing rejected before routing retains the native transport error format.
 
 The Gemma 4 text template uses `<|turn>ROLE\n...<turn|>\n`, maps assistant to `model`, and starts generation with `<|turn>model\n<|channel>thought\n<channel|>` (the checkpoint's empty-thought prefix). System/developer content uses a system turn. Text whitespace is preserved. The LLaMA fallback uses `role: text\n` and ends in `assistant: `. These adapters do not interpret a checkpoint's arbitrary Jinja template or apply model-specific tool/vision logic. For exact chat formatting or deeper sampling control, construct the prompt yourself and call native `/generate`.
 
-Compatibility sampling shares the native defaults `temperature=0.8`, `top_p=0.95`, and a secure random seed when omitted. Top-k is disabled for compatibility calls unless provided through Anthropic. An omitted OpenAI token limit uses the smaller of 128 and the configured server limit. Usage counts come from the local tokenizer, including rendered prompt markers and BOS/EOS rules. Completion counts include a sampled stop token. EOS maps to OpenAI `stop` / Anthropic `end_turn`; token/context limits map to `length` / `max_tokens`. Context overflow before generation is an error. These local models do not have vendor model names or vendor token counts.
+Compatibility sampling shares the native defaults `temperature=0.8`, `top_p=0.95`, and a secure random seed when omitted. Top-k is disabled by default. An omitted OpenAI token limit uses the smaller of 128 and the configured server limit. Usage counts come from the local tokenizer, including rendered prompt markers and BOS/EOS rules. Completion counts include a sampled stop token. EOS maps to OpenAI `stop` / Anthropic `end_turn`. Token and context limits map to `length` / `max_tokens`. Context overflow before generation is an error. These local models do not have vendor model names or vendor token counts.
 
 ### Native examples and deeper control
 
@@ -518,16 +585,67 @@ The SDKs are optional **client** dependencies. They were exercised against the l
 
 The [resident CUDA matrix foundation](benchmarks/TRAINING_DEVICE_20260927.md)
 provides private persistent buffers and matrix forward/input-gradient/weight-gradient
-kernels. It is not yet connected to the training graph; the CLI and UI still use
-CPU training. Complete resident loss, backward, optimizer and recovery semantics
-remain under development.
+kernels. These now underpin complete resident graph/session execution and public
+CPU/CUDA training selection, described below.
 Inference and training compile [separate CUDA modules](benchmarks/CUDA_MODULES_20260928.md),
 so inference initialization does not compile training derivatives. The native
 training context does not load optional inference matrix libraries.
+The private device also supports [reusable scratch scopes](benchmarks/TRAINING_SCRATCH_20260928.md).
+Ending a scope invalidates its temporary handles and recycles storage in stream
+order without adding a host fence; allocations preceding the scope survive.
+Scratch scopes support repeated resident graph execution.
+Queued [finite checks](benchmarks/TRAINING_FINITE_20260928.md) can retain the
+first numerical failure in a four-byte device status across temporary-buffer
+reuse. They are private graph-building primitives, not a completed GPU trainer.
+Resident [elementwise forward/backward operations](benchmarks/TRAINING_ELEMENTWISE_20260929.md)
+now cover activations, scale, broadcast addition/multiplication and accumulating
+gradients. A composed gated branch and real TinyLlama frozen FFN match CPU
+autograd without intermediate host transfers and feeds the decoder graph below.
+Resident [RMSNorm forward and backward](benchmarks/TRAINING_NORM_20260929.md)
+adds optional trainable normalization scales and caller-owned saved inverse state.
+The real-model normalized FFN probe checks full output, input-gradient and scale-gradient parity.
+Resident [embedding forward/backward](benchmarks/TRAINING_EMBEDDING_20260929.md)
+uses immutable token maps and ordered repeated-token gradients. A real trainable
+embedding → normalized FFN component matches CPU autograd; matrix backward now
+preserves CPU F32 product/addition order, including existing gradients.
+Resident [RoPE forward/backward](benchmarks/TRAINING_ROPE_20261005.md) supports
+adjacent-pair and split-half layouts, with resident frequencies and accumulated
+input gradients. Large finite CPU training angles bypass inaccurate MinGW
+static trigonometry using the already-linked Windows CRT imports.
+Resident [causal/local attention forward/backward](benchmarks/TRAINING_ATTENTION_20261005.md)
+recomputes probabilities in bounded query tiles. It saves linear-sized
+normalization state and accumulates grouped-query gradients in CPU order.
+The real TinyLlama attention branch includes Q/K/V and output projections plus
+RoPE. Resident [masked cross-entropy, logprob and DPO](benchmarks/TRAINING_LOSS_20261006.md)
+now keep loss values, saved normalization and gradients on the device. The real
+TinyLlama vocabulary projection matches CPU autograd for CE and paired DPO
+without intermediate readbacks.
+Resident [transactional AdamW](benchmarks/TRAINING_OPTIMIZER_20261006.md) now
+stages all parameter and moment updates before committing a valid step. It
+supports global gradient clipping and a resident integer step counter. Real
+TinyLlama vocabulary-head LoRA trajectories match CPU updates; this validation
+also corrected training forward matrices to preserve CPU accumulation rules.
+The private [resident session bridge](benchmarks/TRAINING_SESSION_20261006.md)
+now leases parameters exclusively, rejects stale CPU access, and snapshots all
+four parameter arrays for portable checkpointing or an atomic handoff back to
+CPU. A fresh GPU session resumes the same accumulated training trajectory with
+byte-identical final checkpoints. Freeing an undetached session discards its GPU
+updates and retains the original CPU recovery snapshot.
+The private [resident decoder graph](benchmarks/TRAINING_GRAPH_20261007.md) now
+connects these kernels into complete CUDA forward/backward execution for dense
+LLaMA and supported imported Gemma decoders, including masked CE and paired DPO.
+Frozen packed weights upload once per session; graph construction prepares
+metadata before execution. Random-model pretraining supports portable checkpoints,
+exact fresh-session resume, evaluation and export through this private interface.
+The [public CPU/CUDA trainer](benchmarks/TRAINING_CLI_CUDA_20261008.md) exposes
+this path through `--compute cuda`, including accumulation, evaluation, safe stop,
+checkpoint/resume and export. CPU remains the default. The desktop selects CUDA
+only when its bundled trainer reports it usable; unsupported GPU requests fail
+without CPU replay. `--device-memory-mib` separately bounds the resident arena.
 
-`fyodor-train` and `include/pretraining.h` provide runnable dense LLaMA and Gemma 4 training paths. It supports randomly initialized LLaMA decoders, full-weight training, and LoRA over mapped GGUF weights. Gemma training starts from an imported checkpoint; a random Gemma factory is not implemented. Training uses the eager C autograd API in `include/training.h`; it has no Python dependency or PyTorch ABI. MoE/MTP training, multimodal encoder training, complete GPU backward, mixed precision, distributed training and large-scale streaming loaders remain unfinished.
+`fyodor-train` and `include/pretraining.h` provide runnable dense LLaMA and Gemma 4 training paths. It supports randomly initialized LLaMA decoders, full-weight training, and LoRA over mapped GGUF weights. Gemma training starts from an imported checkpoint; a random Gemma factory is not implemented. CPU training uses the eager C autograd API in `include/training.h`; CUDA uses the private recorded graph/session implementation. The trainer has no Python dependency or PyTorch ABI. MoE/MTP training, multimodal encoder training, mixed precision, distributed training and large-scale streaming loaders remain unfinished.
 
-The CLI uses persistent native C CPU workers for sufficiently large dense and
+With `--compute cpu`, the CLI uses persistent native C CPU workers for sufficiently large dense and
 mapped matrix operations. `--threads 0` (default) chooses host cores, capped at
 64; `--threads 1` is serial, and explicit counts 1–64 are supported. Windows
 auto selection counts physical cores; POSIX uses online processors. Thread
@@ -775,7 +893,7 @@ The benchmark times synthetic token-ID transformer execution. Model load, tokeni
 
 JSON includes GGUF storage-type counts, model size/shape, selected backend, actual execution mode, device weight/KV/scratch bytes, and resident-plan kernel/transfer/fence counts summed across measured repetitions. Zero device counters on CPU or legacy Vulkan mean uninstrumented/nonresident execution, not a claim of zero physical transfers. Token IDs passed as kernel parameters are not counted as buffer uploads. Weight upload and RoPE setup occur outside timing. Driver context/module overhead, GPU utilization and process RSS are not currently sampled by this executable.
 
-`NYA_CUDA_PROFILE=1` records CUDA-event timings by operation class and prints them to stderr when a plan is freed. Matrix entries additionally report storage type, rows, columns, batch size, execution path, call count, and total milliseconds. Diagnostic storage holds 63 distinct matrix shapes plus an explicit overflow bucket; allocation failure retains the aggregate profile. A `vendor-gemm` entry includes weight expansion and all internal chunks, not one vendor kernel. Counts and timings include warmup and untimed prefix preparation. Profiling disables executable graphs and adds timing overhead, including possible host submission gaps; profile results must not be presented as normal throughput. No matrix contents or tensor names are logged. `NYA_CPU_PROFILE=1` prints coarse prefill wall-clock totals for projections and attention/RoPE. The [benchmark index](benchmarks/README.md) links the historical stages and the latest [training/export validation and matched inference baseline](benchmarks/TRAINING_20260923.md).
+`NYA_CUDA_PROFILE=1` records CUDA-event timings by operation class and prints them to stderr when a plan is freed. Attention entries additionally report layer index, head width, query/KV head counts, sliding window, kernel count, and milliseconds for the selected batches. Split attention includes its combine kernel. These entries are not separated by batch size. Matrix entries additionally report storage type, rows, columns, batch size, execution path, call count, and total milliseconds. Diagnostic storage holds 63 distinct matrix shapes plus an explicit overflow bucket; allocation failure retains the aggregate profile. A `vendor-gemm` entry includes weight expansion and all internal chunks, not one vendor kernel. A `gate-up-q4` entry includes both projections and their activation (SiLU or Gemma GELU), counted once per layer; its operation count is therefore half the former pair of dot calls. By default counts and timings include warmup and untimed prefix preparation. With profiling enabled, `NYA_CUDA_PROFILE_FROM=N` records only batches whose starting absolute token position is at least N; earlier batches are excluded in full, including any batch crossing N. Set it to the `--context` prefix length and use `--warmup 0` to isolate decode. Resets reapply the same position filter; the final scope line reports completed profiled batches and tokens. Invalid or overflowing values disable profiling with a diagnostic and preserve normal execution. Profiling disables executable graphs and adds timing overhead, including possible host submission gaps; profile results must not be presented as normal throughput. No matrix contents or tensor names are logged. `NYA_CPU_PROFILE=1` prints coarse prefill wall-clock totals for projections and attention/RoPE. The [benchmark index](benchmarks/README.md) links the historical stages and the latest [training/export validation and matched inference baseline](benchmarks/TRAINING_20260923.md).
 
 ### Historical Stage 2 performance and verification
 
@@ -811,3 +929,89 @@ Pageable CUDA uploads now have an explicit copy-stream dependency before the non
 Current passing checks: CPU C17 21/21; CUDA+Vulkan C17 34/34; ASan+UBSan 21/21; standalone C23+ONNX Runtime 22/22; physically CUDA-free CPU 21/21 and Vulkan 24/24; live HTTP/process checks 36/36. New tests cover tile/K tails, all finite F16/BF16 encodings, double-precision attention/quantized-dot oracles, scratch resize/reuse and overflow rejection. Supplied Gemma 12B logits passed prefixes 8/7/6 on CPU and CUDA, with worst scaled error 0.000813 against the unchanged 0.001 bound. TinyLlama 65/64/63 and synthetic 1024/1023/1022 cache checks also passed. Existing independent Gemma, speculative/MTP, multimodal, finite-difference gradient, optimizer, checkpoint and export tests remain in the suite. No sanitizer findings occurred in the exercised paths; this is not proof that all UB is absent.
 
 Performance remains below llama.cpp. Final profiles attribute 87% of CUDA pp512 kernel time and 63% of CPU prefill wall time to projections. The next substantial steps are numerically validated tensor-core operand packing, cache-blocked CPU weight panels/quantized activation kernels, stable device request metadata for reusable decode graphs, and tiled online-softmax attention/F16 KV. The attempted TF32 path was not shipped: its fast form failed numerical checks, and its corrected form was slower. General buffer/op scheduling, continuous batching, resident PLE/MoE/MTP/multimodal/Vulkan execution and deliberate per-layer hybrid offload remain incomplete. Oversized dense CUDA plans use whole CPU reference execution; the 2048 cached-tensor entry bound remains. Training/autograd stays on its independent CPU reference graph.
+
+Experimental CUDA wide value reduction is compiled with `-DNYA_ENABLE_WIDE_VALUE=ON` and selected with `NYA_CUDA_WIDE_VALUE=1`. It processes sixteen output columns per lane while preserving the native accumulation order. It applies to single-token decode with head widths 256/512 in the existing long-context graph topology; other shapes and prefill retain their existing dispatch. The source lives in `optcpp/attention/wide_value16.cu`; removing `optcpp` gracefully omits this feature even when requested. Both build and runtime options default off. This is an original Fyodor kernel, not an implementation of upstream FlashAttention-4.
+
+The independent `NYA_CUDA_MTP_WIDE_VALUE=1` opt-in also selects unsplit wide-value
+attention for borrowed MTP prefixes above 256 with widths 256/512 when the target
+plan already enables wide-value kernels. Real Gemma linear/ring KV tests match
+the native result bitwise and pass float64 checks and CUDA memcheck. Full-generation
+performance remains unproven; see [borrowed-attention evidence](benchmarks/mtp-borrow-wide-20261113/README.md).
+
+`NYA_CUDA_WIDE_BATCH=1` additionally enables unsplit wide-value attention for
+verification batches exactly 2/4 at positions >=256 with widths 256/512. It is
+captured at plan creation, defaults off, and requires the existing wide-value
+build/runtime options. [Batched-attention
+validation](benchmarks/wide-batch-20261113/README.md) covers native/float64 kernel
+parity, real Gemma logits and C17/C23 reset/rewind tests. Diagnostic 8K generation
+improves 15.1%/11.4% for MTP windows 2/4, respectively, but still trails ordinary
+decode and does not establish a new accepted llama.cpp score.
+
+`NYA_ENABLE_WIDE_BATCH_SPLIT=ON` builds optional per-query split attention;
+`NYA_CUDA_WIDE_BATCH_SPLIT=1` enables it alongside the wide-value/batch options.
+Both default off, and `NYA_CUDA_SPLIT_ATTENTION=0` disables it. Batch two uses
+four partitions for eligible wide attention at positions >=256. Batch four
+uses them only for full attention of width 512 at positions >=8192; smaller
+or sliding batch-four workloads retain unsplit dispatch because measurements
+did not show a consistent benefit. Partial storage is budgeted before admission
+and reduced with the admitted batch limit. Missing optional sources preserve
+the existing path. See [split-attention evidence](benchmarks/wide-batch-split-20261114/README.md).
+
+`NYA_ENABLE_ALIGNED_PREFIX=ON` and `NYA_CUDA_ALIGNED_PREFIX=1` add an experimental
+serial-aligned prefix path for the tested dense Gemma 12B geometry. Both default
+off. It requires portable-attention/FDPP, wide-value/batched-split, and small-batch
+weight-reuse components, with their runtime switches enabled and FDPP set to
+`short`. Prefix projections use serial-order reductions and attention chunks
+stop at position 256. Single-token decoding and existing narrow verification
+matrix kernels remain selected as before. Per-query partials are checked and
+budgeted before admission; plans of capacity <=256, other geometries and missing
+dependencies retain existing execution. This addresses observed prefix drift,
+not a demonstrated decode speedup. See [integration validation and remaining
+gates](benchmarks/aligned-prefix-runtime-20261114/README.md).
+
+`NYA_GENERATION_PROFILE=1` reports generation-loop wall time and separate
+monotonic start/end timestamps for matching external GPU activity evidence.
+Windows records use QPC. Zero-duration or invalid clock readings are marked
+invalid; profiling output does not certify benchmark cleanliness. See the
+[interval validation](benchmarks/gpu-monitor-20261114/README.md).
+
+Optional `NYA_ENABLE_SMALL_BATCH_REUSE=ON` plus `NYA_CUDA_SMALL_BATCH_REUSE=1`
+reuses quantized weights across Q4_K/Q6_K batches exactly 2/4. Both default off;
+other shapes and physically absent optional sources preserve fallback behavior.
+[Correctness and generation evidence](benchmarks/small-batch-reuse-20261113/README.md)
+shows diagnostic batched-MTP improvements, still below ordinary generation.
+
+The internal native session interface now provides `nya_llm_session_verify` for all-position logits with explicit output capacity. CUDA batches transformer work and reuses its existing single-position output scratch; other providers fall back to serial session execution. Invalid input does not advance the session; execution failure invalidates it until reset and partial output must be discarded. This is an API foundation, not yet an accelerated MTP generation path. See [verification validation](benchmarks/gemma4-batch-verify-20261113/README.md) and the [MTP execution audit](docs/gemma4-mtp-execution-audit.md).
+
+### Experimental standalone speculative batching
+
+`NYA_SPECULATIVE_BATCH=1` enables CUDA all-position verification for compatible
+standalone drafts and bridged MTP assistants, with explicit rejection rewind and bounded ring retention.
+Other providers retain serial verification; MTP requires the resident-target bridge below. Default is off:
+current TinyLlama diagnostics regress with small-batch quantized GEMM. See
+[correctness tests and profiling evidence](benchmarks/speculative-batch-20261113/README.md).
+This does not implement a fully resident Gemma assistant or establish a decode speedup.
+
+The optional `NYA_ENABLE_SMALL_BATCH=ON` build and `NYA_CUDA_SMALL_BATCH=1`
+runtime setting replace padded narrow CUDA GEMM with native row-dot grids for
+2..8 inputs. [Current correctness and diagnostic timing](benchmarks/small-batch-dot-20261113/README.md)
+show the standalone verifier regression removed on TinyLlama. Both switches
+remain opt-in; a fully resident Gemma assistant and accepted decode speedup are still pending.
+
+### Experimental Gemma MTP resident target
+
+`NYA_MTP_RESIDENT_TARGET=1` keeps the CUDA target and its KV cache resident while
+the existing assistant transfers hidden/query/result vectors. Combine with
+`NYA_SPECULATIVE_BATCH=1` for batched target verification, and optionally the
+small-batch kernel described above. Default remains the host path; the assistant
+is not fully resident. [Validation and limits](benchmarks/mtp-resident-target-20261113/README.md)
+include real Gemma/assistant greedy parity across the sliding-window boundary.
+No MTP throughput gain has been accepted yet.
+
+Greedy speculative decoding now rejects a first proposal that disagrees with
+the already-available target choice before drafting more tokens or verifying
+that batch. This applies to standalone drafts and MTP; sampled decoding is
+unchanged. Set `NYA_SPECULATIVE_EARLY_REJECT=0` to restore the previous path for
+matched diagnostics. [Validation and measurements](benchmarks/mtp-early-reject-20261113/README.md)
+show 8.6-11.2% diagnostic improvements in batched Gemma MTP at short/8K contexts,
+while MTP still trails ordinary decode. This changes no accepted llama.cpp score.

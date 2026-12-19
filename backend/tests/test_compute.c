@@ -37,11 +37,15 @@ static int check_matvec(nya_compute_context *context, size_t rows, size_t column
        fixtures whose widths are necessarily multiples of 32 or 256. */
     if (strcmp(nya_compute_name(context),"vulkan")) {
         for (size_t i = 0; i < columns*33; ++i) input[i] = (float)((int)((i*3+i/columns)%13)-6)/7;
-        if (nya_compute_matmul_typed(context,weights,rows,columns,0,input,output,33)) goto done;
-        for (size_t token = 0; token < 33; ++token) for (size_t row = 0; row < rows; ++row) {
-            double expected = 0;
-            for (size_t col = 0; col < columns; ++col) expected += (double)weights[row*columns+col]*input[token*columns+col];
-            if (!isfinite(output[token*rows+row]) || fabs(output[token*rows+row]-expected) > 0.0001*(1+fabs(expected))) goto done;
+        const size_t batches[]={2,3,4,8,9,33};
+        for(size_t bi=0;bi<sizeof(batches)/sizeof(batches[0]);++bi) {
+            size_t batch=batches[bi];
+            if (nya_compute_matmul_typed(context,weights,rows,columns,0,input,output,batch)) goto done;
+            for (size_t token = 0; token < batch; ++token) for (size_t row = 0; row < rows; ++row) {
+                double expected = 0;
+                for (size_t col = 0; col < columns; ++col) expected += (double)weights[row*columns+col]*input[token*columns+col];
+                if (!isfinite(output[token*rows+row]) || fabs(output[token*rows+row]-expected) > 0.0001*(1+fabs(expected))) goto done;
+            }
         }
     }
     result = 0;
@@ -81,8 +85,43 @@ done:
     return result;
 }
 
+static int check_backend_status(void)
+{
+    nya_compute_open_status status;
+    if (nya_compute_create_for_status("unknown", &status) ||
+        status != NYA_COMPUTE_OPEN_UNKNOWN_PROVIDER ||
+        nya_compute_backend_features("unknown") || nya_compute_backend_features(NULL))
+        return -1;
+
+    const char *optional[] = {"cuda", "vulkan", "rocm", "mlx"};
+    for (size_t i = 0; i < sizeof(optional) / sizeof(optional[0]); ++i) {
+        const char *name = optional[i];
+        if (!nya_compute_backend_known(name)) return -1;
+        if (nya_compute_backend_compiled(name)) {
+            if (!(nya_compute_backend_features(name) & NYA_COMPUTE_MATVEC)) return -1;
+        } else if (nya_compute_create_for_status(name, &status) ||
+                   status != NYA_COMPUTE_OPEN_NOT_COMPILED ||
+                   nya_compute_backend_features(name)) {
+            return -1;
+        }
+    }
+
+    const unsigned cpu_features = NYA_COMPUTE_MATVEC | NYA_COMPUTE_MATMUL |
+        NYA_COMPUTE_QUANTIZED | NYA_COMPUTE_ATTENTION;
+    nya_compute_context *cpu = nya_compute_create_for_status(NULL, &status);
+    int good = cpu && status == NYA_COMPUTE_OPEN_READY &&
+        !strcmp(nya_compute_name(cpu), "cpu") &&
+        nya_compute_backend_features("cpu") == cpu_features;
+    nya_compute_free(cpu);
+    return good ? 0 : -1;
+}
+
 int main(int argc, char **argv)
 {
+    if (check_backend_status()) {
+        fputs("compute: provider status contract failed\n", stderr);
+        return 1;
+    }
     nya_compute_context *context = nya_compute_create();
     float value = 1.0f;
     int require_vulkan = argc == 2 && strcmp(argv[1], "--vulkan") == 0;

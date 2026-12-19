@@ -54,17 +54,19 @@ static int nya_handle_model_compute(nya_socket client, nya_server *server, const
         return nya_http_send_error(server,client,found ? 409 : 404,found ? "Conflict" : "Not Found",
             "compute_unavailable","Select a loaded native text model, MTP assistant, or Unified projector.",origin);
     }
-    /* A failed accelerator reports CPU fallback, but still owns its cache.
-       An explicit CPU selection must replace that failed context and release
-       its resources rather than treating the fallback name as an active CPU. */
-    if (strcmp(nya_compute_name(context->compute),provider) != 0 ||
-        (context->compute && !nya_compute_capabilities(context->compute))) {
-        nya_compute_context *next = nya_compute_create_for(provider);
-        if (strcmp(nya_compute_name(next),provider) != 0) {
-            nya_compute_free(next);
+    /* A CPU fallback name can also denote a missing or failed context. */
+    if (!context->compute || !nya_compute_capabilities(context->compute) ||
+        strcmp(nya_compute_name(context->compute), provider) != 0) {
+        nya_compute_open_status status;
+        nya_compute_context *next = nya_compute_create_for_status(provider, &status);
+        if (!next) {
+            const char *message = "Provider initialization failed. Check the GPU driver and optional runtime libraries. The current provider was retained.";
+            if (status == NYA_COMPUTE_OPEN_NOT_COMPILED)
+                message = "Provider was omitted from this build. The current provider was retained.";
+            else if (status == NYA_COMPUTE_OPEN_NO_MEMORY)
+                message = "Could not allocate the provider context. The current provider was retained.";
             nya_server_execution_unlock(server);
-            return nya_http_send_error(server,client,409,"Conflict","compute_unavailable",
-                "Provider initialization failed. Check compiled support, GPU driver and optional runtime libraries. The current provider was retained.",origin);
+            return nya_http_send_error(server,client,409,"Conflict","compute_unavailable",message,origin);
         }
         nya_compute_context *previous = context->compute;
         context->compute = next;

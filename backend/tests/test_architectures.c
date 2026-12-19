@@ -579,15 +579,41 @@ int main(int argc, char **argv)
         memset(assistant->tokenizer.stop_tokens, 0, 8);
         request.prompt = "a"; request.max_tokens = 12; request.max_output_bytes = 2048; request.top_p = 1.0f;
         if (nya_llm_generate(target, &request, &expected, error, sizeof(error)) != 0) return 1;
+        if (getenv("NYA_TEST_PAGED_MTP")) {
+#ifdef _WIN32
+            if (_putenv_s("NYA_PAGE_SIZE", "16")) return 1;
+#else
+            if (setenv("NYA_PAGE_SIZE", "16", 1)) return 1;
+#endif
+        }
         for (size_t window = 1; window <= 8; ++window) {
             request.speculative_tokens = window;
             if (nya_llm_generate_draft(target, assistant, &request, &actual, error, sizeof(error)) != 0 ||
                 actual.generated_tokens != expected.generated_tokens || strcmp(actual.text, expected.text) != 0 || actual.draft_tokens == 0) {
                 fprintf(stderr, "MTP verification/rollback: %s\n", error); return 1;
             }
+            if (getenv("NYA_TEST_PAGED_MTP") && window > 1 &&
+                (!actual.metrics.verification_batches || !actual.metrics.paged_attention_calls)) {
+                fprintf(stderr, "Missing CPU paged MTP dispatch\n"); return 1;
+            }
             free(actual.text);
         }
         free(expected.text);
+        if(getenv("NYA_TEST_MTP_COMPARE")) {
+            nya_llm_context host_target=*target,host_assistant=*assistant;
+            host_target.compute=NULL;host_assistant.compute=NULL;
+            request.temperature=.7f;request.top_k=4;request.speculative_tokens=4;
+            for(request.seed=1;request.seed<=16;++request.seed) {
+                if(nya_llm_generate_draft(&host_target,&host_assistant,&request,&expected,error,sizeof(error)) ||
+                   nya_llm_generate_draft(target,assistant,&request,&actual,error,sizeof(error)) ||
+                   strcmp(expected.text,actual.text) || expected.generated_tokens!=actual.generated_tokens ||
+                   expected.accepted_draft_tokens!=actual.accepted_draft_tokens || expected.stop_reason!=actual.stop_reason) {
+                    fprintf(stderr,"MTP host/bridge sampled parity: %s\n",error);return 1;
+                }
+                free(expected.text);free(actual.text);
+            }
+            request.temperature=0;request.top_k=0;
+        }
         assistant->tokenizer.types[3] = 3;
         if (!nya_llm_tokenizers_match(&target->tokenizer, &assistant->tokenizer, 1) ||
             nya_llm_tokenizers_match(&target->tokenizer, &assistant->tokenizer, 0)) return 1;

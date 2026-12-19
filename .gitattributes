@@ -1,4 +1,13 @@
 # Preserve the exact bytes of measured results and diagnostic transcripts.
+backend/training/tensorflow-wsl.sh text eol=lf
+# The integration manifest and benchmark records pin these exact bytes.
+integration/llama/fyodor.patch -text whitespace=-blank-at-eol
+integration/llama/parity_driver.cpp -text whitespace=cr-at-eol,-blank-at-eof
+# Keep the vendored amalgamation byte-identical to its upstream archive.
+backend/vendor/sqlite/sqlite3.c -text whitespace=-blank-at-eol
+backend/vendor/sqlite/sqlite3.h -text
+themes/vendor/catppuccin.json -text
+themes/vendor/CATPPUCCIN-LICENSE -text
 # Long raw logs remain readable as files without producing noisy textual diffs.
 backend/benchmarks/**/*.json -text whitespace=cr-at-eol
 backend/benchmarks/**/*.log -text -diff
@@ -18,3 +27,161 @@ backend/benchmarks/inference-matrix-profile-20260926/**/processes*.txt -text -di
 backend/benchmarks/inference-long-dot-20260926/**/processes*.txt -text -diff
 backend/benchmarks/training-device-20260927/**/processes*.txt -text -diff
 backend/benchmarks/cuda-modules-20260927/**/processes*.txt -text -diff
+backend/benchmarks/score-refresh-20261012/**/processes*.txt -text -diff
+backend/benchmarks/score-refresh-20261012/processes*.txt -text -diff
+backend/benchmarks/score-refresh-20261012/training/corpus.txt -text whitespace=-blank-at-eol
+backend/benchmarks/score-refresh-20261012/training/*.csv -text
+backend/benchmarks/inference-prefill-paths-20261012/**/processes*.txt -text -diff
+backend/benchmarks/decode-focus-20261012/**/processes*.txt -text -diff
+
+backend/benchmarks/decode-gatepair-20261012/**/processes*.txt -text -diff
+backend/benchmarks/decode-gatepair-20261012/**/contaminated-processes.txt -text -diff
+backend/benchmarks/decode-workgroups-20261014/**/processes*.txt -text -diff
+backend/benchmarks/decode-workgroups-20261014/processes*.txt -text -diff
+backend/benchmarks/decode-wide-loads-20261014/**/processes*.txt -text -diff
+backend/benchmarks/decode-dot-metadata-20261014/**/processes*.txt -text -diff
+backend/benchmarks/decode-next-profile-20261015/**/processes*.txt -text -diff
+backend/benchmarks/decode-unroll-runtime-20261015/**/processes*.txt -text -diff
+backend/benchmarks/decode-dot-unroll-20261015/**/processes*.txt -text -diff
+backend/benchmarks/decode-q6-loads-20261015/**/processes*.txt -text -diff
+backend/benchmarks/decode-halfword-runtime-20261015/**/processes*.txt -text -diff
+backend/benchmarks/decode-registers-20261015/**/processes*.txt -text -diff
+backend/benchmarks/decode-norm-cache-20261015/**/processes*.txt -text -diff
+
+backend/benchmarks/decode-qkv-20261015/**/processes*.txt -text -diff
+
+backend/benchmarks/decode-residual-20261016/**/processes*.txt -text -diff
+backend/benchmarks/decode-rope-pair-20261016/**/processes*.txt -text -diff
+backend/benchmarks/decode-dot-occupancy-20261016/**/processes*.txt -text -diff
+
+backend/benchmarks/flash-decoding-pp-20261016/**/processes*.txt -text -diff
+backend/benchmarks/portable-attention-20261016/**/processes*.txt -text -diff
+backend/benchmarks/decode-load-policy-20261016/**/processes*.txt -text -diff
+
+backend/benchmarks/fdpp-coalesced-20261016/**/processes*.txt -text -diff
+
+backend/benchmarks/fdpp-pipeline-20261016/**/processes*.txt -text -diff
+backend/benchmarks/fdpp-direct-20261017/**/processes*.txt -text -diff
+backend/benchmarks/fdpp-partitions-20261017/**/processes*.txt -text -diff
+backend/benchmarks/fdpp-native-pair-20261017/**/processes*.txt -text -diff
+backend/benchmarks/decode-packed-load-20261026/**/processes*.txt -text -diff
+backend/benchmarks/mtp-joint-base-20261114/run_fixture_cpu_v1.py -text
+backend/benchmarks/mtp-joint-base*/**/*.stderr -text -diff
+backend/benchmarks/gpu-memory-budget-20261114/** -text whitespace=cr-at-eol
+backend/benchmarks/gpu-transfer-attribution-20261114/controls/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/long-correctness/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/edge-fixture-*/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/edge-memcheck-*/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/monitored-*/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/run_monitored.py -text
+backend/benchmarks/mtp-cost-20261113/run.py -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/run_model_memcheck.py -text
+backend/benchmarks/mtp-joint-base-v2-20261114/model-memcheck-*/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/run_reference.py -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/reference-*/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/reference-*/*.stderr -diff
+backend/benchmarks/gpu-residency-controls-20261114/controls/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/llama_guarded.c -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-base-v2-20261114/build_guarded_reference.py -text whitespace=cr-at-eol
+backend/benchmarks/joint-decode-profile-20261114/** -text whitespace=cr-at-eol
+
+backend/benchmarks/integer-launch-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/integer_launch.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/linux-removal-20261114/** -text whitespace=cr-at-eol
+backend/benchmarks/linux-asan-20261114/** -text whitespace=cr-at-eol
+backend/benchmarks/interleave-pair-20261114/** -text whitespace=cr-at-eol
+backend/benchmarks/logit-readback-20261114/** -text whitespace=cr-at-eol
+backend/benchmarks/interleaved-byte-integer-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/interleaved_byte_integer.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/raw-pdh-20261114/** -text whitespace=cr-at-eol
+
+backend/benchmarks/integer-metadata-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/integer_metadata.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/llama-q4-metadata-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/llama_q4_metadata.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/integer-metadata-bound4-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/integer_metadata_bound4.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/batch-graph-request-20261114/** -text whitespace=cr-at-eol
+optcpp/graph/batch_request.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/batch-graphs-20261114/** -text whitespace=cr-at-eol
+
+backend/benchmarks/gpu-active-residency-20261114/** -text whitespace=cr-at-eol
+
+backend/benchmarks/integer-shared-input-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/integer_shared_input.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/integer-metadata-unroll2-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/integer_metadata_unroll2.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/q4-instruction-audit-20261114/** -text whitespace=cr-at-eol
+backend/benchmarks/integer-metadata-index32-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/integer_metadata_index32.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/current-decode-profile-20261114/** -text whitespace=cr-at-eol
+backend/benchmarks/norm-interleave-20261114/** -text whitespace=cr-at-eol
+optcpp/norm/interleaved.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/qkv-input-reuse-20261114/** -text whitespace=cr-at-eol
+
+backend/benchmarks/q4-tf32-three-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/q4_tf32_three.cu -text whitespace=cr-at-eol
+optcpp/matvec/q4_tf32_three_hoisted.cu -text whitespace=cr-at-eol
+backend/benchmarks/q4-tf32-chunked-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/q4_tf32_chunked.cu -text whitespace=cr-at-eol
+backend/benchmarks/q4-tf32-split-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/q4_tf32_split.cu -text whitespace=cr-at-eol
+backend/benchmarks/q4-pair-rows-20261114/** -text whitespace=cr-at-eol
+optcpp/matvec/q4_pair_rows.cu -text whitespace=cr-at-eol
+backend/benchmarks/model-pair-rows-20261114/** -text whitespace=cr-at-eol
+
+backend/benchmarks/gpu-observer-control-20261114/** -text whitespace=cr-at-eol
+
+optcpp/matvec/q6_pair_rows_four.cu -text whitespace=cr-at-eol
+backend/benchmarks/q6-pair-four-20261114/** -text whitespace=cr-at-eol
+
+backend/benchmarks/model-q6-pair-20261114/** -text whitespace=cr-at-eol
+backend/benchmarks/pdh-raw-diagnostic-20261114/** -text whitespace=cr-at-eol
+
+backend/benchmarks/q4-quad-rows-20261115/** -text whitespace=cr-at-eol
+optcpp/matvec/q4_quad_rows.cu -text whitespace=cr-at-eol
+
+backend/benchmarks/model-q4-quad-20261115/** -text whitespace=cr-at-eol
+
+backend/benchmarks/q4-residual-q8-screen-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/mtp-joint-one-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/tui-validation-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/q4-batch-gate-20261115/** -text whitespace=cr-at-eol
+optcpp/matvec/q4_batch_gate.cu -text whitespace=cr-at-eol
+backend/benchmarks/tui-rate-20261115/** -text whitespace=cr-at-eol
+
+backend/benchmarks/model-q4-batch-gate-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/q4-batch-gate-20261115/common_pair.py -text
+backend/benchmarks/q4-batch-gate-20261115/probe_pair.py -text
+backend/benchmarks/q4-batch-gate-20261115/timing-pair.json -text
+
+backend/benchmarks/tui-learning-chart-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/pdh-recovery-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/attention-query-cache-20261115/** -text whitespace=cr-at-eol
+optcpp/attention/wide_batch_cached_query.cu -text whitespace=cr-at-eol
+backend/benchmarks/model-attention-query-cache-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/attention-query-resources-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/lifecycle-verbose-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/gpu-coverage-explain-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/lifecycle-progress-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/sanitizer-filter-probe-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/sanitizer-kernel-overhead-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/model-compile-time-memcheck-20261115/** -text whitespace=cr-at-eol
+backend/benchmarks/sanitizer-kernel-overhead-20261115/*Fault*.stdout -text whitespace=-blank-at-eol,cr-at-eol
+backend/benchmarks/q4-pair-unroll-20261115/** -text whitespace=cr-at-eol
+optcpp/matvec/q4_pair_unroll2.cu -text whitespace=cr-at-eol
+optcpp/matvec/q4_pair_unroll3.cu -text whitespace=cr-at-eol
+backend/benchmarks/q4-pair-unroll-20261115/*.sass -text whitespace=-blank-at-eof,cr-at-eol
+backend/benchmarks/q4-pair-header-20261130/** -text whitespace=cr-at-eol
+backend/benchmarks/q4-pair-header-20261130/*.sass -text whitespace=-blank-at-eof,cr-at-eol
+optcpp/matvec/q4_pair_header.cu -text

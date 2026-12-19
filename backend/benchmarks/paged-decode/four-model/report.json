@@ -1,0 +1,84 @@
+{
+  "model": "Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf",
+  "mode": "hardware",
+  "protocol": "four-model-mtp-1",
+  "configs": {
+    "llama.cpp + MTP": {
+      "kv": "f16"
+    },
+    "Fyodor + MTP": {
+      "kv": "f16"
+    }
+  },
+  "summary": [
+    {
+      "config": "llama.cpp + MTP",
+      "workload": "prose",
+      "size": 65536,
+      "trials": 5,
+      "median": 4.816091343794461,
+      "p95_ms": 573.65,
+      "peak_rss_bytes": 16663179264,
+      "status": "FAIL",
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "Fyodor + MTP",
+      "workload": "prose",
+      "size": 65536,
+      "trials": 5,
+      "median": 6.415584577666452,
+      "p95_ms": 458.778,
+      "peak_rss_bytes": 16663281664,
+      "status": "FAIL",
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "llama.cpp + MTP",
+      "workload": "code",
+      "size": 65536,
+      "trials": 5,
+      "median": 4.839877977979519,
+      "p95_ms": 573.437,
+      "peak_rss_bytes": 16663179264,
+      "status": "FAIL",
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "Fyodor + MTP",
+      "workload": "code",
+      "size": 65536,
+      "trials": 5,
+      "median": 6.391664550364063,
+      "p95_ms": 450.137,
+      "peak_rss_bytes": 16663281664,
+      "status": "FAIL",
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "llama.cpp + MTP",
+      "workload": "retrieval",
+      "size": 65536,
+      "trials": 5,
+      "median": 6.4341816705520785,
+      "p95_ms": 575.844,
+      "peak_rss_bytes": 16663179264,
+      "status": "FAIL",
+      "reason": "Median below 30 tok/s"
+    },
+    {
+      "config": "Fyodor + MTP",
+      "workload": "retrieval",
+      "size": 65536,
+      "trials": 5,
+      "median": 8.50367873792652,
+      "p95_ms": 448.518,
+      "peak_rss_bytes": 16663281664,
+      "status": "FAIL",
+      "reason": "Median below 30 tok/s"
+    }
+  ],
+  "blockers": [],
+  "baseline_parity": true,
+  "screened": true
+}

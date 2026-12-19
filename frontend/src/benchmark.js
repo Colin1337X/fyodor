@@ -20,6 +20,9 @@ export function parseBenchmark(text) {
   if (data.device_memory_after !== undefined) {
     if (!data.device_memory_after || !['weights_bytes','kv_bytes','scratch_bytes'].every(key=>Number.isSafeInteger(data.device_memory_after[key]) && data.device_memory_after[key]>=0)) throw new Error('Invalid final device memory.');
   }
+  delete data.diagnostic;
+  delete data.matrix;
+  delete data.p95;
   return data;
 }
 function providerLabel(d) {
@@ -33,8 +36,6 @@ function memoryLabel(d) {
   return `<p class="muted">Device allocations: ${fields.map(([key,label])=>`${label} ${(d[key]/1048576).toFixed(1)} MiB`).join(' · ')}</p>`;
 }
 export function benchmarkMarkup(records) {
-  return `<div class="workspace-view benchmark-view"><section class="workspace-intro"><div><label class="eyebrow">MEASURE</label><h1>Benchmarks</h1><p>Inspect measured inference throughput from fyodor-bench.</p></div><label class="secondary file-button">Import result<input id="benchmark-file" type="file" accept=".json" hidden></label></section>
-    <section class="panel"><h2>Run on your machine</h2><pre>fyodor-bench -m model.gguf -b cuda -p 512 -n 128 -r 3 --warmup 1 --json</pre><p class="muted">Run the CLI, save its JSON output, then import it here. Model loading and tokenization are excluded. Compare matching models, batches, context, thread counts and KV precision.</p></section>
-    ${records.map(d => `<section class="panel benchmark-result"><header><div><label>${esc(d.backend.toUpperCase())} · ${esc(d.execution || d.engine || '')}</label><h2>${esc(d.model.split(/[\\/]/).pop())}</h2></div><span class="provider-tag">${esc(d.repetitions)} repetitions</span></header><p class="muted">${esc(d.machine || 'Machine not reported')} · batch ${esc(d.prefill_batch ?? d.batch ?? 'not reported')} · ${esc(d.kv_type || 'f32')} KV · ${esc(providerLabel(d))}</p>${memoryLabel(d)}<div class="table-scroll"><table><thead><tr><th>Workload</th><th>Tokens/s</th><th>Std. dev.</th><th>ms/token</th><th>Prefix</th></tr></thead><tbody>${d.results.map(r => `<tr><td>${esc(r.test)}</td><td>${r.tokens_per_second.toFixed(2)}</td><td>± ${r.stddev.toFixed(2)}</td><td>${r.ms_per_token.toFixed(3)}</td><td>${esc(r.prefix_tokens || 0)}</td></tr>`).join('')}</tbody></table></div></section>`).join('')}
-    ${records.length ? '' : '<p class="quiet-empty">No measurements imported. Results stay in this window.</p>'}</div>`;
+  return `    ${records.map(d => `<section class="panel benchmark-result"><header><div><label>${esc(d.backend.toUpperCase())} · ${esc(d.execution || d.engine || '')}</label><h2>${esc(d.model.split(/[\\/]/).pop())}</h2></div><span class="provider-tag">${esc(d.repetitions)} repetitions</span></header><p class="muted">${esc(d.machine || 'Machine not reported')} · batch ${esc(d.prefill_batch ?? d.batch ?? 'not reported')} · ${esc(d.kv_type || 'f32')} KV · ${esc(providerLabel(d))}</p>${memoryLabel(d)}<div class="table-scroll"><table><thead><tr><th>Workload</th><th>Tokens/s</th><th>Std. dev.</th><th>ms/token</th><th>Prefix</th></tr></thead><tbody>${d.results.map(r => `<tr><td>${esc(r.test)}</td><td>${r.tokens_per_second.toFixed(2)}</td><td>± ${r.stddev.toFixed(2)}</td><td>${r.ms_per_token.toFixed(3)}</td><td>${esc(r.prefix_tokens || 0)}</td></tr>`).join('')}</tbody></table></div></section>`).join('')}
+    ${records.length ? '' : '<p class="quiet-empty">No measurements imported. Results stay in this window.</p>'}`;
 }

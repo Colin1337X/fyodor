@@ -2,9 +2,10 @@
    accepts textual deltas: tool calls need the separate non-streaming agent path.
    Bound unfinished records and accumulated output to avoid an unbounded DOM or
    buffer when a remote endpoint misbehaves. */
-export async function readCompletionStream(response, onUpdate) {
+export async function readCompletionStream(response, onUpdate, {native=false}={}) {
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let pending = '', text = '', usage = null, finished = false, ended = false;
+  const stats = {};
   const record = raw => {
     const data = raw.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n').trim();
     if (!data) return;
@@ -12,6 +13,16 @@ export async function readCompletionStream(response, onUpdate) {
     const item = JSON.parse(data);
     if (item.error) throw new Error(item.error.message || 'Streaming endpoint error.');
     if (item.usage) usage = item.usage;
+    if (native && item.usage) {
+      if (item.metrics && typeof item.metrics === 'object' && !Array.isArray(item.metrics))
+        stats.metrics = item.metrics;
+      for (const field of ['seed','draft_tokens','accepted_draft_tokens','target_steps']) {
+        if (Number.isSafeInteger(item[field]) && item[field] >= 0) stats[field] = item[field];
+      }
+      if (Number.isSafeInteger(item.usage.prompt_tokens) && item.usage.prompt_tokens >= 0)
+        stats.prompt_tokens = item.usage.prompt_tokens;
+      if (typeof item.stop_reason === 'string') stats.stop_reason = item.stop_reason.slice(0,64);
+    }
     const choice = item.choices?.[0];
     if (choice?.delta?.tool_calls) throw new Error('Streaming tool calls are unsupported; enable Agent mode for tools.');
     const delta = choice?.delta?.content ?? choice?.text;
@@ -36,8 +47,8 @@ export async function readCompletionStream(response, onUpdate) {
       if (pending.length > 1_000_000) throw new Error('Streaming event exceeds the size limit.');
       if (done) { if (pending.trim() && !ended) record(pending); break; }
     }
-    if (!ended && !finished) throw new Error('Stream ended before completion.');
-    return {text, tokens:Number.isFinite(usage?.completion_tokens) ? usage.completion_tokens : 0};
+    if (native ? !finished || !ended : !ended && !finished) throw new Error('Stream ended before completion.');
+    return {text, tokens:Number.isSafeInteger(usage?.completion_tokens) && usage.completion_tokens>=0 ? usage.completion_tokens : 0, ...stats};
   } finally {
     try { await reader.cancel(); } catch {}
     reader.releaseLock();

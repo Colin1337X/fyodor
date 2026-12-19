@@ -1,0 +1,11 @@
+# Coverage rejection explanation
+
+Run `python -B backend/benchmarks/gpu-coverage-explain-20261115/explain.py` from the repository root. This reads the retained paired long diagnostic results and their original coverage audits. It does not collect GPU telemetry or change any acceptance rule.
+
+The report separates capture-wide collector errors, error calls overlapping a measured interval, requested-stop records, retained collector failure flags, and unattributed PIDs. Both captures contain 12 decode intervals. None overlaps a recorded failed collector call, although the original auditor reports a collector error for every interval because it checks the entire capture. Both have requested-stop end records; the original termination label conflates a retained failure flag with unsuccessful stopping. PID 4 is the sole unattributed PID in these audits.
+
+These findings do not prove that the intervals have complete valid samples, that System activity is unrelated to the benchmark, or that measurements are uncontaminated. In particular, counter errors can affect subsequent samples. The report preserves original coverage decisions and never accepts a benchmark. Existing invalid-counter and attribution rejections remain unresolved. No score changes follow from this diagnostic.
+
+The unit check verifies separation of error-call timing, orderly stop records, retained failure state and PID attribution, while preserving rejection. The report records its input hashes. All original collector and audit files remain unchanged so historical evidence remains reproducible.
+
+`python -B backend/benchmarks/gpu-coverage-explain-20261115/recovery_spans.py` streams the raw captures and expands each error neighborhood from its preceding emitted sample through two following emitted samples. Unlike error-call timestamps alone, these neighborhoods overlap disabled round 0 `mtp-batch2` and enabled round 2 `ordinary`. The other error neighborhoods do not overlap decode. This is a temporal diagnostic, not an assertion that two samples guarantee provider recovery. The collector calls `PdhCollectQueryData` before attempting formatting, so a formatting failure must not simply be treated as though no collection occurred. Raw-capture hashes and exact neighborhoods are retained in `recovery-spans.json`. No acceptance policy or score is changed.
