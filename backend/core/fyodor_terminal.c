@@ -178,14 +178,36 @@ int fyodor_terminal_key(void)
     return fyodor_terminal_decode_key(terminal_byte,NULL,&pending_key);
 #endif
 }
+static size_t glyph(unsigned char c,char out[4])
+{
+    static const char hex[]="0123456789abcdef";
+    if(c>=32 && c<127) { out[0]=(char)c; return 1; }
+    out[0]='\\'; out[1]='x'; out[2]=hex[c>>4]; out[3]=hex[c&15];
+    return 4;
+}
+size_t fyodor_terminal_span(const char **text,char *buffer,size_t width)
+{
+    size_t used=0;
+    while(**text && **text!='\n' && used<width) {
+        char bytes[4];
+        size_t n=glyph((unsigned char)**text,bytes);
+        if(n>width-used) break;
+        memcpy(buffer+used,bytes,n);
+        used+=n;
+        ++*text;
+    }
+    return used;
+}
 void fyodor_terminal_text(FILE *out,const char *text,size_t limit)
 {
     const unsigned char *p=(const unsigned char *)text;
     size_t written=0;
     while(*p && written<limit) {
-        unsigned char c=*p++;
-        if(c>=32&&c<127) { fputc(c,out); ++written; }
-        else { if(limit-written<4) break; fprintf(out,"\\x%02x",(unsigned)c); written+=4; }
+        char bytes[4];
+        size_t n=glyph(*p++,bytes);
+        if(n>limit-written) break;
+        (void)fwrite(bytes,1,n,out);
+        written+=n;
     }
 }
 void fyodor_terminal_text_tail(FILE *out,const char *text,size_t limit)

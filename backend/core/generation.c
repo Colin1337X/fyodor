@@ -107,6 +107,7 @@ const char *nya_generation_stop_reason_name(nya_generation_stop_reason reason)
     switch (reason) {
         case NYA_GENERATION_STOP_EOS: return "eos";
         case NYA_GENERATION_STOP_CONTEXT: return "context";
+        case NYA_GENERATION_STOP_SEQUENCE: return "stop";
         case NYA_GENERATION_STOP_LENGTH:
         default:
             return "length";

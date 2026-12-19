@@ -47,6 +47,27 @@ export function switcherItems(groups, chats) {
   items.push(
     {
       kind: "action",
+      id: "load",
+      label: "Choose a local model",
+      detail: "Preview memory and load",
+      keywords: "open gguf path file",
+    },
+    {
+      kind: "action",
+      id: "jobs",
+      label: "Jobs",
+      detail: "Generation, training and benchmarks",
+      keywords: "running activity stop cancel",
+    },
+    {
+      kind: "action",
+      id: "memory",
+      label: "Memory inspector",
+      detail: "Selected local model",
+      keywords: "ram vram placement context cache",
+    },
+    {
+      kind: "action",
       id: "new-chat",
       label: "New conversation",
       detail: "Chat",

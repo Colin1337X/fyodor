@@ -52,6 +52,13 @@ int main(void)
     char text[100]={0}; CHECK(fread(text,1,sizeof(text)-1,file)>0);
     CHECK(strcmp(text,"A\\x1b]52;secret\\x07\\x0a\\xc2\\x9b")==0);
     fclose(file);
+    const char *span="ab\033c\nz";
+    CHECK(fyodor_terminal_span(&span,text,4)==2 && memcmp(text,"ab",2)==0 && *span=='\033');
+    CHECK(fyodor_terminal_span(&span,text,3)==0 && *span=='\033');
+    CHECK(fyodor_terminal_span(&span,text,5)==5 && memcmp(text,"\\x1bc",5)==0 && *span=='\n');
+    CHECK(fyodor_terminal_span(&span,text,5)==0 && *span=='\n');
+    ++span;
+    CHECK(fyodor_terminal_span(&span,text,5)==1 && *text=='z' && !*span);
     file=tmpfile(); CHECK(file!=NULL); fyodor_terminal_text(file,"ab\033c",5);
     CHECK(fflush(file)==0 && fseek(file,0,SEEK_SET)==0);
     memset(text,0,sizeof(text)); CHECK(fread(text,1,sizeof(text)-1,file)==2); CHECK(strcmp(text,"ab")==0); fclose(file);

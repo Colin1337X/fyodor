@@ -1,5 +1,7 @@
 # Fyodor backend / nya 0.3
 
+See [training providers](training/README.md) for Native Fyodor, PyTorch and TensorFlow, [command-line workflows](RESOURCE_CLIENT.md) for the unified launcher and [the TUI](TUI.md) for the interactive workspace and training monitor.
+
 September 11 optimization checkpoint: [F32 matrix dispatch and validation](benchmarks/STAGE3.md).
 September 12 continuation: [persistent decode graphs and validation](benchmarks/STAGE4.md).
 Previous pass: [F32 fusion, cache diagnostics and a rejected F16 experiment](benchmarks/STAGE5.md).
@@ -167,12 +169,12 @@ pinned source, standalone build, precision policy and fallback behavior.
 | ONNX protobuf envelope inspection | Yes | Yes |
 | Dense LLaMA and Gemma 4 GGUF text generation | F32, F16, BF16, Q4_0, Q8_0, Q4_K, Q6_K kernels | Same CPU kernels, optional F32 matrix-vector dispatch to Vulkan |
 | Gemma 4 PLE, shared KV, dense/shared + routed MoE blocks | Native C; exact tensor shapes required | Same architecture support |
-| Ordinary draft and Gemma 4 MTP speculative decoding | Target verification and rejection sampling | Same; verification currently uses scalar steps |
+| Ordinary draft and Gemma 4 MTP speculative decoding | Target verification and rejection sampling | Optional batched verification on supported resident targets |
 | Gemma 4 Unified image/audio projection | Native `gemma4uv` / `gemma4ua` GGUF projectors | Optional F32 matrix-vector acceleration |
 | Projected multimodal prompt embeddings | C generation API; local image-block attention | Same; HTTP generation integration pending |
-| Autograd, LoRA/full-weight SFT/CPT/DPO, random-weight pretraining | C library and `fyodor-train`; dense LLaMA/Gemma 4 training | CPU training; resident GPU training integration pending |
+| Autograd, LoRA/full-weight SFT/CPT/DPO, random-weight pretraining | C library and `fyodor-train` with dense LLaMA/Gemma 4 training | CPU and CUDA through [Native Fyodor, PyTorch or TensorFlow](training/README.md) |
 | Generic ONNX graph execution | Optional external adapter, disabled by default | Same independent option |
-| Native REST plus OpenAI/Anthropic text compatibility | Model management, generation, tokenization; documented non-streaming subset | Same |
+| Native REST plus OpenAI/Anthropic text compatibility | Native streaming and cancellation, complete-response compatibility adapters | Same |
 
 Inspection and execution are separate capabilities. A valid model file can be loaded for inspection even when its architecture or quantization cannot execute. Check `generation_supported`, `draft_supported`, `inference_supported`, `generation_error`, and `execution_error` in model responses. `inference_supported` describes named-tensor execution through a native projector or the optional ONNX adapter. An MTP assistant is draft-only; load its target separately.
 
@@ -403,7 +405,7 @@ Every API call except CORS preflight requires the local process token. Native/Op
 
 ## HTTP API, version 1
 
-Requests use HTTP/1.0 or HTTP/1.1 with a fixed `Content-Length` for bodies. Each connection carries one request and closes after its response. Chunked bodies, WebSockets, SSE, persistent sessions, and token streaming are not implemented. Binary tensor payloads already use raw bytes regardless of size; the conversation's proposed 10 MB transport switch is not a second implemented protocol.
+Requests use HTTP/1.0 or HTTP/1.1 with a fixed `Content-Length` for bodies. Each connection carries one request and closes after its response. The native generation route can return a close-delimited SSE stream. Chunked request bodies, WebSockets and persistent sessions remain unsupported. Binary tensor payloads use raw bytes.
 
 JSON bodies must be complete UTF-8 objects with unique top-level keys. Unicode escapes and surrogate pairs decode correctly; malformed encodings, embedded NUL, trailing data, and duplicate escaped-equivalent keys fail before model state is changed. Unknown values can nest to 32 levels; top-level objects are bounded to 64 fields with decoded names up to 127 bytes. Headers have a separate 32 KiB limit. Duplicate recognized headers and ambiguous framing are rejected.
 
@@ -413,7 +415,8 @@ JSON bodies must be complete UTF-8 objects with unique top-level keys. Unicode e
 | `GET /models` | None | Registry entries, validated container metadata, execution capabilities and failure reasons |
 | `POST /model/load` | JSON `{"path":"/models/model.gguf"}` | Loaded model metadata; loading the identical path again returns its existing entry |
 | `POST /model/unload` | JSON `{"model_id":1}` | Removes the entry and frees provider state |
-| `POST /generate` | JSON described below | Complete generated text and token statistics |
+| `POST /generate` | JSON described below | Complete generated text or an opt-in SSE stream |
+| `POST /generate/cancel` | JSON `{"generation_id":"run-1"}` | Requests cancellation of the matching stream |
 | `POST /model/run` | Raw tensor bytes plus headers below | Raw output tensor from a native projector or supported ONNX session |
 | `POST /shutdown` | Empty body | Acknowledges shutdown and stops accepting work |
 | `OPTIONS` | None | Allowed-origin preflight, no bearer token needed |
@@ -437,11 +440,36 @@ Required fields are `model_id` and `prompt`. Defaults are `max_tokens = min(128,
 {"version":1,"ok":true,"model_id":1,"text":"...","prompt_tokens":2,"generated_tokens":64,"seed":42,"stop_reason":"length","draft_tokens":0,"accepted_draft_tokens":0,"target_steps":65}
 ```
 
-`stop_reason` is `length`, `eos`, or `context`. An EOS token counts as generated even though it adds no text. The prompt must leave space in the model context. Requests own a fresh KV cache; no conversation state is retained between calls. Output bounds reserve worst-case JSON escaping overhead. A generated sequence ending in invalid or incomplete UTF-8 produces an explicit generation error rather than malformed JSON.
+`stop_reason` is `length`, `eos`, `context`, or `stop`. Generated tokens include accepted EOS and tokens forming a stop string. The text omits both. The prompt must leave space in the model context. Requests own a fresh KV cache. Output bounds reserve worst-case JSON escaping overhead. Invalid or incomplete final UTF-8 produces a generation error. Native responses also include the [execution metrics described below](#native-streaming-and-cancellation).
 
 To use a draft, load it and add `"draft_model_id":2,"speculative_tokens":4` to the request. The window is 1–32; omitting it selects four. Ordinary drafts require matching tokenizer IDs and normalization. MTP assistants additionally require a target with compatible hidden width and local/global KV layouts. Both mappings remain pinned for the call.
 
-Sampling verifies proposals against the target after applying temperature/top-k/top-p. Rejected suffixes are rolled back, and replacements use the positive residual distribution. EOS is honored only after target acceptance. `draft_tokens` counts proposals, `accepted_draft_tokens` counts accepted proposals, and `target_steps` counts evaluated target positions, including prefill. Current verification evaluates positions serially: **acceptance counters do not imply a throughput improvement**. Independent draft randomness is separate from target randomness; sampled strings can differ from a non-speculative run while preserving the target distribution.
+Sampling verifies proposals against the target after applying temperature/top-k/top-p. Rejected suffixes are rolled back, and replacements use the positive residual distribution. EOS is honored only after target acceptance. `draft_tokens` counts proposals, `accepted_draft_tokens` counts accepted proposals, and `target_steps` counts evaluated target positions, including prefill. See [optional batching](#experimental-standalone-speculative-batching) for supported paths. Independent draft randomness is separate from target randomness, so sampled strings can differ from a non-speculative run while preserving the target distribution.
+
+### Native streaming and cancellation
+
+Read `GET /api/v1/capabilities` for `native_streaming`, `native_stop_sequences` and `native_cancel`. The bearer token is required for generation, cancellation and capability discovery. The two commands below run in separate terminals with the same credentials.
+
+```sh
+curl -N "$BASE/api/v1/generate" -H "Authorization: Bearer $FYODOR_TOKEN" -H "Content-Type: application/json" --data '{"model_id":1,"prompt":"Hello","temperature":0,"stream":true,"generation_id":"run-1","stop":["\nUser:"]}'
+curl "$BASE/api/v1/generate/cancel" -H "Authorization: Bearer $FYODOR_TOKEN" -H "Content-Type: application/json" --data '{"generation_id":"run-1"}'
+```
+
+Use a fresh, unpredictable `generation_id` per stream, for example a UUID. It is optional and accepts 1–64 ASCII letters, digits, underscores or hyphens. Duplicate active IDs return 409. A successful cancellation response reports whether the request was active. The server checks for disconnects, cancellation, shutdown and unload of either model at execution boundaries. Active provider calls may finish before the request releases its state. An explicit cancel request needs a free HTTP worker. Closing the stream also signals cancellation.
+
+Read UTF-8 SSE `data:` records delimited by a blank line. Append each `choices[0].delta.content` to the visible partial response. A stop can be a single nonempty string or up to four strings of 1–128 UTF-8 bytes each, including with complete responses. The engine withholds partial stops and unfinished UTF-8 characters across token boundaries. It sends only target-approved text through synchronous writes with a one-second maximum deadline per emission. A slow reader cannot grow an application queue.
+
+The final success record contains `choices[0].finish_reason`, `usage.prompt_tokens`, `usage.completion_tokens`, the seed, stop reason, draft counters and `metrics`, then `data: [DONE]`. After streaming begins, an error record replaces the success record. Retain the visible text on cancellation or a truncated stream. Require both success and the terminator before treating output as complete.
+
+The metrics identify the execution path, provider, KV precision, page size, dispatches and allocated target buffers. Host KV can include reserved replay space. These byte counts exclude process and driver overhead and do not represent memory peaks. `prompt_ms` measures prefill. `ttft_ms` includes tokenization, setup and the first target token commit. Client-visible time can differ. `decode_ms` starts after that commit and includes subsequent synchronous delivery. `decode_tokens` excludes the first token and EOS. `tokens_per_second` is null for stop-string runs or missing intervals. The draft, batched verification and explicit rewind timers describe parts of the run. These are interactive diagnostics and cannot qualify the 64K release test.
+
+### Optional llama.cpp companion
+
+Build the private fork as a shared library with `-DLLAMA_FYODOR_DECODE=/absolute/path/to/fyodor/backend/decode`. Keep ggml dependencies beside the library. Set `FYODOR_LLAMA_LIBRARY` to the absolute path of the trusted library before launching the backend or desktop. Public HTTP requests cannot set this path. A missing library or incompatible ABI leaves native generation available. Read `llama_fyodor` and `llama_fyodor_error` from capabilities. A request explicitly selecting an unavailable engine fails.
+
+Add `"engine":"llama-fyodor","temperature":0` to native generation for a CPU model. The default engine is `nya`. The companion uses native token IDs, greedy sampling, stop handling and output decoding with the fork's FP16 KV graph. It requires a supported native GGUF, no draft, and enough room for the full continuation. It opens a read-only mapping per request, disables optional weight repacking, and frees that mapping and the context when generation finishes. Reopening adds setup cost. The private module stays loaded until the server joins its workers. Use `FYODOR_LLAMA_PAGE_SIZE=16`, `32` or `64` to require the CPU page-table path during decode. A missing dispatch fails that request. Omit the setting for the default fork graph.
+
+Run `python backend/tests/stream_http.py BACKEND TINYLLAMA_GGUF` from the repository root with a local TinyLlama model for the real worker, disconnect, cancellation, unload and recovery checks. Append `llama-fyodor` for the configured fork. Append `incompatible` with a stock library selected to verify rejection and native recovery.
 
 ### Binary tensor execution
 
@@ -479,7 +507,7 @@ All three interfaces execute **local loaded models**. They do not forward reques
 
 | Interface | Base URL | Implemented endpoints |
 |---|---|---|
-| Native | `http://127.0.0.1:PORT/api/v1` | `GET /health`, `/models`, `/capabilities`; `POST /model/load`, `/model/unload`, `/model/run`, `/generate`, `/tokenize`, `/shutdown` |
+| Native | `http://127.0.0.1:PORT/api/v1` | `GET /health`, `/models`, `/capabilities` and `POST /model/load`, `/model/unload`, `/model/run`, `/generate`, `/generate/cancel`, `/tokenize`, `/shutdown` |
 | OpenAI | `http://127.0.0.1:PORT/openai/v1` | `GET /models`; `POST /chat/completions`, `/completions` |
 | Anthropic | `http://127.0.0.1:PORT/anthropic` | `GET /v1/models`; `POST /v1/messages`, `/v1/messages/count_tokens` |
 
@@ -487,15 +515,17 @@ Existing unprefixed native routes remain available. `/v1/chat/completions`, `/v1
 
 ### Supported compatibility subset
 
-OpenAI Chat accepts `model`, `messages`, `max_tokens` **or** `max_completion_tokens`, `temperature`, `top_p`, `seed`, `stream:false`, and `n:1`. Completions accepts a single string `prompt` instead of `messages` and uses `max_tokens`. Anthropic Messages accepts `model`, `messages`, required `max_tokens`, optional `system`, `temperature`, `top_p`, `top_k`, and `stream:false`. Send `anthropic-version: 2023-06-01`. Anthropic authentication accepts the local token in either `x-api-key` or `Authorization`; if both are present, both must match.
+OpenAI Chat accepts `model`, `messages`, `max_tokens` **or** `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `presence_penalty`, `frequency_penalty`, `stream`, `stream_options.include_usage`, `stop` and `n:1`. Completions accepts a single string `prompt` and uses `max_tokens`. Both support server-sent events with a final `[DONE]` marker, an optional usage event and up to four stop strings of 1–128 UTF-8 bytes. See the [SillyTavern setup guide](../docs/sillytavern.md).
 
-Messages accept text strings or arrays of `{ "type": "text", "text": "..." }` blocks. Roles are `user` and `assistant`; OpenAI also accepts one leading `system` or `developer` message. Anthropic puts system instructions in the top-level `system` field. At most 256 messages/blocks are accepted, and the last message must be a user turn. Duplicate interpreted fields, non-text blocks and unknown fields are rejected.
+Anthropic Messages accepts `model`, `messages`, required `max_tokens`, optional `system`, `temperature`, `top_p`, `top_k`, and `stream:false`. Send `anthropic-version: 2023-06-01`. Anthropic authentication accepts the local token in either `x-api-key` or `Authorization`. When both are present, both must match.
 
-**Not implemented:** SSE/token streaming, tool calls, JSON-schema output constraints, user stop sequences, logprobs, multiple choices, image/audio message input, assistant prefills, OpenAI Responses/embeddings/batch APIs, or provider model retrieval/pagination. Requests for these features fail clearly; they are not silently ignored. Model listing returns the complete small local registry in one response. Compatibility errors use the respective provider's error envelope; malformed HTTP framing rejected before routing retains the native transport error format.
+Messages accept text strings or arrays of `{ "type": "text", "text": "..." }` blocks. Roles include `user` and `assistant`. OpenAI also accepts interleaved `system` or `developer` messages and optional speaker names. A final assistant message after a user turn prefills the reply. Anthropic puts system instructions in the top-level `system` field and requires a final user turn. At most 256 messages and 256 blocks per message are accepted. Duplicate interpreted fields, non-text blocks and unknown fields are rejected.
+
+The local compatibility adapters reject tool calls, JSON-schema output constraints, active logprobs or logit bias, multiple choices, image/audio message input, OpenAI Responses/embeddings/batch APIs and provider model retrieval/pagination. Anthropic also rejects streaming, stop strings and assistant prefills. Model listing returns the complete small local registry in one response. Compatibility errors use the respective provider's error envelope. Malformed HTTP framing rejected before routing retains the native transport error format.
 
 The Gemma 4 text template uses `<|turn>ROLE\n...<turn|>\n`, maps assistant to `model`, and starts generation with `<|turn>model\n<|channel>thought\n<channel|>` (the checkpoint's empty-thought prefix). System/developer content uses a system turn. Text whitespace is preserved. The LLaMA fallback uses `role: text\n` and ends in `assistant: `. These adapters do not interpret a checkpoint's arbitrary Jinja template or apply model-specific tool/vision logic. For exact chat formatting or deeper sampling control, construct the prompt yourself and call native `/generate`.
 
-Compatibility sampling shares the native defaults `temperature=0.8`, `top_p=0.95`, and a secure random seed when omitted. Top-k is disabled for compatibility calls unless provided through Anthropic. An omitted OpenAI token limit uses the smaller of 128 and the configured server limit. Usage counts come from the local tokenizer, including rendered prompt markers and BOS/EOS rules. Completion counts include a sampled stop token. EOS maps to OpenAI `stop` / Anthropic `end_turn`; token/context limits map to `length` / `max_tokens`. Context overflow before generation is an error. These local models do not have vendor model names or vendor token counts.
+Compatibility sampling shares the native defaults `temperature=0.8`, `top_p=0.95`, and a secure random seed when omitted. Top-k is disabled by default. An omitted OpenAI token limit uses the smaller of 128 and the configured server limit. Usage counts come from the local tokenizer, including rendered prompt markers and BOS/EOS rules. Completion counts include a sampled stop token. EOS maps to OpenAI `stop` / Anthropic `end_turn`. Token and context limits map to `length` / `max_tokens`. Context overflow before generation is an error. These local models do not have vendor model names or vendor token counts.
 
 ### Native examples and deeper control
 

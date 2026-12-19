@@ -155,6 +155,10 @@ int main(int argc,char **argv)
         nya_compute_stats before,after;nya_llm_session_stats(s,&before);
         CHECK(!nya_llm_session_verify(s,tokens+prefix,count,actual+1,count*v));
         nya_llm_session_stats(s,&after);
+        if (getenv("NYA_TEST_VERIFY_PAGED")) {
+            CHECK(!strcmp(nya_llm_session_execution(s), "cpu-paged"));
+            CHECK(after.paged_attention_calls == before.paged_attention_calls && after.prefill_batch > 1);
+        }
         if(!strcmp(nya_llm_session_execution(s),"resident")) {
             CHECK(after.downloads-before.downloads==count);
             if(getenv("NYA_TEST_VERIFY_SERIAL"))CHECK(after.prefill_batch==1);

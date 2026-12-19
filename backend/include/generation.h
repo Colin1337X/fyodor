@@ -20,6 +20,18 @@ typedef struct nya_generation_soft_tokens {
     int vision;
 } nya_generation_soft_tokens;
 
+/* Optional synchronous output controls, borrowed through generation. Return
+   nonzero from either callback to abort and release all request state.
+   text receives only committed, complete UTF-8, valid until it returns. */
+#define NYA_GENERATION_MAX_STOPS 4
+#define NYA_GENERATION_MAX_STOP_BYTES 128
+typedef struct nya_generation_stream {
+    void *user;
+    int (*cancelled)(void *user);
+    int (*text)(void *user, const char *bytes, size_t length);
+    const char *stop[NYA_GENERATION_MAX_STOPS];
+} nya_generation_stream;
+
 /* A generation request contains only bounded, deterministic sampling controls. */
 typedef struct nya_generation_request {
     /* The prompt is borrowed UTF-8 text and must remain valid for the call. */
@@ -52,14 +64,32 @@ typedef struct nya_generation_request {
        The prompt's placeholder IDs still occupy one position per soft token. */
     const nya_generation_soft_tokens *soft_tokens;
     size_t soft_token_spans;
+    const nya_generation_stream *stream;
+    /* Ordinary decoding subtracts presence + frequency * count from each
+       previously generated token's logit, before temperature and filtering.
+       Both controls default to zero and range from -2 to 2. */
+    float presence_penalty, frequency_penalty;
 } nya_generation_request;
 
 /* These stable reasons explain why generation stopped. */
 typedef enum nya_generation_stop_reason {
     NYA_GENERATION_STOP_LENGTH = 0,
     NYA_GENERATION_STOP_EOS = 1,
-    NYA_GENERATION_STOP_CONTEXT = 2
+    NYA_GENERATION_STOP_CONTEXT = 2,
+    NYA_GENERATION_STOP_SEQUENCE = 3
 } nya_generation_stop_reason;
+
+/* Diagnostic request timing and target buffer sizes. These are allocations,
+   not measurements of resident RAM, driver overhead or a process-wide peak.
+   All implementation names refer to static strings. */
+typedef struct nya_generation_metrics {
+    const char *engine, *compute, *execution, *kv_type;
+    size_t page_size, decode_tokens, verification_batches;
+    uint64_t paged_attention_calls;
+    uint64_t host_kv_bytes, device_kv_bytes, device_weights_bytes, device_scratch_bytes;
+    double prompt_ms, ttft_ms, decode_ms;
+    double verification_ms, rollback_ms, draft_ms;
+} nya_generation_metrics;
 
 /* The generation provider owns the returned text until it is explicitly freed. */
 typedef struct nya_generation_response {
@@ -72,6 +102,7 @@ typedef struct nya_generation_response {
     size_t draft_tokens;
     size_t accepted_draft_tokens;
     size_t target_steps;
+    nya_generation_metrics metrics;
 } nya_generation_response;
 
 /* Attach a generation provider when the model is a supported local LLM. */

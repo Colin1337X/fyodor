@@ -180,6 +180,8 @@ int nya_llm_load_projector(const char *path, uint64_t expected_size,
    execution. A failed run invalidates the prefix until reset. Model ownership
    stays with the caller and sessions must be destroyed before model unload. */
 typedef struct nya_llm_session nya_llm_session;
+uint32_t nya_llm_page_size(void);
+uint32_t nya_llm_prefill_batch(size_t capacity);
 nya_llm_session *nya_llm_session_create(const nya_llm_context *context, size_t capacity,
     char *error, size_t error_capacity);
 void nya_llm_session_free(nya_llm_session *session);
@@ -199,6 +201,7 @@ int nya_llm_session_verify(nya_llm_session *session,const uint32_t *tokens,
     size_t count,float *output,size_t elements);
 int nya_llm_session_hidden(nya_llm_session *session,float *output,size_t elements);
 const float *nya_llm_session_logits(const nya_llm_session *session);
+size_t nya_llm_session_depth(const nya_llm_session *session);
 const char *nya_llm_session_kv_type(const nya_llm_session *session);
 const char *nya_llm_session_execution(const nya_llm_session *session);
 void nya_llm_session_stats(const nya_llm_session *session, nya_compute_stats *stats);
@@ -236,6 +239,20 @@ int nya_llm_decode_token(
 /* Byte-fallback tokens may temporarily split UTF-8; validate the final sequence
    before returning text to a caller such as the JSON HTTP serializer. */
 int nya_llm_text_is_utf8(const char *text, size_t length);
+
+/* The uncommitted suffix of response.text contains incomplete Unicode and
+   possible stop prefixes. Neither may be published before it resolves. */
+typedef struct nya_llm_output {
+    const nya_generation_stream *stream;
+    size_t committed;
+    size_t stop_lengths[NYA_GENERATION_MAX_STOPS];
+    double first_commit;
+} nya_llm_output;
+
+int nya_llm_output_init(nya_llm_output *output, const nya_generation_stream *stream);
+int nya_llm_output_flush(nya_llm_output *output, nya_generation_response *response, int final);
+int nya_llm_commit_greedy(const nya_llm_context *context, const nya_generation_request *request,
+    nya_generation_response *response, nya_llm_output *output, uint32_t previous, float *logits, uint32_t *next);
 
 /* Run the CPU transformer and sampling loop. */
 int nya_llm_generate(

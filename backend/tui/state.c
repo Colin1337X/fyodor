@@ -30,6 +30,15 @@ static int path_copy(char *out,size_t capacity,const char *text,tui_state *s)
     if (!n || n>=capacity) {snprintf(s->status,sizeof(s->status),"Path must contain 1..%zu UTF-8 bytes",capacity-1);return -1;}
     memcpy(out,text,n+1);return 0;
 }
+int tui_chart(tui_state *s,const char *name)
+{
+    static const char *const names[]={"loss","rate","gradient","memory","validation","learning"};
+    for(int i=0;i<6;++i) if(!strcmp(name,names[i])) {
+        s->chart=i;s->view=2;return 0;
+    }
+    snprintf(s->status,sizeof(s->status),"Choose loss, rate, gradient, memory, validation or learning.");
+    return -1;
+}
 static int command(tui_state *s)
 {
     char *c=s->command;
@@ -40,11 +49,7 @@ static int command(tui_state *s)
     else if (!strcmp(c,"training")) s->view=2;
     else if (!strcmp(c,"pause")) s->paused=!s->paused;
     else if (!strcmp(c,"refresh")) return TUI_REFRESH;
-    else if (!strncmp(c,"chart ",6)) {
-        const char *names[]={"loss","rate","gradient","memory","validation","learning"};int found=0;
-        for(int i=0;i<6;++i) if(!strcmp(c+6,names[i])) {s->chart=i;s->view=2;found=1;break;}
-        if(!found) snprintf(s->status,sizeof(s->status),"Chart: loss, rate, gradient, memory, validation, or learning.");
-    }
+    else if (!strncmp(c,"chart ",6)) tui_chart(s,c+6);
     else if (!strncmp(c,"theme ",6)) tui_theme(s,c+6);
     else if (!strncmp(c,"open ",5)) {
         if (!path_copy(s->model_path,sizeof(s->model_path),c+5,s)) {s->view=1;return TUI_INSPECT;}
@@ -174,14 +179,18 @@ int tui_key(tui_state *s,uint32_t key)
     else if (key=='?') s->help=!s->help;
     else if (key=='q') s->quit=1;
     else if (s->help) return TUI_NONE;
-    else if (key==':' || key=='/') {s->editing=1;s->command_length=0;s->command[0]=0;s->overflow=0;s->command_cursor=s->commands_count;s->command_draft[0]=0;s->draft_overflow=0;}
+    else if (key==':' || key=='/' || key=='m' || key=='o') {
+        const char *prefix=key=='m'?"metrics ":key=='o'?"open ":"";
+        s->editing=1;s->command_length=strlen(prefix);memcpy(s->command,prefix,s->command_length+1);
+        s->overflow=0;s->command_cursor=s->commands_count;s->command_draft[0]=0;s->draft_overflow=0;
+    }
 
     else if (key>='1' && key<='3') s->view=(int)(key-'1');
     else if (key==TUI_TAB || key==TUI_RIGHT || key=='l' || key==TUI_DOWN || key=='j') s->view=(s->view+1)%3;
     else if (key==TUI_LEFT || key=='h' || key==TUI_UP || key=='k') s->view=(s->view+2)%3;
     else if (key==' ') s->paused=!s->paused;
     else if (key=='r') return TUI_REFRESH;
-    else if (key=='g') {s->chart=(s->chart+1)%6;s->view=2;}
+    else if (key=='g' || key=='G') {s->chart=(s->chart+(key=='g'?1:5))%6;s->view=2;}
     else if (key=='t') {
         for(size_t i=0;i<fyodor_theme_count();++i) if(s->theme==fyodor_theme_at(i)) {
             tui_theme(s,fyodor_theme_at((i+1)%fyodor_theme_count())->id);break;
@@ -248,11 +257,18 @@ static int parse_sample(char *line,const int *indexes,size_t count,tui_sample *s
         if (number(parts[indexes[9]],&sample->learning_rate) || sample->learning_rate<0) return -1;
         sample->optional|=32U;
     }
+    if (indexes[10]>=0) {
+        const char *backend=parts[indexes[10]];
+        if(!strcmp(backend,"pytorch")) sample->backend=TUI_PYTORCH;
+        else if(!strcmp(backend,"tensorflow")) sample->backend=TUI_TENSORFLOW;
+        else if(*backend && strcmp(backend,"native")) return -1;
+    }
     return 0;
 }
 int tui_metrics(tui_state *s)
 {
     if (!*s->metrics_path || s->paused) return 0;
+    s->samples=0;s->malformed=0;
     FILE *f=nya_file_open_read(s->metrics_path);uint64_t size=0;
     if (!f) {s->samples=0;snprintf(s->status,sizeof(s->status),"Waiting for metrics file; r retries immediately");return -1;}
     char header[4096],*names[64];
@@ -260,9 +276,9 @@ int tui_metrics(tui_state *s)
         fclose(f);snprintf(s->status,sizeof(s->status),"Waiting for a complete CSV header");s->samples=0;return -1;
     }
     header[strcspn(header,"\r\n")]=0;size_t n=fields(header,names,64);
-    const char *wanted[]={"step","loss","tokens_per_second","validation_loss","gradient_norm","device_used_bytes","device_peak_bytes","device_capacity_bytes","compute","learning_rate"};
-    int indexes[10];
-    for (unsigned i=0;i<10;++i) {
+    const char *wanted[]={"step","loss","tokens_per_second","validation_loss","gradient_norm","device_used_bytes","device_peak_bytes","device_capacity_bytes","compute","learning_rate","backend"};
+    int indexes[sizeof(wanted)/sizeof(wanted[0])];
+    for (size_t i=0;i<sizeof(wanted)/sizeof(wanted[0]);++i) {
         indexes[i]=index_of(names,n,wanted[i]);
         if (indexes[i]==-2 || (i<3 && indexes[i]<0)) {fclose(f);s->samples=0;snprintf(s->status,sizeof(s->status),"Metrics CSV schema is missing or duplicates required columns");return -1;}
     }
@@ -271,7 +287,6 @@ int tui_metrics(tui_state *s)
     if (size>65536 && fseek(f,-65536L,SEEK_END)) {fclose(f);return -1;}
     char line[4096];
     if (size>65536) {int c;do {c=fgetc(f);} while(c!=EOF && c!='\n');}
-    s->samples=0;s->malformed=0;
     while (fgets(line,sizeof(line),f)) {
         if (!strchr(line,'\n')) {
             if (!feof(f)) {int c;do {c=fgetc(f);} while(c!=EOF && c!='\n');++s->malformed;}
@@ -279,6 +294,10 @@ int tui_metrics(tui_state *s)
         }
         line[strcspn(line,"\r\n")]=0;tui_sample sample;
         if (parse_sample(line,indexes,n,&sample)) {++s->malformed;continue;}
+        /* A restarted run or a new trainer must not inherit an older run's
+           rolling rate, graph or last validation score. */
+        if(s->samples && (sample.step<=s->history[s->samples-1].step ||
+                          sample.backend!=s->history[s->samples-1].backend)) s->samples=0;
         if (s->samples==TUI_HISTORY) {memmove(s->history,s->history+1,(TUI_HISTORY-1)*sizeof(sample));--s->samples;}
         s->history[s->samples++]=sample;
     }

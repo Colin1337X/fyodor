@@ -1,0 +1,51 @@
+{
+  "title": "Fyodor decode diagnostic",
+  "protocol": "moon-greedy-v1",
+  "release_gate": "UNVERIFIED",
+  "model": "tinyllama-q4_k_m.gguf",
+  "model_id": 1,
+  "max_tokens": 16,
+  "repetitions": 1,
+  "started": "2026-12-17T13:21:25.490Z",
+  "attempts": [
+    {
+      "prompt_tokens": 30,
+      "generated_tokens": 16,
+      "wall_ms": 989.6000000089407,
+      "delivery_gaps_ms": [
+        22.5,
+        26.200000002980232,
+        23.5,
+        21.19999998807907,
+        23.30000001192093,
+        24.399999991059303,
+        25.299999997019768,
+        22.80000001192093,
+        23.19999998807907,
+        22.900000005960464,
+        22.299999997019768,
+        21.600000008940697,
+        21.69999998807907,
+        23.600000008940697,
+        21.5
+      ],
+      "rate": 43.29745321493693,
+      "compute": "cpu",
+      "engine": "nya",
+      "kv_type": "f32",
+      "execution": "cpu-optimized",
+      "decode_tokens": 15,
+      "decode_ms": 346.4407,
+      "ttft_ms": 640.4172,
+      "prompt_ms": 640.0607,
+      "page_size": 0,
+      "paged_attention_calls": 0,
+      "host_kv_bytes": 2072576,
+      "device_kv_bytes": 0,
+      "device_weights_bytes": 0,
+      "device_scratch_bytes": 0,
+      "verification_batches": 0
+    }
+  ],
+  "status": "Measured"
+}

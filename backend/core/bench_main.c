@@ -54,7 +54,8 @@ static int number(const char *s, size_t *out)
 static void usage(void)
 {
     puts("fyodor-bench -m MODEL [-b cpu|cuda|vulkan|rocm|mlx] [-p 512] [-n 128]\n"
-         "             [-r 5] [--warmup 1] [--context 0] [--json]\n"
+         "             [-r 5] [--warmup 1] [--context 0] [--page-size 0|16|32|64] [--json]\n"
+         "--page-size: opt into paged CPU F32 KV, or 0 for contiguous storage.\n"
          "-p: prefill tokens; -n: decode steps; 0 disables either measurement.\n"
          "--context: untimed prefix for decode (0 starts with an empty KV cache).\n"
          "Warmup is a number of complete workloads, not a number of tokens.");
@@ -72,6 +73,15 @@ int main(int argc, char **argv)
         if (++i == argc) { usage(); return 2; }
         if (!strcmp(a, "-m") || !strcmp(a, "--model")) path = argv[i];
         else if (!strcmp(a, "-b") || !strcmp(a, "--backend")) backend = argv[i];
+        else if (!strcmp(a, "--page-size")) {
+            if (strcmp(argv[i], "0") && strcmp(argv[i], "16") &&
+                strcmp(argv[i], "32") && strcmp(argv[i], "64")) { usage(); return 2; }
+#ifdef _WIN32
+            if (_putenv_s("NYA_PAGE_SIZE", argv[i])) return 2;
+#else
+            if (setenv("NYA_PAGE_SIZE", argv[i], 1)) return 2;
+#endif
+        }
         else {
             size_t *value = !strcmp(a, "-p") ? &pp : !strcmp(a, "-n") ? &tg :
                 !strcmp(a, "-r") ? &reps : !strcmp(a, "--warmup") ? &warmup :
@@ -127,6 +137,7 @@ int main(int argc, char **argv)
         printf(",\"backend\":"); json_string(backend);
         printf(",\"machine\":"); json_string(machine);
         printf(",\"execution\":"); json_string(nya_llm_session_execution(s));
+        printf(",\"page_size\":%zu,\"paged_kv_bytes\":%zu", memory.page_size, memory.paged_kv_bytes);
         printf(",\"device_weights_bytes\":%zu,\"device_kv_bytes\":%zu,\"device_scratch_bytes\":%zu,\"prefill_batch\":%zu",
             memory.weights_bytes, memory.kv_bytes, memory.scratch_bytes, memory.prefill_batch);
         const char *implementations[]={"native","cublas-f32","cutlass-3xtf32","rocblas-f32","mlx-f32"};
@@ -159,6 +170,7 @@ int main(int argc, char **argv)
             if (nya_llm_session_run(s, tokens + (mode ? prefix : 0), count, mode) != 0) goto run_failure;
             double elapsed = clock_seconds() - start;
             nya_llm_session_stats(s, &after);
+            if (mode && before.page_size && after.paged_attention_calls == before.paged_attention_calls) goto run_failure;
             if (start < 0 || elapsed <= 0 || strcmp(backend, nya_compute_name(c->compute)) || strcmp(execution, nya_llm_session_execution(s))) goto run_failure;
             if (r >= warmup) {
                 samples[r - warmup] = (double)count / elapsed; sum += elapsed; rates += (double)count / elapsed;
@@ -166,6 +178,10 @@ int main(int argc, char **argv)
                 measured.external_matmul_calls += after.external_matmul_calls - before.external_matmul_calls;
                 measured.cutlass_matmul_calls += after.cutlass_matmul_calls - before.cutlass_matmul_calls;
                 measured.tiled_attention_calls += after.tiled_attention_calls - before.tiled_attention_calls;
+                measured.paged_attention_calls += after.paged_attention_calls - before.paged_attention_calls;
+                measured.decode_ffn_calls += after.decode_ffn_calls - before.decode_ffn_calls;
+                measured.paged_attention_256 += after.paged_attention_256 - before.paged_attention_256;
+                measured.paged_attention_512 += after.paged_attention_512 - before.paged_attention_512;
                 measured.graph_captures += after.graph_captures - before.graph_captures;
                 measured.graph_replays += after.graph_replays - before.graph_replays;
                 measured.uploads += after.uploads - before.uploads;
@@ -176,10 +192,12 @@ int main(int argc, char **argv)
         rates /= (double)reps;
         for (size_t r = 0; r < reps; ++r) variance += (samples[r] - rates) * (samples[r] - rates);
         double sd = reps > 1 ? sqrt(variance / (double)(reps - 1)) : 0;
-        if (json) printf("%s{\"test\":\"%s%zu\",\"tokens\":%zu,\"prefix_tokens\":%zu,\"tokens_per_second\":%.9g,\"stddev\":%.9g,\"elapsed_seconds\":%.9g,\"mean_latency_ms\":%.9g,\"ms_per_token\":%.9g,\"kernel_launches\":%llu,\"uploads\":%llu,\"downloads\":%llu,\"synchronizations\":%llu,\"external_matmul_calls\":%llu,\"graph_captures\":%llu,\"graph_replays\":%llu,\"cutlass_matmul_calls\":%llu,\"tiled_attention_calls\":%llu}",
+        if (json) printf("%s{\"test\":\"%s%zu\",\"tokens\":%zu,\"prefix_tokens\":%zu,\"tokens_per_second\":%.9g,\"stddev\":%.9g,\"elapsed_seconds\":%.9g,\"mean_latency_ms\":%.9g,\"ms_per_token\":%.9g,\"kernel_launches\":%llu,\"uploads\":%llu,\"downloads\":%llu,\"synchronizations\":%llu,\"external_matmul_calls\":%llu,\"graph_captures\":%llu,\"graph_replays\":%llu,\"cutlass_matmul_calls\":%llu,\"tiled_attention_calls\":%llu,"
+            "\"decode_ffn_calls\":%llu,\"paged_attention_calls\":%llu,\"paged_attention_256\":%llu,\"paged_attention_512\":%llu}",
             mode && pp ? "," : "", mode ? "tg" : "pp", count, count, mode ? prefix : 0, rates, sd, sum, sum * 1000 / (double)reps, sum * 1000 / (double)(reps * count),
             measured.kernel_launches, measured.uploads, measured.downloads, measured.synchronizations, measured.external_matmul_calls,
-            measured.graph_captures, measured.graph_replays, measured.cutlass_matmul_calls, measured.tiled_attention_calls);
+            measured.graph_captures, measured.graph_replays, measured.cutlass_matmul_calls, measured.tiled_attention_calls,
+            measured.decode_ffn_calls, measured.paged_attention_calls, measured.paged_attention_256, measured.paged_attention_512);
         else printf("%s%-7zu %12.3f %12.3f %12.3f %12.3f\n", mode ? "tg" : "pp", count, rates, sd, sum * 1000 / (double)reps, sum * 1000 / (double)(reps * count));
         fflush(stdout);
     }

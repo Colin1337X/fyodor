@@ -1,4 +1,5 @@
 #include "fyodor_client.h"
+#include "fyodor_tools.h"
 #ifdef FYODOR_TUI_MAIN
 #include "fyodor_tui.h"
 #include "../tui/tui.h"
@@ -11,6 +12,16 @@ static int terminal_run(int argc,char **argv)
 #endif
 #include <stdint.h>
 #include <stdlib.h>
+static int run(int argc,char **argv)
+{
+#ifdef FYODOR_TUI_MAIN
+    if(argc>1 && !strcmp(argv[1],"chat")) return fyodor_tools_run(argc,argv);
+    return terminal_run(argc,argv);
+#else
+    int result=fyodor_tools_run(argc,argv);
+    return result<0?fyodor_command_run(argc,argv,stdin,stdout,stderr):result;
+#endif
+}
 #ifdef _WIN32
 #include <windows.h>
 #include <fcntl.h>
@@ -28,21 +39,13 @@ int wmain(int argc,wchar_t **wide)
         if(argv[i]==NULL||WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide[i],-1,argv[i],bytes,NULL,NULL)!=bytes) goto cleanup;
     }
     if(_setmode(_fileno(stdin),_O_BINARY)==-1||_setmode(_fileno(stdout),_O_BINARY)==-1) goto cleanup;
-#ifdef FYODOR_TUI_MAIN
-    result=terminal_run(argc,argv);
-#else
-    result=fyodor_command_run(argc,argv,stdin,stdout,stderr);
-#endif
+    result=run(argc,argv);
 cleanup:
     for(int i=0;i<argc;++i) free(argv[i]);
     free(argv); return result;
 }
 #else
 int main(int argc,char **argv) {
-#ifdef FYODOR_TUI_MAIN
-    return terminal_run(argc,argv);
-#else
-    return fyodor_command_run(argc,argv,stdin,stdout,stderr);
-#endif
+    return run(argc,argv);
 }
 #endif

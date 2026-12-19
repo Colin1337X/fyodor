@@ -162,6 +162,39 @@ static int nya_cuda_symbol(void *library, const char *name, void *destination, s
     return 0;
 }
 
+/* Query the display device without compiling kernels or creating a context.
+   A remapped CUDA ordinal may not match NVML, so leave that case unknown. */
+int nya_cuda_memory_snapshot(uint64_t *available, uint64_t *total)
+{
+    if (getenv("CUDA_VISIBLE_DEVICES") != NULL) return -1;
+#ifdef _WIN32
+    void *lib = (void *)LoadLibraryExW(L"nvml.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+    void *lib = dlopen("libnvidia-ml.so.1",RTLD_NOW|RTLD_LOCAL);
+#endif
+    if (!lib) return -1;
+    int (*init)(void), (*shutdown_nvml)(void), (*get_device)(unsigned,void **), (*count)(unsigned *);
+    struct nv_memory { unsigned long long total, free, used; } memory;
+    int (*info)(void *,struct nv_memory *);
+    int result = -1;
+    if (!nya_cuda_symbol(lib,"nvmlInit_v2",&init,sizeof(init)) &&
+        !nya_cuda_symbol(lib,"nvmlShutdown",&shutdown_nvml,sizeof(shutdown_nvml)) &&
+        !nya_cuda_symbol(lib,"nvmlDeviceGetCount_v2",&count,sizeof(count)) &&
+        !nya_cuda_symbol(lib,"nvmlDeviceGetHandleByIndex_v2",&get_device,sizeof(get_device)) &&
+        !nya_cuda_symbol(lib,"nvmlDeviceGetMemoryInfo",&info,sizeof(info)) && !init()) {
+        void *device;
+        unsigned n;
+        if (!count(&n) && n == 1 && !get_device(0,&device) && !info(device,&memory) && memory.free <= memory.total) {
+            *available = memory.free;
+            *total = memory.total;
+            result = 0;
+        }
+        shutdown_nvml();
+    }
+    nya_cuda_close(lib);
+    return result;
+}
+
 #ifdef NYA_ENABLE_CUTLASS
 #include "cutlass/loader.inc"
 #endif

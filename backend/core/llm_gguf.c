@@ -1418,7 +1418,7 @@ static int nya_llm_load_impl(
     nya_llm_context **output,
     char *error,
     size_t error_capacity,
-    int projector
+    int projector, int inspect_only
 )
 {
     nya_llm_context *context;
@@ -1543,7 +1543,7 @@ static int nya_llm_load_impl(
 
     /* Accelerators are optional: an unavailable driver/device must not prevent
        a valid model from loading or the CPU execution path from being used. */
-    context->compute = nya_compute_create();
+    if (!inspect_only) context->compute = nya_compute_create();
     *output = context;
     return 0;
 }
@@ -1551,13 +1551,19 @@ static int nya_llm_load_impl(
 int nya_llm_load(const char *path, uint64_t expected_size, nya_llm_context **output,
     char *error, size_t error_capacity)
 {
-    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 0);
+    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 0, 0);
+}
+
+int nya_llm_inspect(const char *path, uint64_t expected_size, nya_llm_context **output,
+    char *error, size_t error_capacity)
+{
+    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 0, 1);
 }
 
 int nya_llm_load_projector(const char *path, uint64_t expected_size, nya_llm_context **output,
     char *error, size_t error_capacity)
 {
-    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 1);
+    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 1, 0);
 }
 
 /* Release tokenizer strings, tensor bindings, and the mapped model. */
@@ -1651,6 +1657,57 @@ int nya_llm_text_is_utf8(const char *text, size_t length)
         position += width;
     }
     return 1;
+}
+
+int nya_llm_output_init(nya_llm_output *output, const nya_generation_stream *stream)
+{
+    memset(output, 0, sizeof(*output));
+    output->stream = stream;
+    if (!stream) return 0;
+    for (size_t i = 0; i < NYA_GENERATION_MAX_STOPS; ++i) {
+        if (!stream->stop[i]) continue;
+        size_t length = strlen(stream->stop[i]);
+        if (!length || length > NYA_GENERATION_MAX_STOP_BYTES ||
+            !nya_llm_text_is_utf8(stream->stop[i], length)) return -1;
+        output->stop_lengths[i] = length;
+    }
+    return 0;
+}
+
+/* A pending stop may overlap a later, complete stop. Keep looking for a
+   match even after withholding the earlier prefix. Revisit at most 127
+   pending stop bytes and three incomplete UTF-8 bytes on the next token. */
+int nya_llm_output_flush(nya_llm_output *output, nya_generation_response *response, int final)
+{
+    const nya_generation_stream *stream = output->stream;
+    if (!stream) return final && !nya_llm_text_is_utf8(response->text, response->text_length) ? -1 : 0;
+    size_t position = output->committed, safe = response->text_length;
+    while (position < response->text_length) {
+        const char *piece = response->text + position;
+        size_t remaining = response->text_length - position;
+        size_t width = nya_llm_utf8_length((const unsigned char *)piece, remaining);
+        if (!width) {
+            if (final || remaining >= 4) return -1;
+            if (safe > position) safe = position;
+            break;
+        }
+        for (size_t i = 0; i < NYA_GENERATION_MAX_STOPS; ++i) {
+            size_t n = output->stop_lengths[i];
+            if (!n || memcmp(stream->stop[i], piece, remaining < n ? remaining : n)) continue;
+            if (remaining >= n) {
+                safe = response->text_length = position;
+                response->text[position] = '\0';
+                response->stop_reason = NYA_GENERATION_STOP_SEQUENCE;
+                break;
+            }
+            if (!final && safe > position) safe = position;
+        }
+        position += width;
+    }
+    if (safe > output->committed && stream->text &&
+        stream->text(stream->user, response->text + output->committed, safe - output->committed)) return -1;
+    output->committed = safe;
+    return response->stop_reason == NYA_GENERATION_STOP_SEQUENCE;
 }
 
 /* A symbol is a contiguous span in normalized prompt text. Neighbor indices

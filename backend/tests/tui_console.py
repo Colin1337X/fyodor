@@ -161,6 +161,37 @@ try:
                     for char in "\ude00resource list\r":
                         key(hin, char)
                     wait_for(lambda: "Command exit 0" in visible())
+                    # The compose shortcut only prepares the command. Edit in
+                    # the middle before submitting, then find the new note.
+                    key(hin, "a")
+                    wait_for(lambda: ":resource create note " in visible())
+                    for char in 'Launch "TUI_DETAIL_01"':
+                        key(hin, char)
+                    key(hin, "\x00", 0x25)
+                    key(hin, "X")
+                    wait_for(lambda: 'TUI_DETAIL_01X"' in visible())
+                    key(hin, "\r")
+                    wait_for(lambda: "Command exit 0" in visible() and "fyodor://writing/notes/" in visible())
+                    for char in "b/launch\r":
+                        key(hin, char)
+                    wait_for(lambda: "Launch" in visible() and "/launch" in visible())
+                    key(hin, "\r")
+                    wait_for(lambda: "READING" in visible() and "TUI_DETAIL_01X" in visible())
+                    key(hin, "m")
+                    wait_for(lambda: "METADATA" in visible() and "Provenance" in visible())
+                    key(hin, "h")
+                    wait_for(lambda: "REVISION HISTORY" in visible() and "Revision 1" in visible())
+                    for char in ":resource history \t":
+                        key(hin, char)
+                    wait_for(lambda: "fyodor://writing/notes/" in visible())
+                    key(hin, "\x1b")
+                    key(hin, "b")
+                    key(hin, "/")
+                    for char in "\x15no_matches\r":
+                        key(hin, char)
+                    wait_for(lambda: "No matching resources" in visible())
+                    key(hin, "\x1b")
+                    wait_for(lambda: "Launch" in visible() and "/no_matches" not in visible())
                 key(hin, quit_key)
                 assert child.wait(timeout=5) == 0
                 assert (mode(hin), mode(hout)) == original, "Terminal modes not restored"

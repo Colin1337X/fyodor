@@ -1,81 +1,114 @@
-# Native terminal client: initial resource workspace
+# Fyodor terminal workspace
 
-The TUI now supports the ten shared semantic presets, `--theme`, `--color`,
-`--themes`, `--licenses` and interactive `t` to cycle themes. See
-[`themes/README.md`](../themes/README.md) for current behavior and validation.
-The initial checkpoint below predates that addition; Unicode rendering and
-the remaining workspaces are still open.
-
-Build target `fyodor-tui` is pure C. It calls the same `fyodor-client` command
-dispatcher and `fyodor-app` store services as the native CLI, without spawning
-CLI processes. `fyodor_terminal.c` owns terminal modes, input and safe text;
-`fyodor_tui.c` owns the resource workspace and presentation state.
+The native `fyodor-tui` executable provides resource browsing, local chat and a
+[model and training monitor](docs/tui.md). The resource browser uses the
+[shared CLI dispatcher](RESOURCE_CLIENT.md) and store directly. It runs in C
+and keeps your commands and active search in memory for the session.
 
 ```powershell
-.\build-cpu\fyodor-tui.exe --store C:\work\workspace.db --namespace workspace
+fyodor-tui --help
+fyodor-tui --store C:\work\workspace.db --namespace workspace --theme fyodor-dark
+fyodor-tui --store C:\work\workspace.db --namespace workspace --filter draft
+fyodor-tui chat --model E:\models\model.gguf --tokens 128 --engine llama.cpp --device cpu
+fyodor-tui --monitor --metrics training.csv
 ```
 
-The store parent directory must exist. This is a trusted local administrator
-interface, matching the existing resource CLI; selecting a namespace does not
-authenticate a principal. Scoped `context` commands apply their explicit
-principal grants through the shared service. No remote authentication is added.
+The store's parent directory must exist. The resource workspace has trusted
+local administrator access. Choosing a namespace does not authenticate a
+principal. Scoped `context` commands check the supplied principal's grants.
 
-Browse resources in pages of twenty: `j`/`k` select, Enter opens a live content
-preview, `n` advances, `r` returns to the first page, `b` returns to the list,
-`?` opens help, and `q` exits. Detail views use `j`/`k` to scroll lines. Windows
-arrow keys also select/scroll. `:` opens command entry; Enter runs it and Escape
-cancels. Omit the CLI executable and workspace options, for example:
+## Find and read a resource
+
+The list shows each title, type and revision. At 95 columns by 14 rows or
+larger, moving the highlight opens a live preview alongside the list. Smaller
+screens keep the full list and open the reader with Enter. The minimum size is
+45 by 8. The reader wraps long lines, including JSON, and shows the current row
+and revision timestamp in UTC.
+
+| Key | Action |
+|---|---|
+| `j`, `k` or arrows | Move between rows or scroll the reader |
+| Page Up, Page Down, Home, End | Move by screen or jump to the first or last row |
+| `n`, `p`, `r` | Next page, previous page or reload from page one |
+| `/` | Edit the search string, then Enter to apply it or Esc to cancel |
+| Enter or Right | Read the latest stored content |
+| `h` | Show the 20 newest revisions |
+| `[`, `]` | Step through older or newer revisions without modifying them |
+| `m` | Switch between content and metadata with provenance |
+| `e` | Prepare the selected revision's package export in the command line |
+| `a` | Prepare a new note. Type a title and optional body, then Enter to create it |
+| `b`, Left or Esc | Return to the list. Esc from the list clears the search |
+| `:` | Open the native command line |
+| `?`, `t`, `q` | Show keys, cycle themes or quit |
+
+Search matches title, type or canonical URI across the entire namespace. It
+ignores ASCII case and compares other UTF-8 bytes exactly. Search runs on
+submission. It walks pages of summaries and stops when it knows whether a next
+page exists. A sparse match can require scanning the whole namespace. Each
+screen holds at most 20 matches in URI order. The browser saves cursors for
+previous pages. Concurrent writes can change the list, so use `r` to refresh.
+
+## Run commands
+
+Press `:`, then type the command without the executable or workspace flags.
 
 ```text
+overview
+help resource
+resource create note "Ideas" "First draft"
 resource list
-resource export fyodor://writing/notes/01234567-89ab-4cde-8123-456789abcdef
 context search PRINCIPAL query
 ```
 
-Quoted arguments support spaces; backslashes remain literal so Windows paths
-work. There is no shell expansion. Commands use the shared service directly.
-Import is excluded because its package input would conflict with terminal
-input; use the native CLI to import. Command text is bounded to 8 KiB and 91
-arguments. Overflow is rejected rather than executing a truncated command.
-Output/content previews are bounded to 64 KiB and marked when truncated.
+Tab inserts the selected URI at the cursor. Try typing `resource history `
+with the trailing space and pressing Tab. Enter submits and Escape cancels.
+Left, Right, Home and End move within a line. Ctrl-U clears the entry and Ctrl-W
+erases the preceding word. Up and Down recall the latest 16 submitted commands
+and restore the current draft including its cursor. Cancelled input and
+oversized lines stay out of history.
 
-`--plain`, redirected input/output, `TERM=dumb`, or unsupported console modes
-select line mode without terminal escape sequences. Its commands are `list`,
-`next`, `open N`, `back`, `help`, `:COMMAND`, and `quit`; EOF exits. Both views
-escape non-ASCII bytes and controls as printable `\xNN`, preventing saved text
-or command output from injecting escape/clipboard sequences. Original UTF-8
-data remains intact in storage and CLI exports. This is the ASCII fallback,
-not a completed Unicode-width renderer or semantic theme system.
+Quoted arguments support spaces. Backslashes remain literal and there is no
+shell expansion. Commands accept up to 8,191 bytes and 91 arguments. Overflow
+discards the line. Run `resource import` through the CLI because it needs stdin.
+Export and command results are previews capped at 64 KiB. Use the CLI for the
+complete machine-readable package. Generation through `context` commands runs
+synchronously.
 
-Interactive mode saves/restores input/output modes and uses an alternate
-screen. Quit, Ctrl+C/Ctrl+D input and normal process cleanup restore modes.
-SIGINT/SIGTERM are observed between input polls; abrupt process termination
-cannot run cleanup. Native generation remains synchronous: streaming,
-cancellation during commands and model/session lifecycle UI remain open.
-Size is polled and very small screens receive a resize notice. POSIX termios
-support is implemented but not yet built or exercised on POSIX.
+## Snapshots and plain input
+
+```powershell
+fyodor-tui --store C:\work\workspace.db --namespace workspace --snapshot --size 120x28
+"filter Ideas", "history 1", "open 1 1", "meta 1", "quit" |
+    fyodor-tui --store C:\work\workspace.db --namespace workspace --plain
+```
+
+`--snapshot` uses the interactive layout without ANSI sequences and exits
+after one frame. It defaults to 108 columns by 24 rows. Sizes may range from
+1 by 1 to 300 by 100. The last column is reserved to prevent automatic wrapping.
+Snapshots at wide sizes include the selected resource's contents.
+
+`--plain`, redirected streams, `TERM=dumb` and unsupported console modes select
+line input. Enter `help` to see the commands. Use `list`, `next`, `prev` or
+`back` to print pages. Use `filter TEXT` or `/TEXT` to search and `clear` to
+reset the search. Address a row with `open N [REVISION]`, `meta N [REVISION]`
+or `history N`. Prefix native commands with `:`. EOF or `quit` exits.
+
+The resource interface escapes controls and non-ASCII bytes as printable
+`\xNN`, including terminal clipboard sequences. It preserves original UTF-8 in
+storage and exports. It accepts UTF-8 input but currently renders escaped
+non-ASCII text. Interactive mode uses the alternate screen and restores console
+modes on ordinary exit, Ctrl-C and Ctrl-D. An abrupt process kill can bypass
+cleanup. See [theme settings](../themes/README.md) for `--theme`, `--color`,
+`--themes`, `--licenses`, `FYODOR_THEME` and `NO_COLOR`.
 
 ## Verification
 
-The parser/safe-text test covers argument bounds, quoting, literal paths and
-terminal-control escaping. The subprocess workflow imports 22 resources using
-the real CLI, browses both pages, reads content, dispatches commands and checks
-EOF, invalid arguments, oversized input, Unicode paths and safe text in both
-explicit and automatic plain modes.
+```powershell
+ctest --test-dir build-cpu -R application-tui --output-on-failure
+```
 
-The Windows console test creates its own hidden console, enters the alternate
-screen, drives help and a shared-service command with native key events, then
-checks restored input/output modes on quit and Ctrl+C. It never accesses the
-user's terminal. A simulated resize attempt was not retained by this hidden
-console host; interactive resize behavior is **not yet verified**. No visual
-layout, POSIX, supplementary Unicode input, full workspace UI or GPU claims
-follow from these tests. All three TUI tests pass in C17, C23 and ASan/UBSan.
-
-This is an initial resource workspace. Chat, models, training, evaluations,
-benchmarks, nodes, Explore, Writing/Dataset editors, agents, settings, command
-search/history, Unicode rendering and shared themes remain work in progress.
-
-Model inspection and training telemetry are available in the same executable via
-`fyodor-tui --monitor --model PATH` or `fyodor-tui --monitor --metrics CSV`.
-See [monitor usage](docs/tui.md). Resource browsing remains the default; shared
-navigation and semantic themes for the monitor are still pending.
+The C tests cover escapes, quoted arguments, themes and input sequences.
+The subprocess workflow uses a temporary store to exercise paging, filtering,
+historical reads, metadata, narrow and wide snapshots, and malformed commands.
+Windows runs a private hidden console test. POSIX uses a separate PTY test.
+Neither test opens the user's terminal or writes to their workspace.

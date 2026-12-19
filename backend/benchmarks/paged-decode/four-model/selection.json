@@ -1,0 +1,15 @@
+{
+  "declared": "2026-12-18T06:00:19.0003608Z",
+  "reason": "RobloxPlayerBeta active during stock run. Minimum free VRAM in uncontended trials had been over 1,200 MiB, falling to 507-621 MiB in affected windows.",
+  "rule": "Exclude an entire trial if any monitoring sample between start and finish shows less than 900 MiB free VRAM, including prefill. Show original rows as well. Use first five eligible timings in execution order per workload. No timing-based exclusions.",
+  "floor_mib": 900,
+  "additional_stock_rounds": 2,
+  "repeat_warmups": 1,
+  "known_affected_stock_indices": [
+    5,
+    6,
+    7,
+    8,
+    9
+  ]
+}

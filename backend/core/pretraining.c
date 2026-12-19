@@ -1,4 +1,4 @@
-#include "pretraining.h"
+#include "pretraining_private.h"
 #include "training_internal.h"
 #include "training_graph_device.h"
 #include "model.h"
@@ -8,26 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-typedef struct nya_decoder_weight {
-    char name[128];
-    size_t rows, columns;
-    int vector;
-    const nya_llm_tensor *frozen;
-    nya_train_parameter *weight, *a, *b;
-} nya_decoder_weight;
-
-struct nya_train_decoder {
-    nya_train_decoder_config config;
-    nya_decoder_weight *weights;
-    size_t weight_count, parameter_count, parameter_bytes, rank;
-    float lora_scale;
-    nya_train_parameter **parameters;
-    const nya_llm_context *source;
-    uint64_t random;
-    float *frequencies;
-    size_t frequency_stride;
-};
 
 static void decoder_error(char *error, size_t capacity, const char *message)
 {
@@ -141,26 +121,6 @@ failure:
 nya_train_decoder *nya_train_decoder_create(const nya_train_decoder_config *c, char *error, size_t capacity)
 {
     return decoder_create(c,NULL,0,0,error,capacity);
-}
-
-/* Shared-KV readers do not execute their retained K/V tensors. Freeze those
-   unused tensors, and frequency factors, instead of allocating optimizer state
-   for values outside the differentiable graph. Pointer identity also keeps
-   tied input/output embeddings represented by exactly one parameter. */
-static int decoder_gemma_used(const nya_llm_context *c, const nya_llm_tensor *t)
-{
-    if (t == c->token_embedding || t == c->output || t == c->output_norm ||
-        t == c->ple_embedding || t == c->ple_projection || t == c->ple_norm) return 1;
-    for (size_t i = 0; i < c->block_count; ++i) {
-        const nya_llm_layer *w = &c->layers[i];
-        if (t == w->attention_norm || t == w->query || t == w->query_norm ||
-            t == w->attention_output || t == w->attention_post_norm || t == w->feed_forward_norm ||
-            t == w->feed_forward_gate || t == w->feed_forward_up || t == w->feed_forward_down ||
-            t == w->ffn_post_norm || t == w->ple_gate || t == w->ple_projection ||
-            t == w->ple_norm || t == w->output_scale) return 1;
-        if (w->kv_source == i && (t == w->key || t == w->value || t == w->key_norm)) return 1;
-    }
-    return 0;
 }
 
 static nya_train_decoder *decoder_gemma_create(const nya_train_decoder_config *config,
@@ -513,6 +473,62 @@ static int decoder_write_weight(nya_train_decoder *m, FILE *f, const nya_decoder
         if (used == sizeof(bytes)) { if (fwrite(bytes,1,used,f) != used) return -1; used = 0; }
     }
     return used == 0 || fwrite(bytes,1,used,f) == used ? 0 : -1;
+}
+
+/* llama.cpp pairs tensors by base name and suffix. Native linear adapters
+   already store A as [rank, input] and B as [output, rank], contiguous in
+   the final dimension. GGUF lists the contiguous dimension first. Native
+   LoRA leaves embedding tables frozen, including tied output heads. */
+int nya_train_decoder_export_lora(nya_train_decoder *m, FILE *f, char *error, size_t capacity)
+{
+    if (!m || !m->source || !m->rank || !m->parameter_count || !f || ftell(f) != 0) {
+        decoder_error(error,capacity,"adapter export needs an imported LoRA model and a new binary stream");
+        return -1;
+    }
+    if (fwrite("GGUF",1,4,f) != 4 || decoder_u32(f,3) ||
+        decoder_u64(f,m->parameter_count) || decoder_u64(f,4) ||
+        decoder_meta_string(f,"general.type","adapter") ||
+        decoder_meta_string(f,"general.architecture",m->source->is_gemma ? "gemma4" : "llama") ||
+        decoder_meta_string(f,"adapter.type","lora") ||
+        decoder_meta_float(f,"adapter.lora.alpha",m->lora_scale*(float)m->rank)) goto failure;
+
+    uint64_t offset = 0;
+    size_t index = 0;
+    for (size_t i = 0; i < m->weight_count; ++i) {
+        const nya_decoder_weight *w = &m->weights[i];
+        if (!w->a && !w->b) continue;
+        for (size_t j = 0; j < 2; ++j) {
+            nya_train_parameter *p = j ? w->b : w->a;
+            size_t rows = j ? w->rows : m->rank, cols = j ? m->rank : w->columns;
+            char name[sizeof(w->name)+8];
+            snprintf(name,sizeof(name),"%s.lora_%c",w->name,j ? 'b' : 'a');
+            if (!p || index >= m->parameter_count || m->parameters[index++] != p ||
+                !nya_train_parameter_data(p) || decoder_string(f,name) || decoder_u32(f,2) ||
+                decoder_u64(f,cols) || decoder_u64(f,rows) || decoder_u32(f,NYA_LLM_TENSOR_F32) ||
+                decoder_u64(f,offset)) goto failure;
+            uint64_t bytes = (uint64_t)rows*cols*sizeof(float);
+            if (offset > UINT64_MAX-bytes-31) goto failure;
+            offset = (offset+bytes+31)/32*32;
+        }
+    }
+    long header = ftell(f);
+    if (index != m->parameter_count || header < 0 || decoder_padding(f,(uint64_t)header,32)) goto failure;
+    for (size_t i = 0; i < m->weight_count; ++i) {
+        const nya_decoder_weight *w = &m->weights[i];
+        if (!w->a) continue;
+        for (size_t j = 0; j < 2; ++j) {
+            nya_decoder_weight part = {0};
+            part.weight = j ? w->b : w->a;
+            part.rows = j ? w->rows : m->rank;
+            part.columns = j ? m->rank : w->columns;
+            if (decoder_write_weight(m,f,&part) ||
+                decoder_padding(f,(uint64_t)part.rows*part.columns*sizeof(float),32)) goto failure;
+        }
+    }
+    if (!fflush(f)) return 0;
+failure:
+    decoder_error(error,capacity,"GGUF adapter export failed or requires detached finite LoRA weights");
+    return -1;
 }
 
 static int decoder_export_gemma(nya_train_decoder *m, FILE *f)

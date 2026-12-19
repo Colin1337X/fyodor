@@ -9,10 +9,12 @@
 #define TUI_COMMAND_HISTORY 16
 #define TUI_WIDTH 240
 #define TUI_HEIGHT 80
+enum tui_backend { TUI_NATIVE, TUI_PYTORCH, TUI_TENSORFLOW };
 typedef struct tui_sample {
     uint64_t step;
     double loss, rate, validation, gradient, used, peak, capacity, learning_rate;
     unsigned optional;
+    enum tui_backend backend;
     char compute[24];
 } tui_sample;
 typedef struct tui_state {
@@ -36,6 +38,7 @@ int fyodor_monitor_run(int argc,char **argv);
 void tui_init(tui_state *state);
 int tui_key(tui_state *state,uint32_t key);
 int tui_theme(tui_state *state,const char *id);
+int tui_chart(tui_state *state,const char *name);
 int tui_inspect(tui_state *state);
 int tui_metrics(tui_state *state);
 void tui_render(const tui_state *state,tui_frame *frame,int width,int height);

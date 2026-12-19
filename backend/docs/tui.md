@@ -1,74 +1,111 @@
-The existing resource workspace remains the default; use `--monitor` as the first argument for model/training telemetry. Both views use the same native C theme palettes; shared navigation remains pending.
+# Native terminal monitor
 
-# Native terminal workbench
+`fyodor monitor` opens the training and model dashboard. The equivalent entry
+point is `fyodor-tui --monitor`. Running `fyodor-tui` by itself opens the
+[resource workspace](../TUI.md). Both views use the shared terminal palettes.
 
-Build `fyodor-tui` with the ordinary backend CMake build. It uses the C engine,
-Windows Console or POSIX termios, and ANSI output. No Go, Rust, C++, curses,
-Bubble Tea, or other terminal framework is required.
+## Follow a training run
 
+Start a training job in one terminal. Use a fresh output filename for each
+job. The [trainer guide](../training/README.md) covers optional Python providers.
+
+```powershell
+fyodor train --backends
+fyodor train --backend native --data corpus.txt --output model.gguf --metrics run.csv
 ```
-fyodor-tui --monitor --model E:\models\model.gguf
-fyodor-tui --monitor --metrics training.csv --theme catppuccin-mocha
+
+Open the same metrics file in a second terminal. If the writer has yet to
+create it, the dashboard will keep checking. The monitor only reads files.
+Freezing the display or exiting leaves the training job running.
+
+```powershell
+fyodor monitor --metrics run.csv
+fyodor monitor --metrics run.csv --chart validation --theme catppuccin-mocha
+fyodor monitor --metrics run.csv --chart loss --snapshot --size 100x28
+fyodor monitor --model model.gguf --metrics run.csv --view overview
+```
+
+The header identifies the trainer and compute device separately. The optional
+`backend` column accepts `native`, `pytorch` and `tensorflow`. Older CSVs with
+no such column and rows with an empty field are labeled Native Fyodor.
+An unknown provider rejects that row. A change in trainer or a repeated
+or decreasing step number starts a fresh history. This prevents validation
+scores or graph points from carrying over from an earlier run.
+
+The summary shows the latest completed step, its loss and tokens per second.
+The rolling panel uses up to ten completed updates. It shows the arithmetic
+mean of their individual rates, their minimum training loss with its step
+number, and the direction of change between the first and last loss in
+that window. A short run also shows a recent step table when space allows.
+Narrow windows prioritize the current values and use a compact summary.
+
+Validation stays visible with the step at which it was measured. Learning
+rate, gradient norm and device usage, capacity and peak appear when available.
+Capacity is the trainer's reported budget. Missing values leave gaps on the
+graph, and zeroes remain visible. Graphs use one column per update, scaled
+to the visible values. Use `g` and `G` to cycle in either direction, or choose
+`--chart loss|rate|gradient|memory|validation|learning` at launch.
+
+The monitor reads at most the last 64 KiB of rows and retains the latest 192
+samples. It waits for complete lines, rejects malformed or nonfinite metrics
+and clears old samples if the file disappears. A one-second monotonic timer
+drives refreshes independently of input. Explicit refresh and file selection
+take effect immediately. Pausing suspends metric reads.
+
+## Inspect a model
+
+```powershell
+fyodor inspect model.gguf
+fyodor monitor --model model.gguf --view model
 fyodor-tui --monitor --model model.gguf --snapshot
 ```
 
-The model view performs structural container inspection, not model loading or
-inference. Inspection errors distinguish malformed/truncated containers,
-unsupported formats or versions, resource limits, and read failures; failed
-inspection clears the previous model details. The training view follows the CSV produced by `fyodor-train --metrics`:
-step, loss, tokens/s, compute provider, optional validation loss, learning rate, gradient norm,
-and device memory. Memory telemetry shows usage alongside capacity when both are
-available, plus peak usage on its own line. Missing fields stay blank; a reported
-zero remains a real zero. Capacity is the trainer's reported device budget.
-The optional `learning_rate` column reports the optimizer's current value,
-including the value restored by checkpoint resume. The trainer appends this
-column to its CSV; older CSV files remain supported and omit the readout.
-The validation readout retains the latest evaluation within
-the displayed history and labels its step, even when newer training rows have
-no evaluation. Restarting or replacing the metrics history clears the old value.
-The validation graph keeps missing evaluations as gaps rather than repeating
-the last value. Press `g` to cycle loss, tokens/s, gradient norm, device memory, validation-loss, and learning-rate graphs, or
-use `:chart loss|rate|gradient|memory|validation|learning`. Each graph uses a labeled dynamic
-vertical scale; missing optional values remain gaps rather than zeroes. Only complete, finite rows are accepted. Refresh reads at most
-the last 64 KiB and retains at most 192 samples; malformed rows are counted.
-A missing file clears old samples. File replacement/restart is supported.
-Periodic polling uses a one-second monotonic interval, independent of typing
-speed. Explicit refresh and metrics-path commands still refresh immediately;
-pause suppresses reads without accumulating a backlog of refreshes.
+Inspection validates the container and shows its size, architecture,
+tensor and metadata counts, format version and data offset. It reads
+metadata synchronously without loading weights into a model context.
+Failures clear previous details and distinguish unreadable files, malformed
+containers, unsupported formats or versions and inspection resource limits.
+A failed inspection in snapshot mode prints the error and exits with code 1.
+Invalid arguments return 2. A missing metrics file is a waiting state.
 
-Use 1/2/3, Tab, arrows, or hjkl to switch views; `?` opens help, Escape closes it,
-Space freezes metrics, `r` refreshes, and `q` or Ctrl-C exits. The `:` command bar
-accepts `open PATH`, `metrics PATH`, `overview`, `model`, `training`, `pause`,
-`refresh`, `theme ID`, and `quit`. Paths include spaces without extra quoting inside the
-command bar. Tab completes built-in command names and chart choices, extending a unique or shared prefix. Ambiguous matches appear in the status bar; completion never executes a command. Paths and theme IDs remain literal input. Up/Down while editing recalls the last 16 submitted commands, retaining the current draft when you return past the newest entry. Consecutive duplicates are collapsed. Recall does not execute a command; Enter runs it and Escape cancels. History stays in memory for this session only. Commands never invoke a shell. Press `t` to cycle the shared themes, or use
-`--theme ID` / `:theme ID`. `FYODOR_THEME` sets the startup default; an explicit
-`--theme` overrides it. `--themes` lists IDs and `--licenses` shows palette
-attribution. `--color auto|truecolor|256|16|none` selects terminal color support.
-Auto detects `COLORTERM`/`TERM`, falls back to 16 colors, and respects `NO_COLOR`;
-an explicit color mode overrides detection. Theme changes last for this session.
-Snapshot mode emits plain UTF-8 without terminal escape sequences. Interactive mode
-requires a terminal and restores its modes and alternate screen on normal exit
-and handled interruption. Long command paths scroll to keep the editing end
-visible, with a `<` marker for clipped leading text. Scrolling preserves UTF-8
-characters and accounts for wide Korean/CJK characters. While editing, Ctrl-W
-deletes trailing ASCII spaces and the preceding space-delimited word without
-splitting UTF-8 characters; Ctrl-U clears the active command. Both shortcuts
-recover from command overflow and preserve submitted history. Neither executes
-the command.
+## Navigation and output
 
-Windows UTF-16 input discards incomplete surrogate pairs when a command is
-cancelled or a navigation/editing key intervenes. A later orphaned low surrogate
-cannot insert an unintended character into a new command; valid emoji pairs
-still decode as one Unicode character.
+| Keys | Action |
+| --- | --- |
+| `1`, `2`, `3` | Show overview, model or training |
+| Tab, arrows, `h j k l` | Cycle views |
+| `m`, `o` | Start editing a metrics or model path |
+| `g`, `G` | Next or previous graph |
+| Space, `r` | Freeze or resume updates, refresh |
+| `t` | Cycle themes |
+| `:`, `/` | Edit a command |
+| `?`, Escape | Show help, dismiss help or cancel an edit |
+| `q`, Ctrl-C | Exit |
 
-This is an initial inspection/monitoring workbench. It does not yet launch,
-cancel, or resume training, or run interactive generation. Those controls require
-engine lifecycle integration. Model inspection is synchronous. Unicode input is
-supported; display width is a conservative CJK/emoji approximation, not full
-Unicode grapheme segmentation. Combining marks are shown as placeholders.
-Windows interaction has been exercised through console tests and Linux through
-private PTY tests; macOS terminal validation remains pending. Terminals smaller than 48 x 16 show a
-compact resize message. Rendering is capped at 240 x 80 cells.
+The command bar accepts `open PATH`, `metrics PATH`, `overview`, `model`,
+`training`, `pause`, `refresh`, `chart NAME`, `theme ID` and `quit`. Enter paths
+literally, including spaces. Commands never invoke a shell. Tab completes
+built-in words and displays ambiguous matches. Enter runs the command.
+Up and Down recall the last 16 submitted commands and restore the draft
+on returning past the most recent one. History is held in memory for this
+session. Ctrl-W deletes a word and Ctrl-U clears the active edit.
+The end of long input stays visible with a `<` marker for a clipped prefix.
+Unicode width uses a CJK and emoji approximation with placeholders for
+combining marks. Incomplete Windows UTF-16 pairs are discarded on navigation.
+
+Choose a startup view with `--view overview|model|training`. Without that
+option, `--chart` opens training, otherwise the last file option chooses the
+view. Snapshots use plain UTF-8 at 100×28 by default. The optional
+`--snapshot --size COLSxROWS` accepts 48×16 through 240×80. Interactive
+terminals resize within those limits and show a notice when too small.
+The monitor restores terminal modes and the alternate screen on normal
+exit and handled interruption.
+
+`FYODOR_THEME` selects the initial palette. `--theme ID` overrides it.
+Use `--themes` to list IDs or `--licenses` for attribution.
+`--color auto|truecolor|256|16|none` selects terminal color support.
+Auto checks `COLORTERM`, `TERM` and `NO_COLOR`. An explicit mode overrides
+detection. Snapshots always omit escape sequences.
 
 ## Design provenance
 
@@ -86,9 +123,14 @@ CSV partial writes, malformed/nonfinite rows, pause/restart, bounded large-file
 tailing, terminal control sanitization, and thousands of dimension/view
 combinations including extreme finite graph values. Theme tests cover palette switching, invalid
 IDs, all shared palettes at 16/256/true color, and plain-output sanitization.
-`tui-monitor-theme-cli` checks shared palette/license listings, snapshots, option
-validation, and environment overrides through the executable. `tui-snapshot` checks the
-plain executable path. The executable/theme tests pass in GCC C17 CPU and GCC C23
+`tui-monitor-theme-cli` checks shared palette and license listings, compact
+snapshots, option validation, provider switching, rolling values, inspection
+failures and environment overrides through the executable. `tui-snapshot`
+checks the plain executable path.
+
+## Earlier validation records
+
+The original executable and theme tests passed in GCC C17 CPU and GCC C23
 CUDA/Vulkan-enabled builds. The state/render test additionally passes under
 Clang ASan/UBSan on Windows. ConPTY checks cover initial
 render, help, idle rendering, q, and Ctrl-C cleanup. A real Gemma4 12B GGUF

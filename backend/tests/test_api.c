@@ -41,7 +41,121 @@ static int call(nya_server *server, const char *method, const char *path, const 
     int status; CHECK(sscanf(response_text,"HTTP/1.1 %d",&status) == 1);
     if (status != expected) fprintf(stderr,"%s: %s\n",path,response_text);
     CHECK(status == expected);
-    char *json = strstr(response_text,"\r\n\r\n"); CHECK(json != NULL && nya_json_validate(json+4,strlen(json+4)) == 0);
+    char *json = strstr(response_text,"\r\n\r\n");
+    CHECK(json != NULL);
+    if (strstr(response_text, "Content-Type: text/event-stream")) {
+        char *event = json + 4;
+        while (strcmp(event, "data: [DONE]\n\n")) {
+            char *end = strstr(event, "\n\n");
+            CHECK(end && !strncmp(event, "data: ", 6) && end > event + 6);
+            CHECK(nya_json_validate(event + 6, (size_t)(end - event - 6)) == 0);
+            event = end + 2;
+        }
+    } else CHECK(nya_json_validate(json+4,strlen(json+4)) == 0);
+    return 0;
+}
+
+static int test_openai_stream(nya_server *server)
+{
+    const char *path = "/v1/chat/completions";
+    const char *chat = "{\"model\":\"1\",\"messages\":[{\"role\":\"user\",\"name\":\"U\",\"content\":\"a\"}],"
+        "\"temperature\":0,\"top_p\":1,\"top_k\":0,\"presence_penalty\":0,\"frequency_penalty\":0,"
+        "\"seed\":-1,\"logit_bias\":{},\"logprobs\":false,\"n\":1,\"stop\":[],"
+        "\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":2}";
+    CHECK(call(server,"POST",path,chat,0,401) == 0);
+    CHECK(call(server,"POST",path,chat,1,200) == 0);
+    CHECK(strstr(response_text,"Content-Type: text/event-stream") && strstr(response_text,"\"id\":\"chatcmpl-") &&
+        strstr(response_text,"\"object\":\"chat.completion.chunk\"") && strstr(response_text,"\"role\":\"assistant\"") &&
+        strstr(response_text,"\"finish_reason\":null") && strstr(response_text,"\"finish_reason\":\"length\"") &&
+        strstr(response_text,"\"choices\":[],\"usage\":{\"prompt_tokens\":") &&
+        strstr(response_text,"\"completion_tokens\":2") && strstr(response_text,"data: [DONE]"));
+    CHECK(call(server,"POST","/openai/v1/completions",
+        "{\"model\":\"1\",\"prompt\":\"a\",\"temperature\":0,\"max_tokens\":8,\"stream\":true,\"stop\":[\"ca\"]}",1,200) == 0);
+    CHECK(strstr(response_text,"\"text\":\"b\"") && !strstr(response_text,"\"text\":\"c\"") &&
+        strstr(response_text,"\"finish_reason\":\"stop\"") && !strstr(response_text,"\"usage\""));
+    CHECK(call(server,"POST","/v1/completions",
+        "{\"model\":\"1\",\"prompt\":\"a\",\"temperature\":0,\"max_tokens\":8,\"stop\":\"ca\"}",1,200) == 0);
+    CHECK(strstr(response_text,"\"text\":\"b\"") && strstr(response_text,"\"finish_reason\":\"stop\""));
+    const char *bad[] = {"\"stream\":\"true\"", "\"stop\":[1]", "\"stop\":[\"a\",\"b\",\"c\",\"d\",\"e\"]",
+        "\"stream_options\":{}", "\"stream\":true,\"stream_options\":{\"include_usage\":7}",
+        "\"frequency_penalty\":2.1", "\"presence_penalty\":-2.01", "\"logit_bias\":{\"3\":1}", "\"logprobs\":true"};
+    for (size_t i = 0; i < sizeof(bad)/sizeof(bad[0]); ++i) {
+        char body[256];
+        snprintf(body,sizeof(body),"{\"model\":\"1\",\"messages\":[{\"role\":\"user\",\"content\":\"a\"}],%s}",bad[i]);
+        CHECK(call(server,"POST",path,body,1,400) == 0 && strstr(response_text,"invalid_request_error"));
+    }
+    nya_http_request r = {0}; char prompt[1024], scratch[1024]; nya_text_builder b;
+    r.api_style = 1;
+    r.body = "{\"messages\":[{\"role\":\"system\",\"content\":\"Intro\"},{\"role\":\"user\",\"name\":\"A\",\"content\":\"Hi\"},"
+        "{\"role\":\"system\",\"content\":\"Note\"},{\"role\":\"assistant\",\"name\":\"B\",\"content\":\"Hel\"}]}";
+    r.body_length = strlen(r.body);
+    nya_builder_init(&b,prompt,sizeof(prompt));
+    CHECK(!nya_compat_messages(&r,0,&b,scratch,sizeof(scratch)) &&
+        !strcmp(prompt,"system: Intro\nuser: A: Hi\nsystem: Note\nassistant: B: Hel"));
+    nya_builder_init(&b,prompt,sizeof(prompt));
+    CHECK(!nya_compat_messages(&r,1,&b,scratch,sizeof(scratch)) &&
+        !strcmp(prompt,"<|turn>system\nIntro<turn|>\n<|turn>user\nA: Hi<turn|>\n<|turn>system\nNote<turn|>\n"
+                       "<|turn>model\n<|channel>thought\n<channel|>B: Hel"));
+    return 0;
+}
+
+static int test_stream(nya_server *server)
+{
+    const char *path = "/api/v1/generate", *cancel = "/api/v1/generate/cancel";
+    const char *generate = "{\"model_id\":1,\"prompt\":\"a\",\"max_tokens\":8,\"temperature\":0,"
+        "\"stream\":true,\"seed\":42,\"generation_id\":\"test-1\",\"stop\":[\"xyz\",\"ca\"]}";
+    const char *id = "{\"generation_id\":\"test-1\"}";
+    nya_server_internal *internal = server->internal;
+    CHECK(call(server,"POST",path,generate,0,401) == 0);
+    CHECK(call(server,"POST",path,generate,1,200) == 0 && !internal->streams);
+    CHECK(strstr(response_text,"Content-Type: text/event-stream") && strstr(response_text,"\"content\":\"b\"") &&
+        !strstr(response_text,"\"content\":\"c\"") && !strstr(response_text,"\"content\":\"a\"") &&
+        strstr(response_text,"\"completion_tokens\":3") && strstr(response_text,"\"stop_reason\":\"stop\"") &&
+        strstr(response_text,"\"seed\":42") && strstr(response_text,"data: [DONE]"));
+    CHECK(strstr(response_text,"\"engine\":\"nya\"") && strstr(response_text,"\"tokens_per_second\":null") &&
+        strstr(response_text,"\"execution\":") && strstr(response_text,"\"host_kv_bytes\":"));
+    CHECK(call(server,"POST",path,"{\"model_id\":1,\"prompt\":\"a\",\"max_tokens\":8,\"temperature\":0}",1,200) == 0 &&
+        strstr(response_text,"\"decode_tokens\":7") && strstr(response_text,"\"engine\":\"nya\"") &&
+        strstr(response_text,"\"text\":\"bcabcabc\"") && !strstr(response_text,"\"tokens_per_second\":null"));
+    CHECK(call(server,"POST",path,"{\"model_id\":1,\"prompt\":\"a\",\"max_tokens\":8,\"temperature\":0,"
+        "\"stream\":false,\"stop\":\"ca\"}",1,200) == 0 && strstr(response_text,"\"text\":\"b\""));
+    CHECK(call(server,"POST",path,"{\"model_id\":1,\"prompt\":\"a\",\"stream\":true,\"max_tokens\":4,"
+        "\"temperature\":0,\"max_output_bytes\":1}",1,200) == 0 && strstr(response_text,"\"content\":\"b\"") &&
+        strstr(response_text,"\"code\":\"generation_failed\"") && !strstr(response_text,"\"finish_reason\""));
+    CHECK(call(server,"POST",path,"{\"model_id\":999,\"prompt\":\"a\",\"stream\":true}",1,404) == 0 && !internal->streams);
+    const char *bad[] = {"\"stream\":\"true\"", "\"stop\":null", "\"stop\":[]", "\"stop\":\"\"",
+        "\"stop\":[\"a\",1]", "\"stop\":[\"a\",\"b\",\"c\",\"d\",\"e\"]", "\"generation_id\":\"id\"",
+        "\"stream\":true,\"generation_id\":\"abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz012\"",
+        "\"stop\":\"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\"",
+        "\"stream\":true,\"generation_id\":\"???\""};
+    for (size_t i = 0; i < sizeof(bad)/sizeof(bad[0]); ++i) {
+        char body[256];
+        snprintf(body,sizeof(body),"{\"model_id\":1,\"prompt\":\"a\",%s}",bad[i]);
+        CHECK(call(server,"POST",path,body,1,400) == 0 && !internal->streams);
+    }
+    nya_stream_client first = {0}, second = {0};
+    first.server = second.server = server;
+    first.enabled = second.enabled = 1;
+    first.target = 1;
+    second.target = 2;
+    second.draft = 3;
+    strcpy(first.id,"test-1");
+    strcpy(second.id,"test-2");
+    CHECK(!nya_stream_register(&first) && !nya_stream_register(&second));
+    CHECK(call(server,"POST",path,generate,1,409) == 0);
+    CHECK(call(server,"POST",cancel,id,0,401) == 0 && !first.cancelled);
+    CHECK(call(server,"POST",cancel,"{}",1,400) == 0);
+    CHECK(call(server,"POST",cancel,id,1,200) == 0 && first.cancelled && !second.cancelled);
+    CHECK(strstr(response_text,"\"cancelled\":true"));
+    nya_stream_unregister(&first);
+    CHECK(call(server,"POST",cancel,id,1,200) == 0 && strstr(response_text,"\"cancelled\":false"));
+    nya_stream_cancel_model(server,1);
+    CHECK(!second.cancelled);
+    nya_stream_cancel_model(server,3);
+    CHECK(second.cancelled);
+    nya_stream_unregister(&second);
+    CHECK(!internal->streams);
     return 0;
 }
 
@@ -62,7 +176,15 @@ int main(int argc, char **argv)
     CHECK(call(&server,"GET","/anthropic/v1/models",NULL,0,401) == 0 && strstr(response_text,"\"type\":\"error\"") != NULL);
     CHECK(call(&server,"GET","/openai/v1/models",NULL,1,200) == 0 && strstr(response_text,"\"object\":\"list\"") != NULL);
     CHECK(call(&server,"GET","/anthropic/v1/models",NULL,2,200) == 0 && strstr(response_text,"\"has_more\":false") != NULL);
-    CHECK(call(&server,"GET","/api/v1/capabilities",NULL,1,200) == 0 && strstr(response_text,"\"streaming\":false") != NULL);
+    CHECK(call(&server,"GET","/api/v1/capabilities",NULL,1,200) == 0 &&
+        strstr(response_text,"\"openai\":{\"streaming\":true") && strstr(response_text,"\"anthropic\":{\"streaming\":false"));
+    CHECK(strstr(response_text,"\"native_streaming\":true") && strstr(response_text,"\"native_cancel\":true"));
+    CHECK(strstr(response_text,"\"llama_fyodor\":false"));
+    CHECK(call(&server,"POST","/api/v1/generate","{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"llama-fyodor\"}",1,409) == 0);
+    CHECK(strstr(response_text,"\"companion_unavailable\""));
+    CHECK(call(&server,"POST","/api/v1/generate","{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"unknown\"}",1,400) == 0);
+    CHECK(test_stream(&server) == 0);
+    CHECK(test_openai_stream(&server) == 0);
     CHECK(call(&server,"GET","/api/v1/runtime",NULL,1,200) == 0 && strstr(response_text,"\"training_compute\":\"cpu\"") != NULL);
     CHECK(strstr(response_text,"\"rocm\":") && strstr(response_text,"\"mlx\":"));
     CHECK(call(&server,"POST","/api/v1/model/info","{\"model_id\":1}",1,200) == 0 && strstr(response_text,"\"vocabulary_size\":259") != NULL);

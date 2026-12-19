@@ -1,44 +1,119 @@
-# Native resource commands and packages
+# Fyodor command line
 
-The client now also supports [context generation and durable request
-receipts](REQUEST_RECEIPTS.md). Engine-independent application services remain
-available separately; the command dispatcher now lives in `fyodor-client`.
-The counts and binary size below describe the earlier resource-only checkpoint.
+Run `fyodor help` for the command index, `fyodor help workspace` for a guided
+first session or `fyodor help resource find` for one operation. Help does
+not open a database or start a model. `fyodor doctor` lists installed
+companion executables. Their availability depends on the local build.
 
-Build target `fyodor` now provides local resource operations in pure C. It calls
-the shared `fyodor-app` service in process, with no child commands, WebView,
-model engine or language runtime. `fyodor_command_run` in `fyodor_client.h`
-accepts caller-owned input/output/error streams; later native interfaces can
-reuse its command behavior alongside the typed application APIs.
+## First session in PowerShell
 
-The current executable is a resource client foundation, not the full CLI in
-the product brief. Generation, models, training, remote nodes, context, agents,
-TUI rendering and Desktop integration remain unfinished.
+From a folder containing the Fyodor binaries, choose an explicit path and
+namespace. The parent directory must already exist. Opening a new local path
+creates a workspace, including when the first command is `overview`.
+Namespaces use 1–64 ASCII letters, digits, underscores or hyphens.
 
-## Commands
+```powershell
+$here = @('--store', '.\notes.db', '--namespace', 'local')
+$note = .\fyodor.exe @here resource create note 'Field notes' 'Check the north trail.' | ConvertFrom-Json
+.\fyodor.exe @here overview
+.\fyodor.exe @here resource browse --kind note
+.\fyodor.exe @here resource find 'field notes'
+.\fyodor.exe @here resource show $note.uri
+.\fyodor.exe tui @here
+```
+
+The [terminal workspace](TUI.md) accepts the same local commands after
+`:`, without the executable or workspace options. Try `:overview`,
+`:resource browse` or `:help context`. Import reads standard input and
+is available only from the CLI.
+
+**Access model.** The overview and resource commands are trusted local
+administrator views of the selected namespace. A namespace separates data.
+Principal-scoped operations under `context` enforce explicit grants. Use
+`context search` to search permitted titles and content. See the
+[context guide](CONTEXT.md) and [request receipts](REQUEST_RECEIPTS.md).
+
+## Find and review resources
+
+| Command after the workspace options | Result |
+|---|---|
+| `overview [--json]` | Counts by kind and the three most recently changed live resources |
+| `resource browse [OPTIONS]` | One page of live resources with revision, title and full URI |
+| `resource find QUERY [OPTIONS]` | Literal substring in title or URI, ASCII case-insensitive and exact for other UTF-8 bytes |
+| `resource show URI [REVISION]` | Title, URI, revision, modification time in UTC, content size and bounded preview |
+| `resource history URI [BEFORE_REVISION]` | Up to 20 revisions, newest first, including tombstones |
+| `resource list` | Entire live collection as JSONL |
+| `resource export URI [REVISION]` | Full JSON package of the current or selected historical revision |
+
+Both `browse` and `find` support `--kind KIND`, `--limit 1..100`, `--after URI`
+and `--json`. The default page size is ten. Continue with the last URI while
+keeping the same filters. Matching is done in canonical URI order. The
+overview scans summaries in bounded pages with a fixed three-item recent
+list. Each database page uses one read snapshot, so concurrent writes may
+be visible between pages.
+
+```powershell
+$page = @(.\fyodor.exe @here resource browse --limit 5 --json | ConvertFrom-Json)
+if ($page.Count -eq 5) {
+    .\fyodor.exe @here resource browse --limit 5 --after $page[-1].uri
+}
+.\fyodor.exe @here overview --json | ConvertFrom-Json
+```
+
+Human previews stop after 40 lines or 4 KiB of source bytes, preserving
+complete UTF-8 scalars and marking truncation. Escape characters, C1 controls
+and directional formatting are displayed as printable escapes. The original
+text remains intact in storage and export. Machine output can contain user
+text and should be parsed as data.
+
+## Create, update and exchange
 
 ```text
+fyodor resource kinds
 fyodor resource id document
-fyodor --store workspace.db --namespace local resource list
-fyodor --store workspace.db --namespace local resource export URI
+fyodor --store workspace.db --namespace local resource create KIND TITLE [TEXT]
 fyodor --store workspace.db --namespace local resource import [EXPECTED_REVISION]
 fyodor --store workspace.db --namespace local resource delete URI EXPECTED_REVISION
 ```
 
-`id` emits a new canonical URI for a top-level resource kind, without opening
-a database. Nested resource identities must currently be supplied in packages.
-Import reads one complete package from stdin, bounded to 8 MiB. Omit the revision
-or use zero for create-only; pass the revision previously observed in `list`
-for an update. Delete also requires that observed revision. Conflict never
-silently overwrites current data or revives a deleted identity.
+`kinds` and `id` run without a database. Both `id` and `create` allocate a new
+canonical URI for a top-level kind. Only `create` saves a resource. It writes a
+new revision 1 with empty metadata and provenance objects, and returns the URI
+and revision as JSON. Use an import package for child resources, larger text or
+custom metadata. Avoid putting secrets in command arguments, which a shell may
+retain in history.
 
-List emits JSONL, one live resource per line, with URI, title and revision.
-Other successful commands emit JSON; empty lists emit nothing. Diagnostics go
-to stderr. Exit codes: 0 success, 1 storage/allocation/I/O error, 2 usage or
-invalid input, 3 missing resource, 4 revision/parent conflict, 5 busy workspace.
-Windows uses a UTF-16 entry point converted to UTF-8 and binary stdin/stdout.
-Only the explicit path and namespace are used; defaults do not silently select
-a different workspace. The parent directory must already exist.
+Import reads one complete UTF-8 JSON package from standard input, bounded to
+8 MiB. Omit the expected revision or use zero to create. For an update,
+supply the current revision from the last read. Deletion also requires an
+observed revision and leaves history accessible. Stale updates fail with
+exit code 4. Use `fyodor help resource` for folder, move and lore operations.
+
+## Automation and exit codes
+
+`list`, `browse --json`, `find --json`, `folder`, `history`, `context search`
+and `context receipts` emit JSONL. An empty result has no output. `list`,
+`browse --json` and `find --json` share the same URI, title and numeric revision
+fields. `overview --json` emits one object with `namespace`, `total`, `kinds`
+and `recent`. Human views use plain UTF-8 without ANSI styling. Errors go
+to standard error and help for a malformed operation points to that command.
+
+| Code | Workspace command result |
+|---|---|
+| 0 | Success |
+| 1 | File, schema, allocation or runtime failure |
+| 2 | Invalid input or command syntax |
+| 3 | Missing resource or revision |
+| 4 | Stale revision or parent conflict |
+| 5 | Busy workspace |
+| 6 | Principal denied access |
+
+The native dispatcher `fyodor_command_run` accepts caller-owned streams.
+Local resource operations call the shared `fyodor-app` service directly in C.
+The Windows entry point converts UTF-16 arguments to UTF-8 and uses binary
+stdin and stdout. Tool launchers run as the first argument and report the
+child's status. Use `fyodor help tools` for model inspection, planning,
+chat, serving, benchmarking, monitoring and training.
 
 ## Version-1 package
 
@@ -62,32 +137,21 @@ exist in the target namespace before importing children.
 
 Packages carry user content and untrusted metadata/provenance. They neither
 grant permissions nor prove source authenticity. They omit store namespace,
-revision history and application credentials; they do not redact secrets a
-user has explicitly placed in document content or metadata. Metadata such as
+revision history and application credentials. Secrets included in content or
+metadata remain in the exported data. Metadata such as
 an arbitrary `permissions` property has no authority. Export/import preserves
-JSON values, not insignificant whitespace. Imports use the same transactional
+JSON values. Whitespace can change. Imports use the same transactional
 history and conflict checks as direct application writes.
 
-The listing API returns at most 100 summaries, sorted by canonical URI bytes,
-with a URI cursor for the next page. Each page uses one read snapshot. Multiple
-pages are not a single snapshot while another process modifies the database.
-The command streams these bounded pages rather than loading every document.
+## Validation
 
-## Validation, Windows 2026-09-29
+`backend/tests/resource_cli.py` drives the real native executable, including
+Unicode paths and titles, help without database creation, preview escaping,
+historical reads, URI pagination, filters, namespace boundaries, conflicts,
+permissions and package limits. Pass a compatible fixture model as the
+optional second argument to exercise generation with request receipts.
+The CTest case `application-resource-cli` provides this fixture.
 
-- Complete GCC C17 CPU suite: **56 passed, 0 failed, 4 ROCm/MLX hardware skips**.
-  Raw CTest output: `build-cpu/resource-cli-tests.log`.
-- Final application tests: **5 passed** under LLVM-MinGW ASan/UBSan and **5
-  passed** under GCC C23. The C23 build enables CUDA but these tests use no GPU.
-- Package tests cover cross-namespace round trips, explicit revision conflicts,
-  exact-size unterminated input, Unicode and JSON escaping, maximum 1 MiB content
-  expanding beyond 6 MiB, duplicate/unknown fields, embedded NUL and oversized
-  input rejection, and 105-resource pagination with deleted entries excluded.
-- Actual CLI subprocess tests cover UTF-8 Korean/emoji database paths and titles,
-  piped stdin, parsed stdout/JSONL, stderr/exit codes, create/update/delete,
-  failed stale updates, malformed/oversized packages, and retained content after
-  failures. They invoke the native executable, not an alternate implementation.
-- The GCC C17 executable is **1,590,679 bytes**, importing only `bcrypt.dll`,
-  `KERNEL32.dll`, and `msvcrt.dll`. No new runtime dependency was introduced in
-  this checkpoint. No startup-performance claim, POSIX execution, remote-client
-  functionality or full-product completion is implied.
+```powershell
+python -B backend/tests/resource_cli.py .\build-cpu\fyodor.exe
+```

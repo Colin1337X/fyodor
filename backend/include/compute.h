@@ -31,6 +31,9 @@ typedef struct nya_compute_stats {
     unsigned external_matmul_kind; /* 0 native, 1 cuBLAS, 2 CUTLASS 3xTF32, 3 rocBLAS F32, 4 MLX F32 */
     unsigned long long cutlass_matmul_calls; /* subset of external_matmul_calls */
     unsigned long long tiled_attention_calls; /* native query-tiled prefill */
+    size_t page_size, paged_kv_bytes; /* CPU pool payload, separate from device KV */
+    unsigned long long paged_attention_calls, paged_attention_256, paged_attention_512;
+    unsigned long long decode_ffn_calls;
 } nya_compute_stats;
 typedef struct nya_compute_plan nya_compute_plan;
 /* Optional synchronous gated feed-forward chain. Matrices are row-major

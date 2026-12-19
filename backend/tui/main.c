@@ -44,18 +44,43 @@ static uint32_t event(void) {
 #endif
 static volatile sig_atomic_t stopping;
 static void stop(int signum) {(void)signum;stopping=1;}
+static int frame_size(const char *arg,int *width,int *height)
+{
+    char *next;
+    if(*arg<'0' || *arg>'9') return -1;
+    long w=strtol(arg,&next,10);
+    if(*next!='x' || next[1]<'0' || next[1]>'9') return -1;
+    long h=strtol(next+1,&next,10);
+    if(*next || w<48 || w>TUI_WIDTH || h<16 || h>TUI_HEIGHT) return -1;
+    *width=(int)w;*height=(int)h;
+    return 0;
+}
 int fyodor_monitor_run(int argc,char **argv)
 {
     tui_state state;tui_init(&state);int snapshot=0,width=100,height=28;
     const char *theme_id=getenv("FYODOR_THEME"),*color_id="auto";
+    const char *requested_size=NULL,*requested_view=NULL,*requested_chart=NULL;
     if(argc==2 && !strcmp(argv[1],"--themes")) {
         for(size_t i=0;i<fyodor_theme_count();++i) puts(fyodor_theme_at(i)->id);
         return 0;
     }
     if(argc==2 && !strcmp(argv[1],"--licenses")) {fputs(fyodor_theme_license(),stdout);return 0;}
     for(int i=1;i<argc;++i) {
-        if(!strcmp(argv[i],"--help")) {puts("fyodor-tui --monitor [--model PATH] [--metrics CSV] [--snapshot]\n  [--theme ID] [--color auto|truecolor|256|16|none]\n  --themes / --licenses\nKeys: 1-3 views, : commands, ? help, t theme, Space pause, q quit");return 0;}
+        if(!strcmp(argv[i],"--help")) {
+            puts("fyodor monitor [--model PATH] [--metrics CSV]\n"
+                 "fyodor-tui --monitor [--model PATH] [--metrics CSV]\n"
+                 "  --view overview|model|training\n"
+                 "  --chart loss|rate|gradient|memory|validation|learning\n"
+                 "  --snapshot [--size COLSxROWS]    Plain text, default 100x28\n"
+                 "  --theme ID   --color auto|truecolor|256|16|none\n"
+                 "  --themes     --licenses\n"
+                 "1-3 views   m metrics   o model   g graph   Space freeze   ? help   q quit");
+            return 0;
+        }
         if(!strcmp(argv[i],"--snapshot")) {snapshot=1;continue;}
+        if(!strcmp(argv[i],"--size") && i+1<argc) {requested_size=argv[++i];continue;}
+        if(!strcmp(argv[i],"--chart") && i+1<argc) {requested_chart=argv[++i];continue;}
+        if(!strcmp(argv[i],"--view") && i+1<argc) {requested_view=argv[++i];continue;}
         if((!strcmp(argv[i],"--theme") || !strcmp(argv[i],"--color")) && i+1<argc) {
             if(!strcmp(argv[i],"--theme")) theme_id=argv[++i];else color_id=argv[++i];
             continue;
@@ -66,15 +91,32 @@ int fyodor_monitor_run(int argc,char **argv)
         if(!target || ++i==argc || strlen(argv[i])>=capacity || !*argv[i]) {fputs("Invalid arguments; use --help\n",stderr);return 2;}
         memcpy(target,argv[i],strlen(argv[i])+1);
     }
+    if(requested_size && (!snapshot || frame_size(requested_size,&width,&height))) {
+        fputs("Use --snapshot --size COLSxROWS in the range 48x16 to 240x80.\n",stderr);
+        return 2;
+    }
+    if(requested_chart && tui_chart(&state,requested_chart)) {fprintf(stderr,"%s\n",state.status);return 2;}
+    if(requested_view) {
+        if(!strcmp(requested_view,"overview")) state.view=0;
+        else if(!strcmp(requested_view,"model")) state.view=1;
+        else if(!strcmp(requested_view,"training")) state.view=2;
+        else {fputs("Choose --view overview, model or training.\n",stderr);return 2;}
+    }
     fyodor_color_mode color;
     if((theme_id && tui_theme(&state,theme_id)) || fyodor_theme_parse_color(color_id,&color)) {
         fputs("Invalid theme or color mode; use --themes or --help.\n",stderr);return 2;
     }
     state.compiled=(nya_compute_cuda_compiled()?1U:0U)|(nya_compute_vulkan_compiled()?2U:0U)|(nya_compute_backend_compiled("rocm")?4U:0U)|(nya_compute_backend_compiled("mlx")?8U:0U);
-    if(*state.model_path) tui_inspect(&state);
+    int inspection_error=*state.model_path && tui_inspect(&state)!=0;
+    if(snapshot && inspection_error) fprintf(stderr,"%s\n",state.status);
     if(*state.metrics_path) tui_metrics(&state);
     tui_frame *frame=malloc(sizeof(*frame));if(!frame) return 1;
-    if(snapshot) {tui_render(&state,frame,width,height);tui_write(stdout,frame,0,0);free(frame);return 0;}
+    if(snapshot) {
+        tui_render(&state,frame,width,height);
+        tui_write(stdout,frame,0,0);
+        free(frame);
+        return inspection_error || ferror(stdout)?1:0;
+    }
     if(terminal()) {free(frame);fputs("Interactive terminal unavailable; use --snapshot for plain output.\n",stderr);return 2;}
     signal(SIGINT,stop);signal(SIGTERM,stop);fputs("\033[?1049h\033[?25l",stdout);
     double refreshed=nya_runtime_monotonic_seconds();int dirty=1,old_width=0,old_height=0;

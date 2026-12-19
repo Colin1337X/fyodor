@@ -60,8 +60,7 @@ input, select, textarea { color: var(--text); }
   box-shadow: none;
 }
 
-.rail nav button.active, .history-item.active, .wordmark span,
-.chat-empty > b, .message > i {
+.rail nav button.active, .history-item.active, .message > i {
   box-shadow: var(--clay-control);
 }
 
@@ -189,6 +188,25 @@ input, select, textarea { color: var(--text); }
 .agent-workspace .config-grid label { display: grid; gap: 8px; min-width: 0; }
 .agent-workspace .resource-list button { width: 100%; text-align: left; overflow-wrap: anywhere; }
 .agent-workspace .resource-list button[aria-pressed='true'] { background: var(--hover); box-shadow: var(--clay-inset); }
+.agent-workspace > .view-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+#agent-companion { display: inline-flex; align-items: center; gap: 8px; }
+#agent-companion svg { width: 18px; height: 18px; }
+#agent-companion-status:empty, #companion-error:empty { display: none; }
+#companion-launch {
+  width: min(440px, calc(100vw - 28px)); max-height: calc(100dvh - 32px); overflow: auto;
+  margin: auto; padding: 0; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+#companion-launch::backdrop { background: var(--scrim); }
+#companion-launch .companion-body { padding: 16px var(--space); line-height: 1.55; }
+#companion-launch p { margin: 0; overflow-wrap: anywhere; }
+#companion-launch label { display: block; margin: 16px 0 6px; font-weight: 600; }
+#companion-launch .companion-folder { display: flex; gap: 8px; align-items: center; }
+#companion-path { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .92em; }
+#companion-source { width: 100%; }
+#companion-launch #companion-info { margin-top: 8px; white-space: pre-line; }
+#companion-launch #companion-error { margin-top: 12px; color: var(--error); }
+#companion-launch footer { display: flex; justify-content: end; flex-wrap: wrap; gap: 8px; padding: 12px var(--space); border-top: 1px solid var(--line); }
 .agent-tool-list { display: flex; gap: 16px; flex-wrap: wrap; margin: 18px 0; }
 .agent-limits { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .agent-run-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: var(--space); margin-top: var(--space); }

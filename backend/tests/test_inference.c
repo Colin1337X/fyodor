@@ -23,6 +23,15 @@ static int gate_pair_env(const char *value)
 #endif
 }
 
+static int page_size_env(const char *value)
+{
+#ifdef _WIN32
+    return _putenv_s("NYA_PAGE_SIZE", value);
+#else
+    return setenv("NYA_PAGE_SIZE", value, 1);
+#endif
+}
+
 static int check_cache_snapshot(nya_llm_session *candidate, nya_llm_session *reference,
     const nya_llm_context *model, size_t position, size_t count)
 {
@@ -167,7 +176,8 @@ static int validate_model(int argc, char **argv, unsigned window, int shared_kv)
         cpu.compute=cpu_compute;
         fprintf(stderr,"Exact CUDA projection fusion equivalence against unfused execution\n");
     }
-    size_t capacity = m->context_length < 128 || getenv("NYA_TEST_ATTENTION_TILES") || getenv("NYA_TEST_RING_KV") ? m->context_length : 128;
+    int paged = argc > 2 && !strcmp(argv[2], "cpu-paged");
+    size_t capacity = m->context_length < 128 || paged || getenv("NYA_TEST_ATTENTION_TILES") || getenv("NYA_TEST_RING_KV") ? m->context_length : 128;
     if (argc > 3) { char *end; unsigned long n = strtoul(argv[3], &end, 10);
         if (*end || n < 3 || n > m->context_length || n > 4096) goto done;
         capacity = (size_t)n;
@@ -176,7 +186,9 @@ static int validate_model(int argc, char **argv, unsigned window, int shared_kv)
     int gate_unset=gate_setting==NULL;
     int gate_disabled=gate_setting && !strcmp(gate_setting,"0");
     if ((getenv("NYA_TEST_GATE_UP") || getenv("NYA_TEST_QKV") || getenv("NYA_TEST_RESIDUAL") || getenv("NYA_TEST_ROPE_PAIR")) && gate_pair_env("0")) goto done;
+    if (paged && page_size_env("0")) goto done;
     reference = nya_llm_session_create(&cpu, capacity, error, sizeof(error));
+    if (paged && page_size_env("16")) goto done;
     if ((getenv("NYA_TEST_GATE_UP") || getenv("NYA_TEST_QKV") || getenv("NYA_TEST_RESIDUAL") || getenv("NYA_TEST_ROPE_PAIR")) && gate_pair_env("1")) goto done;
     candidate = nya_llm_session_create(&view, capacity, error, sizeof(error));
     if ((getenv("NYA_TEST_GATE_UP") || getenv("NYA_TEST_QKV") || getenv("NYA_TEST_RESIDUAL") || getenv("NYA_TEST_ROPE_PAIR")) && gate_pair_env(gate_unset ? "" : gate_disabled ? "0" : "1")) goto done;
@@ -206,7 +218,24 @@ static int validate_model(int argc, char **argv, unsigned window, int shared_kv)
         nya_llm_session_reset(reference); nya_llm_session_reset(candidate);
         if (nya_llm_session_logits(candidate) != NULL) goto done;
         size_t count = capacity - pass;
-        if (nya_llm_session_run(candidate, tokens, count, getenv("NYA_TEST_DECODE") != NULL)) goto done;
+        if (paged) {
+            size_t prefill = pass == 1 ? 0 : count - 1;
+            unsigned long long before = resources.paged_attention_calls;
+            if (prefill && nya_llm_session_run(candidate, tokens, prefill, 0)) goto done;
+            if (nya_llm_session_run(candidate, tokens + prefill, count - prefill, 1)) goto done;
+            nya_llm_session_stats(candidate, &resources);
+            unsigned long long expected = (count - prefill) * view.block_count * view.layers[0].head_count;
+            if (resources.page_size != 16 || resources.paged_attention_calls - before != expected ||
+                (view.layers[0].head_dimension == 256 && !resources.paged_attention_256) ||
+                (view.layers[0].head_dimension == 512 && !resources.paged_attention_512)) goto done;
+            if (window && count > 256) {
+                if (resources.paged_kv_bytes >= capacity * view.cache_width * 8 ||
+                    !nya_llm_session_rewind(candidate, 1)) goto done;
+                if (nya_llm_session_rewind(candidate, count - 17) ||
+                    nya_llm_session_run(candidate, tokens + count - 17, 16, 0) ||
+                    nya_llm_session_run(candidate, tokens + count - 1, 1, 1)) goto done;
+            }
+        } else if (nya_llm_session_run(candidate, tokens, count, getenv("NYA_TEST_DECODE") != NULL)) goto done;
         nya_llm_session_stats(candidate, &resources);
         if (getenv("NYA_TEST_ATTENTION_TILES")) {
             unsigned width = m->layers[0].head_dimension;
@@ -249,6 +278,7 @@ static int validate_model(int argc, char **argv, unsigned window, int shared_kv)
             }
             free(buffer);
         }
+        if (paged && check_cache_snapshot(candidate, reference, m, count - 2, 2)) goto done;
         const float *a = nya_llm_session_logits(reference), *b = nya_llm_session_logits(candidate);
         double maximum = 0, relative = 0, squared = 0;
         size_t worst = 0;
@@ -269,6 +299,7 @@ static int validate_model(int argc, char **argv, unsigned window, int shared_kv)
         uint32_t invalid = m->tokenizer.vocabulary_size;
         if (nya_llm_session_run(candidate, &invalid, 1, 1) == 0 ||
             nya_llm_session_run(candidate, tokens, capacity+1, 0) == 0) goto done;
+        if (paged) nya_llm_session_stats(candidate, &resources);
     }
     if (getenv("NYA_TEST_GRAPH") && check_graph_reuse(candidate, reference, m, tokens, capacity)) goto done;
     if ((getenv("NYA_TEST_GATE_UP") || getenv("NYA_TEST_QKV") || getenv("NYA_TEST_RESIDUAL") || getenv("NYA_TEST_ROPE_PAIR"))) {
@@ -290,18 +321,29 @@ done:
 
 int main(int argc, char **argv)
 {
-    if (argc < 2 || strcmp(argv[1], "--attention-shapes")) return validate_model(argc,argv,0,0);
+    int paged = argc > 1 && !strcmp(argv[1], "--paged-shapes");
+    if (!paged && (argc < 2 || strcmp(argv[1], "--attention-shapes"))) return validate_model(argc,argv,0,0);
     if (argc != 3 || strlen(argv[2]) > 1000) return 2;
     const unsigned widths[] = {32,64,64,128,128,130,256,64,128};
     const unsigned windows[] = {0,0,1,0,17,17,0,257,513};
     const unsigned contexts[] = {65,1025,273,273,273,65,65,289,577};
-    for (size_t i = 0; i < sizeof(widths)/sizeof(widths[0]); ++i) {
+    const unsigned page_widths[] = {16, 16, 256, 512};
+    for (size_t i = 0; i < (paged ? sizeof(page_widths)/sizeof(page_widths[0]) : sizeof(widths)/sizeof(widths[0])); ++i) {
         nya_train_decoder_config config; nya_train_decoder_defaults(&config);
         config.embedding_length = widths[i]*2; config.feed_forward_length = widths[i]*4;
         config.head_count = 2; config.kv_head_count = 1; config.block_count = 2;
         /* The first tiled shape crosses two full 512-token prefill chunks,
            then checks decode/reset reuse with more than 1024 cached tokens. */
         config.context_length = contexts[i]; config.seed = 123+i;
+        unsigned window = windows[i];
+        if (paged) {
+            config.context_length = i < 2 ? 289 : 5;
+            config.block_count = i < 2 ? 2 : 1;
+            config.head_count = i < 2 ? 2 : 1;
+            config.embedding_length = page_widths[i] * config.head_count;
+            config.feed_forward_length = 32;
+            window = i == 1 ? 17 : 0;
+        }
         char error[512] = {0}, path[1100];
         snprintf(path,sizeof(path),"%s-%zu.gguf",argv[2],i);
         nya_train_decoder *decoder = nya_train_decoder_create(&config,error,sizeof(error));
@@ -311,9 +353,10 @@ int main(int argc, char **argv)
         if (file && fclose(file)) result = -1;
         nya_train_decoder_free(decoder);
         if (result) { fprintf(stderr,"shape export: %s\n",error); return 1; }
-        char *args[] = {argv[0],path,"resident"};
-        fprintf(stderr,"attention width=%u window=%u shared=%u\n",widths[i],windows[i],(unsigned)(i&1));
-        result = validate_model(3,args,windows[i],(int)(i&1));
+        char *args[] = {argv[0],path,paged ? "cpu-paged" : "resident"};
+        unsigned shared = config.block_count == 2 ? (unsigned)(i & 1) : 0;
+        fprintf(stderr,"attention width=%u window=%u shared=%u\n",config.embedding_length / config.head_count,window,shared);
+        result = validate_model(3,args,window,(int)shared);
         if (result) return result;
     }
     return 0;

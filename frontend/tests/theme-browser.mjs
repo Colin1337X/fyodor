@@ -34,13 +34,19 @@ try {
   await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
   const pending=new Map();let next=1;
   socket.onmessage=({data})=>{const item=JSON.parse(data);if(pending.has(item.id)){const {resolve,reject,timer}=pending.get(item.id);clearTimeout(timer);pending.delete(item.id);item.error?reject(Error(JSON.stringify(item.error))):resolve(item.result);}};
-  function call(method,params={},sessionId){return new Promise((resolve,reject)=>{const id=next++;const timer=setTimeout(()=>{pending.delete(id);reject(Error(`Timeout ${method}`));},15000);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params,sessionId}));});}
-  const {targetId}=await call('Target.createTarget',{url:process.env.FYODOR_PREVIEW || 'http://127.0.0.1:5178/'});
+  // Resource QA can perform an entire page of real SQLite writes in one call.
+  const timeout=process.env.FYODOR_RESOURCE_QA?45000:15000;
+  function call(method,params={},sessionId){return new Promise((resolve,reject)=>{const id=next++;const timer=setTimeout(()=>{pending.delete(id);reject(Error(`Timeout ${method}`));},timeout);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params,sessionId}));});}
+  const {targetId}=await call('Target.createTarget',{url:'about:blank'});
   const {sessionId}=await call('Target.attachToTarget',{targetId,flatten:true});
   await call('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:profile});
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false},sessionId);
+  const navigation=await call('Page.navigate',{url:process.env.FYODOR_PREVIEW || 'http://127.0.0.1:5178/'},sessionId);
+  assert.ok(!navigation.errorText,navigation.errorText);
   const evaluate=async expression=>{const result=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},sessionId);assert.ok(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));return result.result.value;};
   for(let i=0;i<50;++i){if(await evaluate('!!window.fyodorAppearance && !!document.querySelector(".app-shell")'))break;await new Promise(r=>setTimeout(r,100));}
+  assert.ok(await evaluate('!!window.fyodorAppearance && !!document.querySelector(".app-shell")'),
+    'Preview failed to mount in the temporary profile. '+await evaluate('document.title + " " + location.origin'));
   const reload=async()=>{
     const origin=await evaluate('performance.timeOrigin');
     await call('Page.reload',{},sessionId);
@@ -51,6 +57,10 @@ try {
     throw Error('Reload did not complete');
   };
   const results=[];
+  if(process.env.FYODOR_NATIVE_QA){
+    const {testNativeChat}=await import('./native-chat.mjs');
+    await testNativeChat({evaluate,reload,call,sessionId,output,profile,path:process.env.FYODOR_NATIVE_QA});
+  }
   const themes=await evaluate('window.fyodorThemes.map(t=>({id:t.id,background:t.roles.background,text:t.roles.text}))');
   for(const theme of themes){
     await evaluate(`window.fyodorAppearance.set({theme:${JSON.stringify(theme.id)}})`);
@@ -554,6 +564,10 @@ try {
 
 
 
+  }
+  if(process.env.FYODOR_QA_PARITY){
+    const {parityBrowser}=await import('./parity-browser.mjs');
+    await parityBrowser({evaluate,reload,call,sessionId,output,file:process.env.FYODOR_QA_PARITY});
   }
   await writeFile(path.join(output,'results.json'),JSON.stringify(results,null,2));
   console.log(`${themes.length} browser palettes, computed colors, overflow and reload persistence passed`);

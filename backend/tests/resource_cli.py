@@ -16,6 +16,65 @@ def run(args, code=0, data=None):
         assert not result.stdout and result.stderr, (result.stdout, result.stderr)
     return result.stdout
 
+with tempfile.TemporaryDirectory(prefix="fyodor-workspace-") as directory:
+    path = pathlib.Path(directory) / "workspace.db"
+    scope = ["--store", str(path), "--namespace", "local"]
+    resource = scope + ["resource"]
+    assert b"doctor" in run(["--help"]) and b"resource" in run(["help"])
+    assert b"pretrain" in run(["help", "train"])
+    assert b"permissions" in run(["context", "--help"])
+    assert b"--limit" in run(["resource", "find", "-h"])
+    assert b"QUERY" in run(["help", "resource", "find"])
+    assert b"generate" in run(scope + ["help", "context"])
+    assert b"write" in run(["help", "context", "write"])
+    assert b"world_lore" in run(["resource", "kinds"])
+    run(["help", "resource", "made-up"], 2)
+    run(["resource", "browse"], 2)
+    run(scope + ["overview", "--bad"], 2)
+    run(scope[:-1] + ["invalid name", "overview"], 2)
+    for command in (["browse", "--limit", "101"], ["browse", "--limit", "0"],
+                    ["browse", "--json", "--json"], ["find", "q", "--after", "bad-uri"],
+                    ["find", ""], ["create", "world_lore", "title"], ["show", "missing"]):
+        run(resource + command, 2)
+    assert not path.exists(), "help or invalid arguments created a database"
+
+    assert json.loads(run(scope + ["overview", "--json"])) == {
+        "namespace":"local", "total":0, "kinds":{}, "recent":[]}
+    assert b"No live resources" in run(resource + ["browse"])
+    assert run(resource + ["browse", "--json"]) == b""
+    title = "Field notes \ud55c\uae00 \U0001f30d"
+    # The preview must never replay terminal or directional controls.
+    body = "safe\x1b]52;evil\x07\u009b31m\u202e\n" + "hello\n"*42 + "outside preview"
+    note = json.loads(run(resource + ["create", "note", title, body]))
+    assert note["revision"] == 1
+    uri = note["uri"]
+    assert json.loads(run(resource + ["export", uri]))["content"] == body
+    shown = run(resource + ["show", uri, "1"]).decode("utf-8")
+    assert title in shown and "Revision 1" in shown and "Preview truncated" in shown
+    assert "outside preview" not in shown and all(c not in shown for c in ("\x1b", "\x07", "\u009b", "\u202e"))
+    assert r"\x1B" in shown and r"\u009B" in shown and r"\u202E" in shown
+    doc = json.loads(run(resource + ["create", "document", "Another title"]))
+    assert b"(empty)" in run(resource + ["show", doc["uri"]])
+    assert b"Recent changes" in run(scope + ["overview"])
+    info = json.loads(run(scope + ["overview", "--json"]))
+    assert info["total"] == 2 and info["kinds"] == {"note":1,"document":1}
+    assert {r["uri"] for r in info["recent"]} == {uri,doc["uri"]}
+    rows = [json.loads(row) for row in run(resource + ["list"]).splitlines()]
+    assert run(resource + ["browse", "--json"]) == run(resource + ["list"])
+    assert json.loads(run(resource + ["browse", "--limit", "1", "--json"])) == rows[0]
+    assert json.loads(run(resource + ["browse", "--after", rows[0]["uri"], "--json"])) == rows[1]
+    assert ("--after " + rows[0]["uri"]).encode() in run(resource + ["browse", "--limit", "1"])
+    assert title in run(resource + ["find", "fIeLd"]).decode("utf-8")
+    assert json.loads(run(resource + ["find", "\ud55c\uae00", "--kind", "note", "--json"]))["uri"] == uri
+    assert json.loads(run(resource + ["find", uri, "--json"]))["uri"] == uri
+    assert run(resource + ["find", "field", "--kind", "document", "--json"]) == b""
+    assert run(resource + ["find", "outside preview", "--json"]) == b""
+    assert run(scope[:-1] + ["other", "resource", "browse", "--json"]) == b""
+    run(resource + ["delete", uri, "1"])
+    run(resource + ["show", uri], 3)
+    assert "(deleted)" in run(resource + ["show", uri, "2"]).decode("utf-8")
+    assert json.loads(run(scope + ["overview", "--json"]))["total"] == 1
+
 with tempfile.TemporaryDirectory(prefix="fyodor-cli-") as directory:
     path = pathlib.Path(directory) / "\ud55c\uae00-\U0001f30d.db"
     args = ["--store", str(path), "--namespace", "workspace", "resource"]

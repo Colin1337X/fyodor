@@ -14,9 +14,23 @@ for(const [stem,env] of [['fyodor-backend','FYODOR_BACKEND_BIN'],['fyodor-train'
   for(const file of candidates)if(await exists(file)){source=file;break;}
   if(!source)throw new Error(`Build ${stem} or set ${env} to a valid native executable.`);
   await copyFile(source,resolve(destination,stem+ext));
+  if(stem==='fyodor-train'){
+    const bridge='fyodor-train-bridge'+ext;
+    await copyFile(resolve(dirname(source),bridge),resolve(destination,bridge));
+  }
   nativeSources.push(source);
   console.log(`Prepared ${stem} from ${source}`);
 }
+// The executable resolves its optional Python adapters relative to itself.
+// Only package scripts. Framework installations and caches stay separate.
+const training=resolve(destination,'training');
+await mkdir(training,{recursive:true});
+for(const name of ['runner.py','torch_backend.py','tensorflow_backend.py','qlora.py','qlora_cuda.py'])
+  await copyFile(resolve(root,'backend/training',name),resolve(training,name));
+const companions=resolve(destination,'companions');
+await mkdir(companions,{recursive:true});
+for(const name of ['fyodor_agent.py','fyodor_desktop_tools.py','Fyodor-Companion.ps1','neutrino_fyodor.py'])
+  await copyFile(resolve(root,'scripts',name),resolve(companions,name));
 // Only remove known generated CUDA compiler resources in this exact bundle
 // directory. This prevents an old compiler surviving a subsequent CPU package.
 for(const name of await readdir(destination))if(/^nvrtc(?:64_|-builtins64_).*\.dll$/.test(name))await unlink(resolve(destination,name));

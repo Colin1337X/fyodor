@@ -1,0 +1,414 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 426c48741..c7db3bbf3 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -72,6 +72,13 @@ target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
+ find_package(Threads REQUIRED)
+ target_link_libraries(llama PUBLIC ggml PRIVATE Threads::Threads)
+ 
++set(LLAMA_FYODOR_DECODE "" CACHE PATH "Optional Fyodor backend/decode source directory")
++if(LLAMA_FYODOR_DECODE)
++    add_subdirectory("${LLAMA_FYODOR_DECODE}" fyodor-decode)
++    target_link_libraries(llama PRIVATE fyodor-decode)
++    target_compile_definitions(llama PRIVATE LLAMA_FYODOR_DECODE=1)
++endif()
++
+ if (BUILD_SHARED_LIBS)
+     set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
+     target_compile_definitions(llama PRIVATE LLAMA_BUILD)
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index daf61d0ae..4bf2a4468 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -3247,6 +3247,10 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
+     return pos_bias;
+ }
+ 
++#ifdef LLAMA_FYODOR_DECODE
++#include "fyodor-attention.inc"
++#endif
++
+ ggml_tensor * llm_graph_context::build_attn_mha(
+          ggml_tensor * q,
+          ggml_tensor * k,
+@@ -3280,6 +3284,17 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+ 
+     const bool use_flash_attn = cparams.flash_attn && (!bias || bias_idxs);
+     GGML_ASSERT(use_flash_attn || kv_rows == nullptr);
++#ifdef LLAMA_FYODOR_DECODE
++    if (use_flash_attn && !v_trans && !kv_rows && !bias && !sinks && !v_mla && !k_scale && !v_scale &&
++        !n_kv_max && !hparams.attn_soft_cap && hparams.f_max_alibi_bias == 0.0f && !cparams.offload_kqv) {
++        cur = fyodor_build_attention(ctx0, q, k, v, kq_mask, kq_scale);
++        if (cur) {
++            ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
++            ggml_build_forward_expand(gf, cur);
++            return cur;
++        }
++    }
++#endif
+     if (use_flash_attn) {
+         GGML_ASSERT(!bias || bias_idxs);
+ 
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 129bb6da5..6bb63a720 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -14,6 +14,37 @@
+ #include <stdexcept>
+ #include <unordered_map>
+ 
++#ifdef LLAMA_FYODOR_DECODE
++// The cache owns the physical cells and their mask. Skip fully masked pages
++// without moving K or V. Rebuild from the live mask on every graph replay.
++static void fyodor_index(ggml_tensor * dst, int, int, void *) {
++    const auto * mask = dst->src[0];
++    const uint32_t rows = uint32_t(mask->ne[0]);
++    const uint32_t page = uint32_t(dst->op_params[GGML_INTERNAL_OP_PARAMS]);
++    const auto * src = static_cast<const uint16_t *>(mask->data);
++    auto * table = static_cast<uint32_t *>(dst->data);
++    auto * bias = reinterpret_cast<uint16_t *>(table + 1 + rows/page);
++    uint32_t count = 0;
++    for (uint32_t row = 0; row < rows; row += page) {
++        uint32_t i = 0;
++        while (i < page && src[row+i] == 0xfc00) { ++i; } // negative infinity
++        if (i == page) { continue; }
++        table[1+count] = row/page;
++        memcpy(bias + count*page, src + row, page*sizeof(uint16_t));
++        ++count;
++    }
++    table[0] = count;
++}
++
++ggml_tensor * fyodor_cache_table(ggml_context * ctx, ggml_tensor * mask, int page) {
++    const auto rows = mask->ne[0];
++    auto * index = ggml_custom_4d(ctx, GGML_TYPE_I32, 1 + rows/page + rows/2, 1, 1, 1, &mask, 1, fyodor_index, 1, nullptr);
++    index->op_params[GGML_INTERNAL_OP_PARAMS] = page;
++    ggml_set_name(index, "fyodor_kv_pages");
++    return index;
++}
++#endif
++
+ static bool ggml_is_power_of_2(int n) {
+     return (n & (n - 1)) == 0;
+ }
+diff --git a/src/fyodor-attention.inc b/src/fyodor-attention.inc
+new file mode 100644
+index 000000000..ea04ccddd
+--- /dev/null
++++ b/src/fyodor-attention.inc
+@@ -0,0 +1,85 @@
++#include <atomic>
++#include <cstdlib>
++#include <cstring>
++extern "C" {
++#include "fyodor_decode.h"
++#include "fyodor_companion.h"
++LLAMA_API uint32_t llama_fyodor_abi(void);
++LLAMA_API uint64_t llama_fyodor_heads(void);
++LLAMA_API int32_t llama_fyodor_split_stats(const llama_context * ctx, fy_companion_split_result * out);
++LLAMA_API const fy_companion_api * llama_fyodor_companion_v1(void);
++}
++
++ggml_tensor * fyodor_cache_table(ggml_context * ctx, ggml_tensor * mask, int page);
++
++static std::atomic<uint64_t> fyodor_heads{0};
++
++extern "C" LLAMA_API uint32_t llama_fyodor_abi(void) {
++    return fy_decode_abi();
++}
++
++extern "C" LLAMA_API uint64_t llama_fyodor_heads(void) {
++    return fyodor_heads.load(std::memory_order_relaxed);
++}
++
++static void fyodor_decode_heads(ggml_tensor * dst, int ith, int nth, void *) {
++    const auto * q = dst->src[0];
++    const auto * k = dst->src[1];
++    const auto * v = dst->src[2];
++    const auto * table = static_cast<const uint32_t *>(dst->src[3]->data);
++    fy_attention a{};
++    a.struct_size = sizeof(a);
++    a.abi = FY_DECODE_ABI;
++    a.width = uint32_t(q->ne[0]);
++    a.page_size = uint32_t(dst->op_params[GGML_INTERNAL_OP_PARAMS]);
++    memcpy(&a.scale, dst->op_params + GGML_INTERNAL_OP_PARAMS + 1, sizeof(a.scale));
++    a.kv_type = a.mask_type = FY_F16;
++    a.page_ids = table + 1;
++    a.page_count = table[0];
++    a.end = a.page_size*a.page_count;
++    a.physical_rows = uint32_t(k->ne[1]);
++    a.key_stride = k->nb[1];
++    a.value_stride = v->nb[1];
++    a.mask = table + 1 + a.physical_rows/a.page_size;
++    a.mask_stride = sizeof(uint16_t);
++    uint64_t completed = 0;
++    for (int64_t h = ith; h < q->ne[2]; h += nth) {
++        const auto kv = h/(q->ne[2]/k->ne[2]);
++        a.query  = reinterpret_cast<const float *>(static_cast<const char *>(q->data) + h*q->nb[2]);
++        a.keys   = static_cast<const char *>(k->data) + kv*k->nb[2];
++        a.values = static_cast<const char *>(v->data) + kv*v->nb[2];
++        a.output = static_cast<float *>(dst->data) + h*a.width;
++        if (!a.end) {
++            memset(a.output, 0, a.width*sizeof(float));
++            continue;
++        }
++        GGML_ASSERT(fy_decode_attention(&a) == FY_OK);
++        ++completed;
++    }
++    if (completed) { fyodor_heads.fetch_add(completed, std::memory_order_relaxed); }
++}
++
++static ggml_tensor * fyodor_build_attention(ggml_context * ctx, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
++                                           ggml_tensor * mask, float scale) {
++    const char * setting = std::getenv("FYODOR_LLAMA_PAGE_SIZE");
++    if (!setting || q->ne[1] != 1 || q->ne[3] != 1 || k->ne[3] != 1 || v->ne[3] != 1 ||
++        q->type != GGML_TYPE_F32 || k->type != GGML_TYPE_F16 || v->type != GGML_TYPE_F16 ||
++        q->nb[0] != 4 || k->nb[0] != 2 || v->nb[0] != 2 ||
++        q->ne[0] != k->ne[0] || !ggml_are_same_shape(k, v) || q->ne[2] % k->ne[2] ||
++        !mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] != k->ne[1] ||
++        mask->ne[2] != 1 || mask->ne[3] != 1 || k->ne[1] > UINT32_MAX) {
++        return nullptr;
++    }
++    const int page = !strcmp(setting, "16") ? 16 : !strcmp(setting, "32") ? 32 : !strcmp(setting, "64") ? 64 : 0;
++    if (!page || k->ne[1] % page || !fy_decode_supports(uint32_t(q->ne[0]), page, FY_F16)) {
++        return nullptr;
++    }
++    ggml_tensor * args[] = { q, k, v, fyodor_cache_table(ctx, mask, page) };
++    auto * out = ggml_custom_4d(ctx, GGML_TYPE_F32, q->ne[0]*q->ne[2], 1, 1, 1, args, 4, fyodor_decode_heads, GGML_N_TASKS_MAX, nullptr);
++    out->op_params[GGML_INTERNAL_OP_PARAMS] = page;
++    memcpy(out->op_params + GGML_INTERNAL_OP_PARAMS + 1, &scale, sizeof(scale));
++    ggml_set_name(out, "fyodor_paged_attention");
++    return out;
++}
++
++#include "fyodor-companion.inc"
+diff --git a/src/fyodor-companion.inc b/src/fyodor-companion.inc
+new file mode 100644
+index 000000000..d8f71646e
+--- /dev/null
++++ b/src/fyodor-companion.inc
+@@ -0,0 +1,224 @@
++#include <memory>
++#include "llama-ext.h"
++
++extern "C" LLAMA_API int32_t llama_fyodor_split_stats(const llama_context * ctx, fy_companion_split_result * out) try {
++    if (!ctx || !out || out->base.abi != FY_COMPANION_ABI || out->base.struct_size != sizeof(*out)) {
++        return FY_COMPANION_INVALID;
++    }
++    out->device_kv_bytes = out->device_weights_bytes = out->device_scratch_bytes = 0;
++    out->base.kv_bytes = 0;
++    for (const auto & entry : llama_get_memory_breakdown(ctx)) {
++        const auto & b = entry.second;
++        out->base.kv_bytes += b.context;
++        if (!ggml_backend_buft_is_host(entry.first)) {
++            out->device_kv_bytes += b.context;
++            out->device_weights_bytes += b.model;
++            out->device_scratch_bytes += b.compute;
++        }
++    }
++    return out->device_weights_bytes && out->device_kv_bytes ? FY_COMPANION_OK : FY_COMPANION_NO_DISPATCH;
++} catch (...) {
++    return FY_COMPANION_CONTEXT;
++}
++
++namespace {
++
++ggml_log_callback fyodor_log = nullptr;
++void * fyodor_log_user = nullptr;
++
++int32_t fyodor_start() {
++    try {
++        if (!ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) || !llama_supports_mmap()) {
++            return FY_COMPANION_INVALID;
++        }
++        llama_backend_init();
++        llama_log_get(&fyodor_log, &fyodor_log_user);
++        llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
++        return FY_COMPANION_OK;
++    } catch (...) {
++        return FY_COMPANION_INVALID;
++    }
++}
++
++void fyodor_shutdown() {
++    try {
++        llama_log_set(fyodor_log, fyodor_log_user);
++        llama_backend_free();
++    } catch (...) {
++        // Never propagate a vendor exception through a C callback.
++    }
++}
++
++bool fyodor_cancel(void * data) {
++    const auto & r = *static_cast<const fy_companion_request *>(data);
++    return r.cancelled(r.user) != 0;
++}
++
++int32_t fyodor_run(const fy_companion_request * req, fy_companion_result * out) try {
++    const char * plan = std::getenv("FYODOR_SPLIT");
++    const bool split = plan && *plan && strcmp(plan, "0");
++    const uint32_t result_size = split ? sizeof(fy_companion_split_result) : sizeof(fy_companion_result);
++    if (!req || req->abi != FY_COMPANION_ABI || req->struct_size != sizeof(*req) ||
++        !out || out->abi != FY_COMPANION_ABI || out->struct_size != result_size ||
++        !req->path || !req->prompt || !req->sample || !req->cancelled || !req->vocabulary ||
++        !req->prompt_count || !req->max_tokens || uint64_t(req->prompt_count) + req->max_tokens > INT32_MAX) {
++        return FY_COMPANION_INVALID;
++    }
++    auto r = *req;
++    const char * setting = std::getenv("FYODOR_LLAMA_PAGE_SIZE");
++    if (!setting || !*setting || !strcmp(setting, "0")) {
++        out->page_size = 0;
++    } else if (!strcmp(setting, "16") || !strcmp(setting, "32") || !strcmp(setting, "64")) {
++        out->page_size = uint32_t(std::atoi(setting));
++    } else {
++        return FY_COMPANION_INVALID;
++    }
++    if (fyodor_cancel(&r)) {
++        return FY_COMPANION_ABORT;
++    }
++
++    auto mp = llama_model_default_params();
++    ggml_backend_dev_t devices[] = { nullptr, nullptr };
++    llama_model_tensor_buft_override overrides[2] = {};
++    mp.devices = devices;
++    mp.n_gpu_layers = 0;
++    mp.use_extra_bufts = false;
++    mp.load_mode = LLAMA_LOAD_MODE_MMAP;
++    if (split) {
++        const char * ubatch = std::getenv("FYODOR_UBATCH");
++        devices[0] = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
++        if (!devices[0] || strncmp(ggml_backend_dev_name(devices[0]), "CUDA", 4) ||
++            out->page_size || (ubatch && *ubatch && strcmp(ubatch,"512"))) {
++            return FY_COMPANION_INVALID;
++        }
++        const bool host_ffn = !strcmp(plan,"host-ffn");
++        char * end = nullptr;
++        long layers = host_ffn ? 0 : std::strtol(plan,&end,10);
++        if (!host_ffn && (*end || *plan < '1' || *plan > '9' || layers < 1 || layers > 256)) {
++            return FY_COMPANION_INVALID;
++        }
++        mp.n_gpu_layers = host_ffn ? -1 : int32_t(layers)+1;
++        mp.no_host = true;
++        mp.load_mode = LLAMA_LOAD_MODE_NONE;
++        overrides[0].pattern = host_ffn ?
++            "^(token_embd|output|output_norm|blk\\.[0-9]+\\.ffn_(gate|up|down))\\.weight$" :
++            "^(token_embd|output|output_norm)\\.weight$";
++        overrides[0].buft = ggml_backend_cpu_buffer_type();
++        mp.tensor_buft_overrides = overrides;
++    }
++    mp.progress_callback = [](float, void * data) { return !fyodor_cancel(data); };
++    mp.progress_callback_user_data = &r;
++    std::unique_ptr<llama_model, decltype(&llama_model_free)> model(llama_model_load_from_file(r.path, mp), llama_model_free);
++    if (!model || llama_model_has_encoder(model.get()) || !llama_model_has_decoder(model.get()) ||
++        llama_vocab_n_tokens(llama_model_get_vocab(model.get())) != int64_t(r.vocabulary) ||
++        llama_model_n_ctx_train(model.get()) < int64_t(r.prompt_count + r.max_tokens)) {
++        return FY_COMPANION_MODEL;
++    }
++    auto cp = llama_context_default_params();
++    cp.n_ctx = r.prompt_count + r.max_tokens;
++    cp.n_batch = cp.n_ubatch = std::min<uint32_t>(r.prompt_count, 512);
++    cp.n_outputs_max = 1;
++    cp.n_seq_max = 1;
++    cp.kv_unified = false;
++    cp.offload_kqv = split;
++    cp.op_offload = split;
++    if (split) {
++        cp.n_threads = cp.n_threads_batch = 4;
++        cp.swa_full = false;
++        cp.n_outputs_max_per_seq = 1;
++    }
++    cp.type_k = cp.type_v = GGML_TYPE_F16;
++    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
++    cp.abort_callback = fyodor_cancel;
++    cp.abort_callback_data = &r;
++    std::unique_ptr<llama_context, decltype(&llama_free)> ctx(llama_init_from_model(model.get(), cp), llama_free);
++    if (!ctx || llama_n_ctx_seq(ctx.get()) < cp.n_ctx || !llama_get_memory(ctx.get())) {
++        return FY_COMPANION_CONTEXT;
++    }
++    out->kv_bytes = 0;
++    for (const auto & entry : llama_get_memory(ctx.get())->memory_breakdown()) {
++        out->kv_bytes += entry.second;
++    }
++    if (split && llama_fyodor_split_stats(ctx.get(), reinterpret_cast<fy_companion_split_result *>(out))) {
++        return FY_COMPANION_NO_DISPATCH;
++    }
++    std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
++    if (!batch) {
++        return FY_COMPANION_CONTEXT;
++    }
++    uint32_t position = 0;
++    auto process = [&](const uint32_t * tokens, uint32_t count) {
++        llama_batch_ext_clear(batch.get());
++        for (uint32_t i = 0; i < count; ++i) {
++            if (tokens[i] >= r.vocabulary) {
++                return false;
++            }
++            const llama_pos pos = int32_t(position + i);
++            const int32_t idx = llama_batch_ext_add_token(batch.get(), 0, llama_token(tokens[i]));
++            if (idx < 0 || !llama_batch_ext_set_pos(batch.get(), idx, &pos)) {
++                return false;
++            }
++        }
++        if (!llama_batch_ext_set_output_logits(batch.get(), int32_t(count - 1), true) ||
++            llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
++            return false;
++        }
++        position += count;
++        return true;
++    };
++    const int64_t prompt_start = llama_time_us();
++    while (position < r.prompt_count) {
++        if (fyodor_cancel(&r) || !process(r.prompt + position, std::min(r.prompt_count - position, cp.n_batch))) {
++            return FY_COMPANION_DECODE;
++        }
++    }
++    llama_synchronize(ctx.get());
++    if (llama_memory_seq_pos_max(llama_get_memory(ctx.get()), 0) + 1 != int64_t(r.prompt_count)) {
++        return FY_COMPANION_CONTEXT;
++    }
++    out->prompt_us = uint64_t(llama_time_us() - prompt_start);
++    const uint64_t start_heads = llama_fyodor_heads();
++    int64_t decode_start = 0;
++    for (uint32_t n = 0; n < r.max_tokens; ++n) {
++        float * logits = llama_get_logits_ith(ctx.get(), -1);
++        if (!logits || fyodor_cancel(&r)) {
++            return FY_COMPANION_DECODE;
++        }
++        uint32_t token;
++        const int32_t status = r.sample(r.user, logits, r.vocabulary, &token);
++        if (status < 0) {
++            return FY_COMPANION_ABORT;
++        }
++        if (n == 0) {
++            decode_start = llama_time_us();
++        }
++        if (status || n + 1 == r.max_tokens) {
++            break;
++        }
++        const uint64_t before = llama_fyodor_heads();
++        if (!process(&token, 1)) {
++            return FY_COMPANION_DECODE;
++        }
++        llama_synchronize(ctx.get());
++        if (out->page_size && llama_fyodor_heads() == before) {
++            return FY_COMPANION_NO_DISPATCH;
++        }
++    }
++    out->decode_us = uint64_t(llama_time_us() - decode_start);
++    out->paged_heads = llama_fyodor_heads() - start_heads;
++    return FY_COMPANION_OK;
++} catch (...) {
++    return FY_COMPANION_DECODE;
++}
++
++} // namespace
++
++extern "C" LLAMA_API const fy_companion_api * llama_fyodor_companion_v1(void) {
++    static const auto gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
++    static const uint32_t split = gpu && !strncmp(ggml_backend_dev_name(gpu), "CUDA", 4) ? FY_COMPANION_SPLIT_F16 : 0;
++    static const fy_companion_api api = {
++        sizeof(fy_companion_api), FY_COMPANION_ABI, FY_DECODE_ABI, FY_COMPANION_GREEDY_CPU_F16 | split,
++        fyodor_start, fyodor_shutdown, fyodor_run,
++    };
++    return &api;
++}

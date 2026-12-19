@@ -579,11 +579,22 @@ int main(int argc, char **argv)
         memset(assistant->tokenizer.stop_tokens, 0, 8);
         request.prompt = "a"; request.max_tokens = 12; request.max_output_bytes = 2048; request.top_p = 1.0f;
         if (nya_llm_generate(target, &request, &expected, error, sizeof(error)) != 0) return 1;
+        if (getenv("NYA_TEST_PAGED_MTP")) {
+#ifdef _WIN32
+            if (_putenv_s("NYA_PAGE_SIZE", "16")) return 1;
+#else
+            if (setenv("NYA_PAGE_SIZE", "16", 1)) return 1;
+#endif
+        }
         for (size_t window = 1; window <= 8; ++window) {
             request.speculative_tokens = window;
             if (nya_llm_generate_draft(target, assistant, &request, &actual, error, sizeof(error)) != 0 ||
                 actual.generated_tokens != expected.generated_tokens || strcmp(actual.text, expected.text) != 0 || actual.draft_tokens == 0) {
                 fprintf(stderr, "MTP verification/rollback: %s\n", error); return 1;
+            }
+            if (getenv("NYA_TEST_PAGED_MTP") && window > 1 &&
+                (!actual.metrics.verification_batches || !actual.metrics.paged_attention_calls)) {
+                fprintf(stderr, "Missing CPU paged MTP dispatch\n"); return 1;
             }
             free(actual.text);
         }

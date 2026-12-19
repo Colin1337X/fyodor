@@ -13,6 +13,8 @@ import {
   agentPage,
 } from "./agent-data.js";
 import { runAgent } from "./agent-runner.js";
+import { showCompanion } from "./companion.js";
+import { icon } from "./icons.js";
 
 const state = {
   namespace: "workspace",
@@ -117,7 +119,9 @@ export function agentWorkspace(root, getProvider) {
   function paint() {
     if (!current()) return;
     const d = state.value;
-    root.innerHTML = `<section class="resource-workspace agent-workspace"><header class="view-heading"><div><p class="eyebrow">PURPOSE & PERMISSION</p><h1>Agents</h1><p class="muted">Give each agent a purpose, choose its tools and keep its run history.</p></div></header>
+    root.innerHTML = `<section class="resource-workspace agent-workspace"><header class="view-heading"><div><p class="eyebrow">PURPOSE & PERMISSION</p><h1>Agents</h1><p class="muted">Give each agent a purpose, choose its tools and keep its run history.</p></div>
+      <div><button id="agent-companion" class="primary" aria-haspopup="dialog">${icon("agents")} Open Companion</button>
+      <p id="agent-companion-status" class="fine-print" role="status"></p></div></header>
       <div class="resource-toolbar"><label>Namespace<input id="agent-namespace" maxlength="64" value="${esc(state.namespace)}"></label><button data-agent="refresh">Refresh library</button><button data-agent="new">New agent</button><button data-agent="discard">Discard editor and run</button></div>
       <p id="agent-status" role="status" aria-live="polite" class="${state.error ? "danger-action" : "muted"}">${esc(state.error || state.notice || (state.running ? "Running…" : state.busy ? "Working…" : ""))}</p>
       <div class="resource-columns"><section aria-label="Agent library"><ul class="resource-list">${state.items.map((item) => `<li><button data-agent-uri="${esc(item.uri)}" aria-pressed="${state.resource?.uri === item.uri}"><b>${esc(item.title || "Untitled agent")}</b><small>Revision ${esc(item.revision)}</small></button></li>`).join("") || '<li class="muted">No saved agents on this page.</li>'}</ul><button data-agent="next" ${state.next ? "" : "disabled"}>Next page</button></section>
@@ -158,6 +162,8 @@ export function agentWorkspace(root, getProvider) {
         .forEach((control) => {
           control.disabled = true;
         });
+    root.querySelector("#agent-companion").onclick = () =>
+      showCompanion(getProvider, root.querySelector("#agent-companion-status"));
     root
       .querySelector("#agent-namespace")
       .addEventListener("change", (event) => {

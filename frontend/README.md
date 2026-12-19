@@ -36,9 +36,9 @@ the active model. Its raw tokenizer tool shows actual counts/IDs and downloads
 complete validated results. See [model inspection](docs/MODEL_INSPECTION.md) for
 bounds, observation lifetime and remaining registry contracts.
 
-Chat preserves conversation history and supports bounded JSON import/export. Playground exposes sampling and speculative-decoding settings. Training runs the native CLI for random-init pretraining, CPT, SFT and DPO, with full weights or LoRA as appropriate; dataset/output paths refer to local files. Training currently executes on CPU. The native trainer accepts Unicode paths for datasets, base models, checkpoints, resume files and output models on Windows, including Korean and emoji filenames.
+Chat preserves conversation history and supports bounded JSON import/export. Playground exposes sampling and speculative-decoding settings. Training uses the bundled trainer and local files. Native C supports random-init pretraining, CPT, SFT and DPO with full weights or LoRA where applicable. The native trainer accepts Unicode paths for datasets, base models, checkpoints, resume files and output models on Windows, including Korean and emoji filenames.
 
-“Sequences / pairs per update” controls gradient accumulation (1–1024, default
+“Sequences per update” controls gradient accumulation (1–1024, default
 1). Graph memory holds one sequence, or a chosen/rejected DPO pair, while
 gradients accumulate before one optimizer update. Unequal sequences are weighted
 by supervised token count; DPO averages pairs. Resume requires the same setting.
@@ -52,7 +52,13 @@ Without it, stopping still exports the model but cannot preserve AdamW moments.
 Large merged exports may take time; there is no automatic timeout that kills
 the trainer. OS force termination and power loss are not graceful stops.
 
-An optional OpenAI-compatible remote endpoint supports agent tool calls for local runtime information. Remote API keys remain in memory unless the user enables remembering the key. Local API compatibility does not yet implement tool calling or streaming.
+### Use a local llama.cpp server
+
+1. Start `llama-server` with a model on this computer. Open **Settings** and select **llama.cpp · local server** under **Chat and Playground provider**.
+2. Enter the loopback base URL, normally `http://127.0.0.1:8080/v1`. Enter a key only if that server requires one. Choose **Find models** to request `/v1/models`, select an advertised ID and save.
+3. Use the header to switch between discovered model IDs. Chat and Playground stream from `/v1/chat/completions`. **Stop** closes the request and retains partial text. Server-side cleanup depends on the server. Changing the server or key requires discovery again. The selected ID survives a restart. Reopen Settings to refresh the list.
+
+The local server profile accepts loopback addresses only and refuses redirects. It keeps a separate key from both the native sidecar and the OpenAI-compatible provider. Endpoint keys stay in memory unless you explicitly opt into local storage, which stores them as plaintext. Agent tools use the OpenAI-compatible provider. Models, the memory inspector and the short benchmark still use the native sidecar. The optional llama-fyodor engine runs through that sidecar and has its own placement settings.
 
 ## Current interface
 
@@ -135,22 +141,66 @@ Maintenance and integration documentation:
 - [Frontend delivery map](docs/ROADMAP.md): implemented coverage, remaining work
   and contract checklist.
 
-Chat includes safe fenced-code rendering, copy/code-copy, regeneration,
-edit-and-resend, system prompts, and collapsible sampling controls. Long chats
-initially render the latest 80 messages; earlier messages remain in history and
-can be revealed. A failed request preserves the prompt and shows its error.
-Remote OpenAI-compatible endpoints can stream text with Stop; interrupted text
-is retained. SSE handles split UTF-8, multiline records and bounded buffers.
-Stream updates touch one output node per animation frame and respect manual
-scrolling. The **local C API still returns completed responses**; no local Stop
-or fake streaming control is shown. Agent tools use their existing complete
-response path, not streaming tool-call fragments.
+Choose a model file on Overview to preview a local GGUF before loading it.
+The drawer shows a fresh-load estimate, current free capacity when available
+and the provider's explanation of unsupported configurations. Preview and Reset
+compare memory requirements without changing the actual provider or context.
+Select the provider in Models. The most recent three GGUF paths are stored
+locally. Use **Forget paths** in the recent list to clear them.
 
-Training's CPU threads setting accepts 0 for automatic selection or 1–64 for
-an explicit limit. Large matrix operations share persistent native C workers;
-the live thread count reports configured capacity, not measured utilization.
-The setting can change when resuming a checkpoint. Training remains CPU-only.
+Chat and Playground use authenticated native streaming when the sidecar
+advertises it. Stop requests cancellation of the active generation ID on
+supporting backends and closes the stream. Earlier text stays visible.
+Older sidecars retain complete responses. Remote OpenAI-compatible endpoints
+can also stream, with Stop closing the client connection. Agent tool calls
+continue to use complete responses. Both streams handle split UTF-8, multiline
+records and bounded buffers. Stream updates touch one output node per animation
+frame and respect manual scrolling. Set up to four local stop sequences in
+Playground. Remote stop sequences are stored separately.
+
+Editing or regenerating creates a new conversation and preserves the original.
+Long chats initially render the latest 80 messages. Show earlier messages to
+read more. The history button collapses desktop sessions. On narrow screens
+the navigation drawer includes sessions. Memory shows last-request statistics
+for this model in this window, including buffer allocations and execution
+details when the engine reports them. These are not physical memory peaks.
+
+Local generation defaults to nya. An available llama-fyodor companion can be
+selected for this window in Models, Playground or Chat generation settings.
+It uses CPU, greedy decoding, FP16 KV and no draft. Choosing nya restores
+the sampling controls. Jobs in the footer opens current generation,
+benchmark and training activity. Ctrl/Cmd+K also finds Jobs, Memory inspector
+and Choose a local model. Stop & save remains in Training.
+
+### Select a training backend
+
+Open **Create → Training**. **Native Fyodor · C** is the default. **Check availability**
+queries the bundled `fyodor-train --backends` and `--capabilities`. Native
+training offers CUDA when the trainer reports support. The CPU threads
+setting accepts 0 for automatic selection or 1–64 for an explicit limit.
+The native thread count reports configured capacity. It can change on resume.
 See the [execution and correctness report](../backend/benchmarks/TRAINING_EXECUTION_20260925.md).
+
+**PyTorch** and **TensorFlow** support pretraining from UTF-8 text, continued
+pretraining (CPT), supervised fine-tuning (SFT) and preference tuning (DPO).
+For CPT, SFT and DPO, choose a base GGUF and set rank 0 for full training
+or a positive rank for LoRA. Each provider checks CUDA when a GPU run starts.
+If its runtime cannot use CUDA, the job stops. Choose CPU to run on the host.
+Set `FYODOR_TRAIN_PYTHON` to the absolute interpreter path before launching
+the desktop, or provide the trainer's adjacent `training/venv`. The interpreter
+needs NumPy and the selected framework. The availability check looks for the
+modules. A broken installation can still fail on import. The sidecar packaging
+step includes the three Python adapter scripts. Install frameworks separately.
+
+Use a new `.gguf` output path. PyTorch and TensorFlow share a Python
+checkpoint format. Either one can resume a `.npz` file saved by the other.
+Choose a new checkpoint path for the next save. Native checkpoints use `.ckpt`.
+The desktop saves a separate draft for each framework on this device,
+including checkpoint, output and metrics paths. The first time you switch
+providers, the desktop carries over the dataset, base model, mode, device and
+training settings and leaves output, resume, checkpoint and metrics paths empty.
+Each trainer accepts an optional metrics CSV path. **Stop & save** uses the
+trainer's control pipe and the status panel shows progress and exit status.
 
 An optional validation dataset enables held-out loss before training, at the
 selected optimizer-update interval and at the end. The record limit selects a
@@ -166,10 +216,42 @@ the configuration form. Launching training requires the desktop app. Logs have
 source filtering, copy/clear and pause/resume automatic scrolling. The bounded
 log text updates without replacing the toolbar.
 
-Benchmarks imports real `fyodor-bench` schema-1 JSON and displays throughput,
-standard deviation, token latency, prefix length and runtime metadata. Run the
-documented CLI command and import its output; this view does not invent data or
-claim to launch benchmarks. Imported results stay in the current window.
+Benchmarks imports `fyodor-bench` schema-1 JSON and runs a short greedy
+diagnostic on a loaded model. It supports repeat trials, cancel, comparison
+and JSON export. The diagnostic reports native decode timing and client
+text-delivery gaps separately. Results stay in the current window unless
+exported. This shorter diagnostic cannot qualify the 64K release target.
+
+Choose **Run → Benchmarks → Import result** and select `comparison.json` or
+`original.json` from the [four-model audit](../docs/FOUR_MODEL_PARITY.md).
+The comparison recomputes median rates and speed ratios, shows reported
+sequence and MTP group matches, and separates baseline parity from the
+30 tok/s goal. Enable **Show the 30 tok/s goal** to rescale the bars. Expand
+the timing and placement sections for trial values, acceptance, the four
+filenames and SHA-256 values. A screened comparison also shows the original
+medians and exclusion counts. The smaller `report.json` opens as a table.
+Neither import authenticates the hardware or establishes a local release pass.
+
+For a browser smoke test on Windows with Chrome or Edge, run
+`node frontend/tests/native-browser.mjs build-c23/fyodor-backend.exe path/to/tinyllama-q4_k_m.gguf`
+from the repository root. The script starts a private CPU sidecar, a
+loopback Vite instance and a disposable browser profile. It checks the
+preview, streamed generation, cancellation, drafts, benchmark lifecycle,
+unload and mobile layouts. It uses TinyLlama Q4_K_M as the fixture and
+expects enough continuation tokens to cancel the second request. Set
+`FYODOR_QA_OUTPUT` to choose the capture directory.
+
+Set `FYODOR_QA_PARITY` to the full audit JSON to add a responsive import
+check, loopback model selection and streaming against a temporary HTTP
+fixture, and training controls against a simulated Tauri command bridge.
+The bridge exercises UI state and command payloads without launching a
+trainer. The Rust supervisor and Python trainers have separate tests.
+
+With `FYODOR_QA_PARITY` set, you can also set `FYODOR_QA_LLAMA` to an
+existing local server URL such as `http://127.0.0.1:8080/v1`. This adds
+live model discovery and a short streamed chat in a disposable browser
+profile. The server must already have a chat model loaded and allow
+requests without a key. The test leaves this server running.
 
 Optional cuBLAS packaging: set `NYA_CUDA_BLAS_LIBRARY` to an installed
 `cublas64_13.dll` or `cublas64_12.dll` before `prepare:sidecar`. Its matching
