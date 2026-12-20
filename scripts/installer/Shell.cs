@@ -113,7 +113,9 @@ namespace FyodorSetup
         internal static string InstalledPath()
         {
             string path = Location(ReadEntry());
-            return Present(path) ? path : null;
+            // Repair an owned installation even if its desktop executable or
+            // uninstaller is missing. The manifest still protects local files.
+            return path != null && (Present(path) || Package.IsInstalled(path)) ? path : null;
         }
 
         internal static void Launch(string destination)
@@ -168,7 +170,7 @@ namespace FyodorSetup
             if (next == null && !Same(old, path)) return; // A superseded uninstaller must leave a newer install alone.
             if (previous != null && old == null)
                 throw new IOException("Another application owns the Fyodor setup entry.");
-            if (old != null && !Same(old, path) && Present(old))
+            if (old != null && !Same(old, path) && (Present(old) || Package.IsInstalled(old)))
                 throw new IOException("Fyodor is already installed in " + old + ".");
 
             var undo = new Stack<Action>();

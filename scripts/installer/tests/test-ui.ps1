@@ -32,6 +32,12 @@ try {
             if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw "Payload mismatch for $name" }
         }
     } finally { $zip.Dispose() }
+    foreach ($notice in 'theme-licenses.txt', 'font-licenses.txt') {
+        $file = Join-Path $dest "backend\$notice"
+        if (!(Test-Path -LiteralPath $file -PathType Leaf) -or !(Get-Item -LiteralPath $file).Length) {
+            throw "Missing installed notice $notice"
+        }
+    }
     $workspace = Join-Path $dest 'workspace.db'
     [IO.File]::WriteAllText($workspace, 'test workspace')
     Invoke-FyodorTestWindow $setup.FullName

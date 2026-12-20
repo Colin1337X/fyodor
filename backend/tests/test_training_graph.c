@@ -272,10 +272,10 @@ static int model_probe(const char *path,const char *prefix,size_t rank,int real)
         file=fopen(export_path,"wb");CHECK(file && !nya_train_decoder_export(cpu,file,error,sizeof(error)) && !fclose(file));
         CHECK(nya_model_load(&registry,export_path,&cpu_exported)==NYA_MODEL_OK && cpu_exported->generation_supported);
         cpu_context=(nya_llm_context *)cpu_exported->generation_context;
-        CHECK(!nya_llm_state_create(cpu_context,n,&cpu_state,error,sizeof(error)));
+        CHECK(!nya_llm_state_create(cpu_context,NULL,n,&cpu_state,error,sizeof(error)));
     }
     nya_llm_context *context=(nya_llm_context *)exported->generation_context;nya_llm_run_state state;
-    CHECK(!nya_llm_state_create(context,n,&state,error,sizeof(error)));
+    CHECK(!nya_llm_state_create(context,NULL,n,&state,error,sizeof(error)));
     double export_parity=0,logit_error=0,absolute_error=0;size_t worst_row=0,worst_column=0;double worst_expected=0,worst_actual=0;
     for(size_t i=0;i<n;++i) {
         CHECK(!nya_llm_forward(context,&state,ids[i],i,1));

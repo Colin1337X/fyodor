@@ -417,6 +417,11 @@ JSON bodies must be complete UTF-8 objects with unique top-level keys. Unicode e
 | `GET /models` | None | Registry entries, validated container metadata, execution capabilities and failure reasons |
 | `POST /model/load` | JSON `{"path":"/models/model.gguf"}` | Loaded model metadata; loading the identical path again returns its existing entry |
 | `POST /model/unload` | JSON `{"model_id":1}` | Removes the entry and frees provider state |
+| `POST /models/plan` | JSON with `path`, optional `context_length`, `compute`, `kv_type`, `gpu_ffn_layers` | RAM and VRAM estimates for a single target |
+| `GET /embedding` | None | Loaded CPU encoder or null |
+| `POST /embedding/load` | JSON `{"path":"/models/nomic-embed-text-v2-moe-q8_0.gguf"}` | Validates the new encoder before replacing the old one |
+| `POST /embedding/unload` | JSON `{}` | Releases the separate encoder |
+| `POST /embeddings` | JSON `{"model":"embedding","input":["search_query: snow leopard"]}` | Normalized float vectors for 1–32 strings |
 | `POST /generate` | JSON described below | Complete generated text or an opt-in SSE stream |
 | `POST /generate/cancel` | JSON `{"generation_id":"run-1"}` | Requests cancellation of the matching stream |
 | `POST /model/run` | Raw tensor bytes plus headers below | Raw output tensor from a native projector or supported ONNX session |
@@ -443,6 +448,8 @@ Required fields are `model_id` and `prompt`. Defaults are `max_tokens = min(128,
 ```
 
 `stop_reason` is `length`, `eos`, `context`, or `stop`. Generated tokens include accepted EOS and tokens forming a stop string. The text omits both. The prompt must leave space in the model context. Requests own a fresh KV cache. Output bounds reserve worst-case JSON escaping overhead. Invalid or incomplete final UTF-8 produces a generation error. Native responses also include the [execution metrics described below](#native-streaming-and-cancellation).
+
+Use `kv_type` to select `f32`, `f16`, `q8_0`, `q4_0`, `turboquant3` or `turboquant4` for a call. Compressed caches require an unpaged CPU target. Set `gpu_ffn_layers` to offload the last N dense feed-forward blocks during decoding to CUDA. Zero disables the split. Omitted fields inherit the runtime settings. See [deployment examples and limitations](../docs/INFERENCE.md).
 
 To use a draft, load it and add `"draft_model_id":2,"speculative_tokens":4` to the request. The window is 1–32; omitting it selects four. Ordinary drafts require matching tokenizer IDs and normalization. MTP assistants additionally require a target with compatible hidden width and local/global KV layouts. Both mappings remain pinned for the call.
 
@@ -505,25 +512,27 @@ The C `nya_generation_request` accepts sorted `nya_generation_soft_tokens` spans
 
 ## OpenAI-compatible, Anthropic-compatible and native REST
 
-All three interfaces execute **local loaded models**. They do not forward requests to OpenAI or Anthropic, and require no vendor key. The API key is the per-process token from `FYODOR_READY`; restart generates a new token unless `auth_token_env` supplies a fixed value. Load a model through the native endpoint first, then use its numeric ID as a **string** in compatibility requests (for example `"1"`). Compatibility model lists contain only models with active text generation; the native list also includes inspect-only models and MTP assistants.
+All three interfaces execute **local loaded models**. They do not forward requests to OpenAI or Anthropic, and require no vendor key. The API key is the per-process token from `FYODOR_READY`; restart generates a new token unless `auth_token_env` supplies a fixed value. Load a model through the native endpoint first, then use its numeric ID as a **string** in compatibility requests (for example `"1"`). Compatibility model lists include generation models. OpenAI also lists the active encoder as `embedding`. The native text registry includes inspect-only models and MTP assistants.
+
+For authorized remote clients, keep the local backend on loopback and use the [opt-in WSS and HTTPS gateway](../scripts/remote/README.md). The [Android client](../android/README.md) uses WSS to list generation models and stream chat.
 
 | Interface | Base URL | Implemented endpoints |
 |---|---|---|
-| Native | `http://127.0.0.1:PORT/api/v1` | `GET /health`, `/models`, `/capabilities` and `POST /model/load`, `/model/unload`, `/model/run`, `/generate`, `/generate/cancel`, `/tokenize`, `/shutdown` |
-| OpenAI | `http://127.0.0.1:PORT/openai/v1` | `GET /models`; `POST /chat/completions`, `/completions` |
+| Native | `http://127.0.0.1:PORT/api/v1` | `GET /health`, `/models`, `/capabilities`, `/runtime`, `/embedding` and `POST /models/plan`, `/embedding/load`, `/embedding/unload`, `/embeddings`, `/model/load`, `/model/unload`, `/model/run`, `/generate`, `/generate/cancel`, `/tokenize`, `/shutdown` |
+| OpenAI | `http://127.0.0.1:PORT/openai/v1` | `GET /models`; `POST /chat/completions`, `/completions`, `/embeddings` |
 | Anthropic | `http://127.0.0.1:PORT/anthropic` | `GET /v1/models`; `POST /v1/messages`, `/v1/messages/count_tokens` |
 
-Existing unprefixed native routes remain available. `/v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/messages/count_tokens` are compatibility aliases. `/v1/models` uses OpenAI's schema; use `/anthropic/v1/models` for Anthropic's schema. Requests use JSON except native `/model/run`, whose binary tensor contract is described above. The server retains its auth, CORS, request/output limits, execution serialization and model lifetime protection across all interfaces.
+Existing unprefixed native routes remain available. `/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`, `/v1/messages`, `/v1/messages/count_tokens` are compatibility aliases. `/v1/models` uses OpenAI's schema; use `/anthropic/v1/models` for Anthropic's schema. Requests use JSON except native `/model/run`, whose binary tensor contract is described above. The server retains its auth, CORS, request/output limits, execution serialization and model lifetime protection across all interfaces.
 
 ### Supported compatibility subset
 
-OpenAI Chat accepts `model`, `messages`, `max_tokens` **or** `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `presence_penalty`, `frequency_penalty`, `stream`, `stream_options.include_usage`, `stop` and `n:1`. Completions accepts a single string `prompt` and uses `max_tokens`. Both support server-sent events with a final `[DONE]` marker, an optional usage event and up to four stop strings of 1–128 UTF-8 bytes. See the [SillyTavern setup guide](../docs/sillytavern.md).
+OpenAI Chat accepts `model`, `messages`, `max_tokens` **or** `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `presence_penalty`, `frequency_penalty`, `stream`, `stream_options.include_usage`, `stop` and `n:1`. Completions accepts a single string `prompt` and uses `max_tokens`. Both accept the Fyodor extensions `kv_type`, `gpu_ffn_layers`, `draft_model_id` and `speculative_tokens`. Both support server-sent events with a final `[DONE]` marker, an optional usage event and up to four stop strings of 1–128 UTF-8 bytes. See the [SillyTavern setup guide](../docs/sillytavern.md).
 
 Anthropic Messages accepts `model`, `messages`, required `max_tokens`, optional `system`, `temperature`, `top_p`, `top_k`, and `stream:false`. Send `anthropic-version: 2023-06-01`. Anthropic authentication accepts the local token in either `x-api-key` or `Authorization`. When both are present, both must match.
 
 Messages accept text strings or arrays of `{ "type": "text", "text": "..." }` blocks. Roles include `user` and `assistant`. OpenAI also accepts interleaved `system` or `developer` messages and optional speaker names. A final assistant message after a user turn prefills the reply. Anthropic puts system instructions in the top-level `system` field and requires a final user turn. At most 256 messages and 256 blocks per message are accepted. Duplicate interpreted fields, non-text blocks and unknown fields are rejected.
 
-The local compatibility adapters reject tool calls, JSON-schema output constraints, active logprobs or logit bias, multiple choices, image/audio message input, OpenAI Responses/embeddings/batch APIs and provider model retrieval/pagination. Anthropic also rejects streaming, stop strings and assistant prefills. Model listing returns the complete small local registry in one response. Compatibility errors use the respective provider's error envelope. Malformed HTTP framing rejected before routing retains the native transport error format.
+The local compatibility adapters reject tool calls, JSON-schema output constraints, active logprobs or logit bias, multiple choices, image/audio message input, OpenAI Responses and batch APIs and provider model retrieval/pagination. Anthropic also rejects streaming, stop strings and assistant prefills. Model listing returns the complete small local registry in one response. Compatibility errors use the respective provider's error envelope. Malformed HTTP framing rejected before routing retains the native transport error format.
 
 The Gemma 4 text template uses `<|turn>ROLE\n...<turn|>\n`, maps assistant to `model`, and starts generation with `<|turn>model\n<|channel>thought\n<channel|>` (the checkpoint's empty-thought prefix). System/developer content uses a system turn. Text whitespace is preserved. The LLaMA fallback uses `role: text\n` and ends in `assistant: `. These adapters do not interpret a checkpoint's arbitrary Jinja template or apply model-specific tool/vision logic. For exact chat formatting or deeper sampling control, construct the prompt yourself and call native `/generate`.
 

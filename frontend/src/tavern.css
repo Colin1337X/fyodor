@@ -1,0 +1,139 @@
+/* The toolbar and composer stay visible while the transcript and drawer scroll
+   independently. All contrast-sensitive surfaces follow the active app palette. */
+.tavern {
+  --tv-glass:color-mix(in srgb,var(--surface) 93%,transparent);
+  --tv-sky:#34596f;--tv-horizon:#e6b591;--tv-shadow:#1d394f;
+  container:tavern / inline-size;
+  box-sizing:border-box;isolation:isolate;position:relative;overflow:hidden;
+  display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;
+  background:var(--bg) center/cover;
+}
+.tavern[data-theme-name=Midnight] {--tv-sky:#0a102b;--tv-horizon:#665383;--tv-shadow:#0a1632}
+.tavern[data-theme-name=Rose] {--tv-sky:#956284;--tv-horizon:#ffe1b8;--tv-shadow:#412838}
+.tavern:not([data-theme-name=Plain]):not([style*="background-image"])::before,
+.tavern:not([data-theme-name=Plain]):not([style*="background-image"])::after {
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+}
+.tavern::before {
+  background:radial-gradient(circle at 16% 21%,#fff2d3 0 3%,#ffe8b633 3.1%,transparent 14%),
+    radial-gradient(ellipse at 23% 58%,#ffedd242,transparent 55%),
+    linear-gradient(var(--tv-sky),var(--tv-horizon) 62%,var(--tv-shadow));
+}
+.tavern::after {
+  background:linear-gradient(178deg,#fff5d9aa 7%,transparent 47%),var(--tv-shadow);
+  clip-path:polygon(0 38%,4% 42%,9% 33%,13% 41%,17% 37%,24% 52%,29% 50%,32% 53%,45% 57%,49% 51%,64% 62%,70% 60%,80% 40%,84% 45%,91% 26%,95% 34%,100% 30%,100% 100%,0 100%);
+}
+.tavern :is(button,select,input,textarea) {font-size:13px;min-width:0;box-shadow:none}
+.tavern button {display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;padding:7px 10px;line-height:1.4}
+.tavern [hidden] {display:none!important}
+.tavern button.tv-dimmer {display:none}
+.tv-remote {display:block;padding:0 5px 3px}
+.tavern svg {width:17px;height:17px}
+.tavern small,.tavern .tv-help {color:var(--muted);font-size:12px;line-height:1.5}
+.tavern .tv-quiet,.tv-nav button,.tv-shortcuts button,.tv-choice button {
+  border-color:transparent;background:none;box-shadow:none;padding:6px
+}
+.tavern .tv-selected,.tavern button[aria-pressed=true] {color:var(--blue);background:var(--accent-soft);border-color:var(--line-strong)}
+.tv-nav {
+  display:flex;justify-content:center;gap:5px;flex-wrap:wrap;align-items:center;
+  border-bottom:1px solid var(--line);padding:8px;background:var(--surface)
+}
+.tv-nav button {padding:7px 10px}
+.tv-stage {display:flex;gap:14px;padding:16px;overflow:hidden;position:relative;max-width:1500px;width:100%;margin:0 auto}
+.tv-conversation,.tv-panel {
+  display:grid;min-height:0;min-width:0;overflow:hidden;border:1px solid var(--clay-edge);
+  border-radius:var(--radius);background:var(--tv-glass);box-shadow:var(--shadow);backdrop-filter:blur(13px)
+}
+.tv-conversation {grid-template-rows:auto minmax(0,1fr) auto;flex:1;max-width:840px;margin:0 auto}
+.tv-panel {grid-template-rows:auto minmax(0,1fr);width:clamp(288px,30%,375px);background:var(--surface)}
+.tv-row,.tv-heading,.tv-shortcuts,.tv-swipes,.tv-choice,.tv-box {display:flex;align-items:center;gap:6px}
+.tv-row {flex-wrap:wrap}
+.tv-panel>.tv-row,.tv-heading {padding:13px 18px;border-bottom:1px solid var(--line);gap:10px}
+.tv-heading>div {flex:1;min-width:0}
+.tv-heading b,.tv-heading small,.tv-shortcuts small {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tv-heading select {max-width:36%}
+.tv-panel h2 {margin:0 auto 0 0;font-size:17px}
+.tv-panel-body {display:flex;flex-direction:column;gap:13px;overflow:auto;padding:18px}
+.tv-panel-body>* {flex-shrink:0;min-width:0;overflow-wrap:anywhere}
+.tv-panel-body p {white-space:pre-wrap;margin:0}
+.tv-panel-body label {font-size:12px;letter-spacing:.01em}
+.tv-panel-body :is(label:not(.tv-check),details[open]>*) {display:block}
+.tv-panel-body :is(textarea,input:not([type=checkbox])) {display:block;margin-top:4px;width:100%}
+.tv-panel-body .tv-caption {color:var(--muted);font-size:10px;letter-spacing:.12em;text-transform:uppercase;font-weight:650}
+.tv-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tv-entry {border:1px solid var(--line);border-radius:12px;padding:12px}
+.tv-entry>summary {cursor:pointer;font-weight:600;list-style:inside disclosure-closed}
+.tv-entry[open]>summary {display:list-item;list-style:inside disclosure-open}
+.tv-entry[open]>*:not(summary) {margin-top:10px}
+.tv-items {display:grid;gap:5px;max-height:260px;overflow:auto}
+.tv-choice,.tv-person {border:1px solid var(--line);border-radius:12px;padding:5px;overflow:hidden}
+.tv-choice button:first-child,.tavern .tv-person {justify-content:start;flex:1;text-align:left;gap:10px;overflow-wrap:anywhere}
+.tv-choice small {display:block;margin-top:2px}
+.tv-choice button span:last-child {min-width:0}
+.tv-avatar {
+  width:41px;height:47px;flex:none;display:grid;place-items:center;border-radius:11px;overflow:hidden;
+  background:linear-gradient(145deg,#ffffff32,transparent),var(--tv-color,#365e76);
+  color:#fff;font:bold 17px Georgia,serif;box-shadow:inset 0 1px 1px #ffffff42;
+}
+.tv-avatar img {width:100%;height:100%;object-fit:cover;min-height:0}
+.tv-tone-1 {--tv-color:#885030}
+.tv-tone-2 {--tv-color:#2f6660}
+.tv-tone-3 {--tv-color:#734a66}
+.tv-tone-4 {--tv-color:#4b4984}
+.tv-feed {overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:0 24px}
+.tv-turn {display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;padding:22px 0;overflow-wrap:anywhere}
+.tv-turn+.tv-turn {border-top:1px solid var(--line)}
+.tv-turn .tv-avatar {width:50px;height:60px;font-size:20px}
+.tv-turn .tv-row {gap:10px}
+.tv-turn-actions {margin-left:auto;display:flex}
+.tv-turn-actions button {color:var(--muted)}
+.tv-turn textarea {width:100%}
+.tv-prose {white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px;font:var(--tv-size)/1.65 var(--ui-font,system-ui)}
+.tv-prose em {color:var(--muted)}
+.tv-prose q {color:var(--blue);quotes:none}
+.tv-swipes {margin-top:8px;justify-content:end}
+.tv-swipes small {font-variant-numeric:tabular-nums}
+.tv-empty {margin:18px 0;color:var(--muted)}
+.tv-compose {padding:8px 16px 16px;border-top:1px solid var(--line);background:var(--surface)}
+.tv-shortcuts {margin-bottom:7px;gap:2px}
+.tv-shortcuts small {margin-left:auto;max-width:44%}
+.tv-shortcuts button {font-size:12px}
+.tv-box {border-radius:15px;padding:5px 8px 5px 14px;background:var(--input);border:1px solid var(--line-strong);box-shadow:var(--clay-inset)}
+.tv-box:focus-within {border-color:var(--blue)}
+.tavern .tv-box textarea {border:none;outline:none;box-shadow:none;resize:none;flex:1;background:none;font-size:15px;padding:5px}
+.tavern .tv-box button {background:var(--accent);color:var(--on-accent);width:40px;height:40px;border-radius:50%;flex:none}
+.tavern .tv-box button:hover {background:var(--accent-hover)}
+.tv-warning,.tv-compose [data-storage]:not(:empty) {background:var(--raised);color:var(--text);padding:9px;border-radius:10px;overflow-wrap:anywhere;max-height:110px;overflow:auto;font-size:13px}
+.tv-warning button:first-of-type {margin-left:auto}
+.tavern [data-tv^="delete-"],.tavern [data-tv=confirm] {color:var(--danger)}
+@container tavern (max-width:940px) {
+  .tv-nav button span {display:none}
+  .tv-nav button {padding:8px 13px}
+  .tv-nav svg {width:20px;height:20px}
+  .tv-feed {padding:0 15px}
+  .tv-shortcuts small {max-width:25%}
+}
+@container tavern (max-width:799px) {
+  .tv-stage {padding:9px}
+  .tavern button.tv-dimmer,.tavern button.tv-dimmer:hover {position:absolute;inset:0;z-index:1;display:block;background:var(--scrim);border:none;border-radius:0}
+  .tv-panel {position:absolute;z-index:2;top:9px;bottom:9px;right:9px;width:min(380px,100% - 18px)}
+  .tv-heading {padding:8px 12px}
+  .tv-turn {gap:9px;padding:14px 0}
+  .tv-turn .tv-avatar {width:34px;height:41px;font-size:15px}
+  .tv-compose {padding:6px 9px 10px}
+}
+@container tavern (max-width:550px) {
+  .tv-feed {padding:0 10px;scrollbar-gutter:auto}
+  .tv-nav {padding:5px;gap:3px}
+  .tv-nav button {padding:8px}
+  .tv-turn .tv-row {gap:5px}
+  .tv-turn .tv-row small,.tv-shortcuts small,.tv-shortcuts svg {display:none}
+  .tv-turn-actions button {padding:4px}
+  .tv-heading {gap:5px}
+  .tv-shortcuts {flex-wrap:wrap}
+  .tv-heading select {max-width:28%}
+  .tv-heading .tv-avatar {width:32px;height:38px}
+}
+@container tavern (max-height:420px) {
+  .tv-turn {padding:6px 0}
+}

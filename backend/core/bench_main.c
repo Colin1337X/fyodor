@@ -55,10 +55,20 @@ static void usage(void)
 {
     puts("fyodor-bench -m MODEL [-b cpu|cuda|vulkan|rocm|mlx] [-p 512] [-n 128]\n"
          "             [-r 5] [--warmup 1] [--context 0] [--page-size 0|16|32|64] [--json]\n"
+         "             [--kv-type f32|f16|q8_0|q4_0|turboquant3|turboquant4] [--gpu-ffn-layers N]\n"
          "--page-size: opt into paged CPU F32 KV, or 0 for contiguous storage.\n"
          "-p: prefill tokens; -n: decode steps; 0 disables either measurement.\n"
          "--context: untimed prefix for decode (0 starts with an empty KV cache).\n"
          "Warmup is a number of complete workloads, not a number of tokens.");
+}
+
+static int set_option(const char *key, const char *value)
+{
+#ifdef _WIN32
+    return _putenv_s(key,value);
+#else
+    return setenv(key,value,1);
+#endif
 }
 
 int main(int argc, char **argv)
@@ -76,11 +86,13 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--page-size")) {
             if (strcmp(argv[i], "0") && strcmp(argv[i], "16") &&
                 strcmp(argv[i], "32") && strcmp(argv[i], "64")) { usage(); return 2; }
-#ifdef _WIN32
-            if (_putenv_s("NYA_PAGE_SIZE", argv[i])) return 2;
-#else
-            if (setenv("NYA_PAGE_SIZE", argv[i], 1)) return 2;
-#endif
+            if (set_option("NYA_PAGE_SIZE", argv[i])) return 2;
+        } else if (!strcmp(a, "--kv-type")) {
+            if (!nya_generation_kv_type_valid(argv[i]) || set_option("NYA_KV_TYPE",argv[i])) { usage(); return 2; }
+        } else if (!strcmp(a, "--gpu-ffn-layers")) {
+            size_t layers;
+            if (number(argv[i],&layers) || layers > 4096 || set_option("NYA_DECODE_FFN_LAYERS",argv[i]) ||
+                set_option("NYA_CUDA_ASSISTED_FFN",layers ? "1":"0")) { usage(); return 2; }
         }
         else {
             size_t *value = !strcmp(a, "-p") ? &pp : !strcmp(a, "-n") ? &tg :
@@ -91,6 +103,10 @@ int main(int argc, char **argv)
     }
     if (path == NULL || (!pp && !tg) || reps == 0 || reps > 1000 || warmup > 1000 ||
         !nya_compute_backend_known(backend)) { usage(); return 2; }
+    const char *offload=getenv("NYA_DECODE_FFN_LAYERS");
+    if (offload && *offload && strcmp(offload,"0") && strcmp(backend,"cpu")) {
+        fprintf(stderr,"Select the CPU backend for GPU FFN offload.\n"); return 2;
+    }
     uint64_t file_bytes;
     FILE *f = nya_file_open_read(path);
     if (f == NULL) { fprintf(stderr, "Cannot open model\n"); return 1; }
@@ -131,6 +147,7 @@ int main(int argc, char **argv)
     struct utsname info;
     if (uname(&info) == 0) snprintf(machine, sizeof(machine), "%.64s %.64s %.64s", info.sysname, info.release, info.machine);
 #endif
+    int compressed=strcmp(nya_llm_session_kv_type(s),"f32")!=0;
     if (json) {
         nya_compute_stats memory; nya_llm_session_stats(s, &memory);
         printf("{\"schema_version\":1,\"model\":"); json_string(path);
@@ -139,7 +156,9 @@ int main(int argc, char **argv)
         printf(",\"execution\":"); json_string(nya_llm_session_execution(s));
         printf(",\"page_size\":%zu,\"paged_kv_bytes\":%zu", memory.page_size, memory.paged_kv_bytes);
         printf(",\"device_weights_bytes\":%zu,\"device_kv_bytes\":%zu,\"device_scratch_bytes\":%zu,\"prefill_batch\":%zu",
-            memory.weights_bytes, memory.kv_bytes, memory.scratch_bytes, memory.prefill_batch);
+            memory.weights_bytes, compressed?0:memory.kv_bytes, memory.scratch_bytes, memory.prefill_batch);
+        printf(",\"host_kv_bytes\":%zu", compressed ? memory.kv_bytes : memory.page_size ?
+            memory.paged_kv_bytes : (size_t)c->cache_width*capacity*2*sizeof(float));
         const char *implementations[]={"native","cublas-f32","cutlass-3xtf32","rocblas-f32","mlx-f32"};
         const char *implementation=memory.external_matmul_kind<sizeof(implementations)/sizeof(implementations[0]) ?
             implementations[memory.external_matmul_kind] : "unknown";
@@ -206,7 +225,7 @@ int main(int argc, char **argv)
         /* Assisted providers can populate their weight caches during warmup.
            Preserve admission-time fields and add an explicit final snapshot. */
         printf("],\"device_memory_after\":{\"weights_bytes\":%zu,\"kv_bytes\":%zu,\"scratch_bytes\":%zu}}\n",
-            final_memory.weights_bytes,final_memory.kv_bytes,final_memory.scratch_bytes);
+            final_memory.weights_bytes,compressed?0:final_memory.kv_bytes,final_memory.scratch_bytes);
     }
     status = 0;
     goto cleanup;

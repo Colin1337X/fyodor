@@ -206,10 +206,10 @@ static void nya_generation_metrics_json(nya_text_builder *b, const nya_generatio
     nya_builder_append(b, ",\"metrics\":{\"engine\":\"%s\",\"compute\":\"%s\",\"execution\":\"%s\",\"kv_type\":\"%s\","
         "\"page_size\":%zu,\"paged_attention_calls\":%" PRIu64 ",\"host_kv_bytes\":%" PRIu64 ","
         "\"device_kv_bytes\":%" PRIu64 ",\"device_weights_bytes\":%" PRIu64 ",\"device_scratch_bytes\":%" PRIu64 ","
-        "\"verification_batches\":%zu,\"verification_ms\":%.9g,\"rollback_ms\":%.9g,\"draft_ms\":%.9g,"
+        "\"gpu_ffn_layers\":%u,\"gpu_ffn_calls\":%" PRIu64 ",\"verification_batches\":%zu,\"verification_ms\":%.9g,\"rollback_ms\":%.9g,\"draft_ms\":%.9g,"
         "\"prompt_ms\":%.9g,\"ttft_ms\":%.9g,\"decode_ms\":%.9g,\"decode_tokens\":%zu,\"tokens_per_second\":",
         m->engine, m->compute, m->execution, m->kv_type, m->page_size, m->paged_attention_calls, m->host_kv_bytes,
-        m->device_kv_bytes, m->device_weights_bytes, m->device_scratch_bytes, m->verification_batches,
+        m->device_kv_bytes, m->device_weights_bytes, m->device_scratch_bytes, m->gpu_ffn_layers, m->gpu_ffn_calls, m->verification_batches,
         m->verification_ms, m->rollback_ms, m->draft_ms, m->prompt_ms, m->ttft_ms, m->decode_ms, m->decode_tokens);
     if (m->decode_ms > 0 && m->decode_tokens && out->stop_reason != NYA_GENERATION_STOP_SEQUENCE)
         nya_builder_append(b, "%.9g}", (double)m->decode_tokens * 1000.0 / m->decode_ms);

@@ -170,6 +170,7 @@ int main(int argc, char **argv)
     CHECK(nya_model_load(&models,argv[1],&model) == NYA_MODEL_OK && model->generation_supported && model->id == 1);
     nya_server server = {0}; server.config.settings = &config; server.config.models = &models;
     nya_server_internal internal = {0}; internal.server = &server; server.internal = &internal;
+    CHECK(nya_mutex_init(&internal.encoder_mutex) == 0);
     CHECK(nya_mutex_init(&internal.model_mutex) == 0 && nya_mutex_init(&internal.execution_mutex) == 0);
     server.config.auth_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     CHECK(call(&server,"GET","/v1/models",NULL,0,401) == 0 && strstr(response_text,"authentication_error") != NULL);
@@ -237,6 +238,7 @@ int main(int argc, char **argv)
     nya_builder_init(&b,prompt,sizeof(prompt));
     CHECK(nya_compat_messages(&r,1,&b,scratch,sizeof(scratch)) == 0 && strcmp(prompt,"<|turn>user\nhi \xf0\x9f\x98\x80<turn|>\n<|turn>model\n<|channel>thought\n<channel|>") == 0);
     nya_model_registry_shutdown(&models);
+    nya_mutex_destroy(&internal.encoder_mutex);
     nya_mutex_destroy(&internal.model_mutex); nya_mutex_destroy(&internal.execution_mutex);
 #ifdef _WIN32
     WSACleanup();

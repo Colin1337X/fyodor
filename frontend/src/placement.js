@@ -49,6 +49,8 @@ function measured(usage,limit) {
       ['Device KV',bytes(m.device_kv_bytes)],['Device weights',bytes(m.device_weights_bytes)],['Device scratch',bytes(m.device_scratch_bytes)]);
     if (Number.isFinite(m.ttft_ms)) values.push(['First token',m.ttft_ms.toFixed(1)+' ms']);
     if (Number.isFinite(m.tokens_per_second)) values.push(['Decode',m.tokens_per_second.toFixed(2)+' tok/s']);
+    if (m.gpu_ffn_layers) values.push(['GPU FFN layers',format(m.gpu_ffn_layers)],['FFN calls',format(m.gpu_ffn_calls)]);
+    if (usage.draft) values.push(['Draft accepted',format(usage.accepted)+' / '+format(usage.draft)]);
     if (count(m.paged_attention_calls)) values.push(['Paged calls',format(m.paged_attention_calls)]);
     if (count(m.page_size) && m.page_size) values.push(['Page size',format(m.page_size)]);
   }
@@ -71,6 +73,10 @@ export function placementMarkup(plan, baseline, usage) {
     fields[1]=['Provider','CPU + CUDA'];
     fields.push(['Placement',plan.split==='host-ffn'?'GPU attention · CPU feed-forward':`Last ${format(plan.gpu_layers)} layers on GPU`],
       ['GPU KV',bytes(plan.vram?.kv)],['CPU KV',bytes(plan.ram?.kv)],['Microbatch',format(plan.ubatch)]);
+  } else if (plan.engine==='nya' && plan.compute==='cpu' && count(plan.gpu_ffn_layers) && plan.gpu_ffn_layers>0) {
+    fields[1]=['Provider','CPU + CUDA'];
+    fields.push(['Placement','CPU attention and KV · CUDA feed-forward'],
+      ['GPU FFN layers',format(plan.gpu_ffn_layers)],['GPU FFN weights',bytes(plan.vram?.weights)]);
   }
   if (plan.window) fields.push(['Sliding window',format(plan.window)]);
   return `${measured(usage,plan.context_limit)}${usage?'<h3>Model plan · estimate</h3>':''}<dl class="plan-fields">${fields.map(([name,value])=>`<div><dt>${name}</dt><dd>${esc(value || '—')}</dd></div>`).join('')}</dl>
@@ -98,7 +104,7 @@ export function placementTarget(plan) {
   return plan.engine==='llama-fyodor'?'llama-fyodor':plan.compute;
 }
 
-export function previewModel({api, path, current, usage, compute, forkAvailable, onLoad}) {
+export function previewModel({api, path, current, usage, compute, forkAvailable, onLoad, options={}}) {
   const dialog = document.createElement('dialog');
   dialog.id='placement';
   dialog.setAttribute('aria-labelledby','plan-title');
@@ -151,7 +157,13 @@ export function previewModel({api, path, current, usage, compute, forkAvailable,
     const controller=active=new AbortController();
     status.textContent='Reading GGUF metadata…';
     try {
-      const plan=await api.plan({path,compute:selected,context_length:context},controller.signal);
+      // A new GGUF inherits the backend's default provider. Resolve it first
+      // so CPU-only options never leak into a resident CUDA or companion plan.
+      const request=compute=>api.plan({path,compute,context_length:context,...(compute==='cpu'?options:{})},controller.signal);
+      let plan=await request(selected);
+      if (!dialog.open || controller.signal.aborted) return;
+      if (!selected && plan.supported && placementTarget(plan)==='cpu' && Object.keys(options).length)
+        plan=await request('cpu');
       if (!dialog.open || controller.signal.aborted) return;
       if (typeof plan.supported !== 'boolean' || ![true,false,null].includes(plan.fit))
         throw Error('The backend returned an invalid memory plan.');

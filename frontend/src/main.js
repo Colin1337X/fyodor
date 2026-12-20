@@ -1,4 +1,8 @@
 import"./styles.css";
+import './typography.css';
+import './inference.css';
+import {tavernWorkspace} from './tavern.js';
+import {inferenceFields, inferenceOptions, placementOptions, runEncoder, candidates} from './inference.js';
 import logoUrl from '../app-icon.svg?url';
 import './clay.css';
 import './execution.css';
@@ -35,13 +39,13 @@ import {connectionSettings,llamaOptions} from './provider-controls.js';
 let persisted={};
 try { persisted=JSON.parse(localStorage.getItem("fyodor-state")||"{}")||{}; } catch {}
 if(typeof persisted!=="object"||Array.isArray(persisted))persisted={};
-if(!["workspace","resources","writing","explore","datasets","evaluations","agents","workflows","context","models","chat","playground","training","logs","api","benchmark"].includes(persisted.view))persisted.view="workspace";
+if(!["workspace","resources","writing","explore","datasets","evaluations","agents","workflows","context","models","chat","tavern","playground","training","logs","api","benchmark"].includes(persisted.view))persisted.view="workspace";
 const restored=[];
 for(const entry of Array.isArray(persisted.chats)?persisted.chats.slice(0,300):[]) {
   try { const c=normalizeChat(entry,crypto.randomUUID());if(entry.id===persisted.active)persisted.active=c.id;restored.push(c); } catch {}
 }
 persisted.chats=restored;
-const defaults={temperature:.8,top_p:.95,top_k:40,max_tokens:256,seed:"",system:"",frequency_penalty:0,presence_penalty:0,stop:"",localStop:"",draft_model_id:"",speculative_tokens:4};
+const defaults={temperature:.8,top_p:.95,top_k:40,max_tokens:256,seed:"",system:"",frequency_penalty:0,presence_penalty:0,stop:"",localStop:"",draft_model_id:"",speculative_tokens:4,kv_type:"",gpu_ffn_layers:""};
 const trainingDefaults={backend:'native',mode:"pretrain",data:"",output:"",base:"",checkpoint:"",resume:"",metrics:"",steps:100,accumulate:1,threads:0,evalData:"",evalEvery:10,evalRecords:0,learningRate:.001,rank:0,beta:.1,context:256,dimension:64,feedForward:128,layers:2,heads:4,kvHeads:2,seed:42,memoryMib:256,compute:"cpu",deviceMemoryMib:1024,qlora:false,qloraRecompute:'auto',qloraGpuMib:7168,qloraCpuMib:12288};
 // Restore only known primitive settings. Imported storage cannot introduce
 // arbitrary attribute strings where a numeric control is expected.
@@ -69,7 +73,9 @@ const s={
 s.agent.maxTurns=Math.max(1,Math.min(24,Math.trunc(s.agent.maxTurns)));
 // Window-only state never enters session storage or backend payloads.
 const ui={benchmarks:[],logPaused:false,error:'',messageLimit:80,trainingDevices:null,trainingDevicesPending:false,trainingDevicesChecked:false,trainingDevicesError:''};
-const meta={workflows:["Workflows","steps, checks and saved results"],agents:["Agents","profiles, tools and run history"],evaluations:["Evaluations","saved tests and model quality"],datasets:["Datasets","prepare training data"],explore:["Explore","worlds and lore"],writing:["Writing","local text, characters and revisions"],context:["Context","permission-checked generation and receipts"],resources:["Resources","local documents and notes"],models:["Models","local registry and compute"],benchmark:["Benchmarks","measured runtime results"],api:["API access","local REST interfaces"],workspace:["Overview","models and activity"],chat:["Chat","conversation"],playground:["Playground","generation controls"],training:["Training","train with your data"],logs:["Logs","engine and trainer"]};
+// Numeric registry IDs are valid only for the lifetime of this backend.
+s.params.draft_model_id='';
+const meta={tavern:['Tavern','characters, worlds and roleplay'],workflows:["Workflows","steps, checks and saved results"],agents:["Agents","profiles, tools and run history"],evaluations:["Evaluations","saved tests and model quality"],datasets:["Datasets","prepare training data"],explore:["Explore","worlds and lore"],writing:["Writing","local text, characters and revisions"],context:["Context","permission-checked generation and receipts"],resources:["Resources","local documents and notes"],models:["Models","local registry and compute"],benchmark:["Benchmarks","measured runtime results"],api:["API access","local REST interfaces"],workspace:["Overview","models and activity"],chat:["Chat","conversation"],playground:["Playground","generation controls"],training:["Training","train with your data"],logs:["Logs","engine and trainer"]};
 const esc=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+"";
 const mid=m=>m.id??m.model_id;
@@ -138,7 +144,7 @@ function syncHeader(){
   document.querySelector("#global-model").innerHTML=modelOptions();
   const server=s.provider.type===LLAMA;
   document.querySelector("#provider-pill").textContent=server?'llama.cpp':s.provider.type==="local"?s.engine.toUpperCase():"OpenAI API";
-  const endpointView=s.provider.type!=='local'&&['chat','playground'].includes(s.view);
+  const endpointView=s.provider.type!=='local'&&['chat','playground','tavern'].includes(s.view);
   document.querySelector('#footer-engine').textContent=endpointView ? (server?'llama.cpp · local server':'OpenAI-compatible endpoint') :
     !s.health?'disconnected':s.engine==='nya'?'nya · C runtime':'llama-fyodor';
   document.querySelector(".stage>header .load-model").hidden=s.provider.type!=="local"||s.view==='workspace'||s.view==='models';
@@ -154,7 +160,7 @@ function syncHeader(){
   history();
 }
 function render(){
-  syncHeader();({workspace,resources:()=>resourceWorkspace(viewRoot),writing:()=>resourceWorkspace(viewRoot,'writing',s.selected),explore:()=>exploreWorkspace(viewRoot),datasets:()=>datasetWorkspace(viewRoot,prepareDatasetTraining,()=>s.chats,contextIdentity),evaluations:()=>evaluationWorkspace(viewRoot,s.selected),agents:()=>agentWorkspace(viewRoot,()=>s.provider),workflows:()=>workflowWorkspace(viewRoot,()=>s.provider,s.selected),context:()=>contextWorkspace(viewRoot,s.selected),models:()=>{viewRoot.innerHTML=workspaceMarkup(s,true)},benchmark:()=>benchmarkView(viewRoot,s,ui.benchmarks,backend,render,download),chat:chatView,playground,training:trainingView,logs:logsView,api:()=>viewRoot.innerHTML=apiMarkup(s)}[s.view]||workspace)();save();paintRanges();
+  syncHeader();({workspace,resources:()=>resourceWorkspace(viewRoot),writing:()=>resourceWorkspace(viewRoot,'writing',s.selected),explore:()=>exploreWorkspace(viewRoot),datasets:()=>datasetWorkspace(viewRoot,prepareDatasetTraining,()=>s.chats,contextIdentity),evaluations:()=>evaluationWorkspace(viewRoot,s.selected),agents:()=>agentWorkspace(viewRoot,()=>s.provider),workflows:()=>workflowWorkspace(viewRoot,()=>s.provider,s.selected),context:()=>contextWorkspace(viewRoot,s.selected),models:()=>{viewRoot.innerHTML=workspaceMarkup(s,true)},benchmark:()=>benchmarkView(viewRoot,s,ui.benchmarks,backend,render,download),chat:chatView,tavern:tavernView,playground,training:trainingView,logs:logsView,api:()=>viewRoot.innerHTML=apiMarkup(s)}[s.view]||workspace)();save();paintRanges();
 }
 function prepareDatasetTraining({mode}){
   // Until the native service materializes a resource revision as a training
@@ -216,7 +222,7 @@ function chatView(){
     const n=document.createElement('div');n.className='error-banner';n.textContent=ui.error;viewRoot.querySelector('.message-list').append(n);
   }
   const composer=viewRoot.querySelector('.composer');
-  composer.insertAdjacentHTML('beforeend',`<details class="generation-controls"><summary>Generation settings · ${local?esc(s.engine):server?'llama.cpp':'Endpoint'}</summary>${local?engineControl(s):''}<div class="config-grid">${[['temperature','Temperature',0,5,.01],['top_p','Top P',.01,1,.01],['top_k','Top K',0,1000000,1],['max_tokens','Max tokens',1,4096,1]].map(([key,label,min,max,step])=>`<label>${label}<input data-param="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(s.params[key])}"></label>`).join('')}</div></details>`);
+  composer.insertAdjacentHTML('beforeend',`<details class="generation-controls"><summary>Generation settings · ${local?esc(s.engine):server?'llama.cpp':'Endpoint'}</summary>${local?engineControl(s)+inferenceFields(s):''}<div class="config-grid">${[['temperature','Temperature',0,5,.01],['top_p','Top P',.01,1,.01],['top_k','Top K',0,1000000,1],['max_tokens','Max tokens',1,4096,1]].map(([key,label,min,max,step])=>`<label>${label}<input data-param="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(s.params[key])}"></label>`).join('')}</div></details>`);
   if(active)viewRoot.querySelector('#typing').textContent=ui.request.partial||'Generating response…';
   const list=viewRoot.querySelector('.message-list');
   list.scrollTop=top??list.scrollHeight;
@@ -226,7 +232,7 @@ function range(id,label,min,max,step,value=s.params[id]){const pct=(value-min)/(
 function labOutput(){if(s.busy&&ui.request&&!ui.request.chatId)return `${ui.request.controller?'<button id="stop-generation" class="danger-action">Stop</button>':''}<p class="thinking">${esc(ui.request.partial||'Generating response…')}</p>`;const a=s.labAnswer;return a?`<header><span>${esc(a.tokens)} tokens · ${a.seconds.toFixed(2)}s · seed ${esc(a.seed??"—")}</span><button data-copy-lab>Copy</button></header><pre>${esc(a.text)}</pre>`:`<p>${esc(ui.error||'Output appears here.')}</p>`}
 function playground(){viewRoot.innerHTML=`<div class="playground-view"><section class="prompt-lab"><header><div><label>PLAYGROUND</label><h1>Prompt lab</h1></div><button id="reset-params">reset</button></header><textarea id="lab-prompt" placeholder="Write a prompt to test against the selected model…">${esc(s.lastPrompt)}</textarea><div class="lab-actions"><span id="lab-count">${s.lastPrompt.length} chars</span><button id="run-lab" class="orange-action">run inference ↗</button></div><section id="lab-output">${labOutput()}</section></section><aside class="controls"><header><div><label>GENERATION</label><h2>Controls</h2></div></header>${s.provider.type==='local'?engineControl(s):''}
   ${range("temperature","temperature",0,2,.01)}${range("top_p","top p",.01,1,.01)}${range("top_k","top k",0,200,1)}${range("max_tokens","max tokens",1,4096,1)}${s.provider.type!=="local"?range("frequency_penalty","frequency penalty",-2,2,.05)+range("presence_penalty","presence penalty",-2,2,.05):""}
-  <label class="field">seed<input id="seed" data-param="seed" type="number" value="${esc(s.params.seed)}" placeholder="random"></label>${s.provider.type!=="local"?`<label class="field">stop sequences<input id="stop" data-param="stop" value="${esc(s.params.stop)}" placeholder="comma separated"></label>`:`<label class="field">Stop sequences<input id="localStop" data-param="localStop" value="${esc(s.params.localStop)}" placeholder="Up to 4, comma separated" ${!s.nativeStreaming&&!s.params.localStop?'disabled':''}></label><label class="field">Draft model<select data-param="draft_model_id"><option value="">No draft</option>${s.models.filter(m=>mid(m)!==s.selected&&(m.generation_supported||m.draft_supported)).map(m=>`<option value="${mid(m)}" ${String(mid(m))===String(s.params.draft_model_id)?"selected":""}>${esc(mname(m))}</option>`).join("")}</select></label>${range("speculative_tokens","draft window",1,32,1)}`}<label class="field">system prompt<textarea id="lab-system" data-param="system" rows="5">${esc(s.params.system)}</textarea></label><div class="presets"><label>PRESETS</label><button data-preset="precise">precise</button><button data-preset="balanced">balanced</button><button data-preset="creative">creative</button></div></aside></div>`}
+  <label class="field">seed<input id="seed" data-param="seed" type="number" value="${esc(s.params.seed)}" placeholder="random"></label>${s.provider.type!=="local"?`<label class="field">stop sequences<input id="stop" data-param="stop" value="${esc(s.params.stop)}" placeholder="comma separated"></label>`:`<label class="field">Stop sequences<input id="localStop" data-param="localStop" value="${esc(s.params.localStop)}" placeholder="Up to 4, comma separated" ${!s.nativeStreaming&&!s.params.localStop?'disabled':''}></label>${inferenceFields(s)}`}<label class="field">system prompt<textarea id="lab-system" data-param="system" rows="5">${esc(s.params.system)}</textarea></label><div class="presets"><label>PRESETS</label><button data-preset="precise">precise</button><button data-preset="balanced">balanced</button><button data-preset="creative">creative</button></div></aside></div>`}
 
 function trainingInput(id,label){
   return `<div class="field"><label for="train-${id}">${label}</label><div class="path-field">
@@ -336,7 +342,7 @@ function updateLogOutput(){
 function openSettings(){
   const a=window.fyodorAppearance.get(),d=document.querySelector('#settings');
   connectionSettings(d,s,profiles,backend,render);
-  d.querySelector('.settings-grid').insertAdjacentHTML('afterend',`<section class="settings-section"><h3>Appearance</h3><div class="theme-grid">${window.fyodorAppearance.themes.map(t=>`<button type="button" data-theme-choice="${t}" aria-pressed="${a.theme===t}">${window.fyodorAppearance.label(t)}</button>`).join('')}</div><label class="check"><input id="compact-density" type="checkbox" ${a.compact?'checked':''}>Compact spacing</label><p class="fine-print">Appearance changes apply immediately and persist on this device. <a href="/theme-licenses.txt" target="_blank" rel="noopener">Theme licenses</a></p>${appearanceControls(a)}</section>`);
+  d.querySelector('.settings-grid').insertAdjacentHTML('afterend',`<section class="settings-section"><h3>Appearance</h3><div class="theme-grid">${window.fyodorAppearance.themes.map(t=>`<button type="button" data-theme-choice="${t}" aria-pressed="${a.theme===t}">${window.fyodorAppearance.label(t)}</button>`).join('')}</div><label class="check"><input id="compact-density" type="checkbox" ${a.compact?'checked':''}>Compact spacing</label><p class="fine-print">Appearance changes apply immediately and persist on this device. <a href="/theme-licenses.txt" target="_blank" rel="noopener">Theme licenses</a> · <a href="/font-licenses.txt" target="_blank" rel="noopener">Font licenses</a></p>${appearanceControls(a)}</section>`);
   installAdvancedOptions(d);
   syncAppearanceColors(a);
   d.showModal();
@@ -352,7 +358,9 @@ function paintRanges(){
 async function refresh(){
   try {
     const [h,m,r,c,caps]=await Promise.all([backend.health(),backend.models(),backend.runtime(),getBackendConnection(),backend.capabilities().catch(()=>null)]);
+    if (ui.localToken && ui.localToken!==c.token) s.params.draft_model_id='';
     ui.localToken=c.token;
+    s.encoder=caps?.embeddings ? (await backend.encoder().catch(()=>null))?.model : null;
     s.nativeStreaming=caps?.native_streaming===true;
     s.nativeCancel=caps?.native_cancel===true;
     s.forkAvailable=caps?.llama_fyodor===true;
@@ -360,26 +368,98 @@ async function refresh(){
     s.forkReason=typeof caps?.llama_fyodor_error==='string'?sanitize(caps.llama_fyodor_error):'';
     s.health=h;s.models=m.models||[];s.runtime=r;s.baseUrl=c.baseUrl;
     if(!s.models.some(m=>mid(m)===s.selected&&m.generation_supported))s.selected=s.models.find(m=>m.generation_supported)?.id||null;
+    reconcileDraft();
     document.body.classList.add("connected");document.querySelector("#engine-state").textContent="engine online";
     document.querySelector("#footer-engine").textContent="nya · C runtime";document.querySelector("#footer-stat").textContent=s.models.length+" models";
   } catch(error) {
-    s.health=null;s.runtime=null;s.nativeStreaming=false;s.nativeCancel=false;s.forkAvailable=false;s.forkReason='Local engine offline.';s.models=[];s.selected=null;document.body.classList.remove("connected");
+    s.health=null;s.runtime=null;s.nativeStreaming=false;s.nativeCancel=false;s.forkAvailable=false;s.forkReason='Local engine offline.';s.models=[];s.selected=null;s.encoder=null;document.body.classList.remove("connected");
     document.querySelector("#engine-state").textContent="engine offline";document.querySelector("#footer-engine").textContent="disconnected";log(error.message,"engine");
   }
   render();
 }
+function reconcileDraft(){
+  if (!candidates(s).some(m=>mid(m)===Number(s.params.draft_model_id))) s.params.draft_model_id='';
+}
+
+async function changeAuxiliary(role){
+  if (s.actionBusy || s.busy) return;
+  try {
+    const path=role==='unload' ? '' : window.__TAURI_INTERNALS__ ? await chooseModel() : window.prompt('Local GGUF path')?.trim();
+    if(role!=='unload'&&!path)return;
+    if(s.actionBusy||s.busy)return;
+    s.actionBusy=true;
+    render();
+    try{
+      if(role==='unload') await backend.unloadEncoder();
+      else if(role==='encoder') await backend.loadEncoder(path);
+      else {
+        const {model}=await backend.loadModel(path);
+        if (model.id===s.selected || !(model.generation_supported||model.draft_supported))
+          throw Error('Choose a different compatible text model or MTP assistant. See the model inspector for details.');
+        s.params.draft_model_id=String(model.id);
+      }
+    }finally{s.actionBusy=false;await refresh();}
+  }catch(error){toast(sanitize(error.message),'error');}
+}
+
+function recordDecode(modelId,result) {
+  if (Number.isSafeInteger(result.prompt_tokens)) {
+    ui.usage??=new Map();
+    ui.usage.set(modelId,{prompt:result.prompt_tokens,output:result.generated_tokens??result.tokens??0,
+      metrics:result.metrics,stop:result.stop_reason,draft:result.draft_tokens,accepted:result.accepted_draft_tokens});
+  }
+  const m=result.metrics;
+  if(!m) return;
+  const fields=[m.kv_type?.toUpperCase(),m.execution];
+  if(m.gpu_ffn_layers)fields.push(m.gpu_ffn_calls+' CUDA FFN calls');
+  if(result.draft_tokens)fields.push(result.accepted_draft_tokens+' of '+result.draft_tokens+' draft tokens accepted');
+  s.lastDecode={id:modelId,text:fields.filter(Boolean).join(' · ')};
+}
+
+function tavernView(){
+  const remote=s.provider.type!=='local', model=s.models.find(m=>mid(m)===s.selected);
+  tavernWorkspace(viewRoot,{generate:tavernGeneration,stop:stopGeneration,remote,
+    model:remote?s.provider.model||'':model?mname(model):''});
+}
+
+async function tavernGeneration(messages,settings,onUpdate){
+  if(s.busy||s.actionBusy||getBenchmarkJob().running)throw Error('Wait for the current job to finish.');
+  const params={...s.params,...settings};
+  const local=s.provider.type==='local';
+  const controller=new AbortController();
+  const req={modelId:local?s.selected:null,controller,partial:'',generationId:local&&s.nativeStreaming&&s.nativeCancel?id():null};
+  ui.request=req;s.busy=true;syncHeader();
+  try{
+    const update=text=>{req.partial=text;onUpdate(text);};
+    const result=local
+      ? await localCompletion(formatConversation(messages,s.models.find(m=>mid(m)===s.selected)?.architecture),update,params)
+      : await externalCompletion(messages,false,update,params);
+    controller.signal.throwIfAborted();
+    if(local)recordDecode(req.modelId,result);
+    if(typeof result.text==='string')return result;
+    const text=result.choices?.[0]?.message?.content;
+    if(typeof text!=='string')throw Error('The endpoint returned no text.');
+    return {text,tokens:result.usage?.completion_tokens||0};
+  }finally{
+    s.busy=false;ui.request=null;syncHeader();
+    if(s.view!=='tavern')render();
+  }
+}
+
 function inspectMemory(){
   const model=s.models.find(m=>mid(m)===s.selected);
   if(!model?.path){toast('Choose a local model to inspect memory.');return;}
   const compute=s.engine==='llama-fyodor'?s.engine:s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute;
-  previewModel({api:backend,path:model.path,current:true,compute,forkAvailable:s.forkAvailable,usage:ui.usage?.get(model.id)});
+  try {
+    previewModel({api:backend,path:model.path,current:true,compute,options:placementOptions(s),forkAvailable:s.forkAvailable,usage:ui.usage?.get(model.id)});
+  } catch(error) {toast(sanitize(error.message),'error');}
 }
 async function load(recent){
   if(s.actionBusy||s.busy)return;
   try {
     const path=recent||(window.__TAURI_INTERNALS__?await chooseModel():window.prompt("Local model path (for example D:/Models/model.gguf)")?.trim());
     if(!path)return;
-    if(/\.gguf$/i.test(path))previewModel({api:backend,path,onLoad:()=>registerModel(path),forkAvailable:s.forkAvailable,
+    if(/\.gguf$/i.test(path))previewModel({api:backend,path,onLoad:()=>registerModel(path),forkAvailable:s.forkAvailable,options:placementOptions(s),
       compute:s.engine==='llama-fyodor'?s.engine:undefined});
     else await registerModel(path);
   } catch(error){toast(sanitize(error.message),'error');}
@@ -410,10 +490,10 @@ async function setCompute(modelId,compute){
 
 function download(data){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data,(_key,value)=>typeof value==="string"?sanitize(value):value,2)],{type:"application/json"}));a.download=sanitize(data.title||"fyodor-chat").replace(/\W+/g,"-").toLowerCase()+".json";a.click();URL.revokeObjectURL(a.href)}
 
-async function externalCompletion(messages,withTools=false,onUpdate){
+async function externalCompletion(messages,withTools=false,onUpdate,params=s.params){
   const stream=!!onUpdate&&!withTools&&s.provider.stream;
-  const body=endpointRequest(s.provider,s.params,messages,{stream,tools:withTools?agentTools:null});
-  return backend.openaiChat(s.provider,body,stream?{onUpdate,signal:ui.request?.controller?.signal}:{});
+  const body=endpointRequest(s.provider,params,messages,{stream,tools:withTools?agentTools:null});
+  return backend.openaiChat(s.provider,body,{onUpdate:stream?onUpdate:undefined,signal:ui.request?.controller?.signal});
 }
 const agentTools=[
   {type:"function",function:{name:"runtime_status",description:"Read the current Fyodor runtime status",parameters:{type:"object",properties:{}}}},
@@ -430,18 +510,18 @@ async function agentCompletion(messages){
   }
   throw new Error("Agent reached its turn limit");
 }
-async function localCompletion(prompt,onUpdate){
+async function localCompletion(prompt,onUpdate,params=s.params){
   if(!s.models.find(m=>mid(m)===s.selected)?.generation_supported)throw new Error("Select a local text model first");
-  const payload={model_id:s.selected,prompt,...generationOptions(s.params)};
+  const payload={model_id:s.selected,prompt,...generationOptions(params)};
   if(s.engine==='llama-fyodor'){
     if(!s.forkAvailable)throw Error(s.forkReason||'Companion unavailable. Choose nya in Models.');
     if(s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute!=='cpu')
       throw Error('Select CPU as the base provider in Models. The companion manages its own GPU placement.');
     Object.assign(payload,{engine:s.engine,temperature:0,top_p:1,top_k:1});
-  }else if(s.params.draft_model_id)Object.assign(payload,{draft_model_id:Number(s.params.draft_model_id),speculative_tokens:Number(s.params.speculative_tokens)});
+  }else Object.assign(payload,inferenceOptions(s));
   if(!s.nativeStreaming){
     if(s.params.localStop.trim())throw Error('This engine cannot apply your saved stop sequences. Clear them in Playground or connect an updated backend.');
-    return backend.generate(payload);
+    return backend.generate(payload,{signal:ui.request?.controller?.signal});
   }
   const stop=s.params.localStop.split(',').map(x=>x.trim()).filter(Boolean);
   if(stop.length>4)throw Error('Use up to four comma-separated stop sequences.');
@@ -500,9 +580,8 @@ async function generate(prompt,source="chat"){
     const result=await complete(messages,!target,update);
     request.controller?.signal.throwIfAborted();
     const answer={role:'assistant',text:result.text||'',tokens:result.generated_tokens||result.tokens||0,seconds:(performance.now()-started)/1000,seed:Number.isSafeInteger(result.seed)?result.seed:undefined};
+    if(local)recordDecode(request.modelId,result);
     if(local&&Number.isSafeInteger(result.prompt_tokens)){
-      ui.usage??=new Map();
-      ui.usage.set(request.modelId,{prompt:result.prompt_tokens,output:answer.tokens,metrics:result.metrics,stop:result.stop_reason});
       if(result.stop_reason==='context'){
         ui.error='The model reached its context limit. Continue in a shorter conversation.';
         toast(ui.error);
@@ -639,6 +718,10 @@ document.addEventListener("click",async event=>{
   const view=event.target.closest("button[data-view]")?.dataset.view;if(view){s.view=view;document.body.classList.remove("menu-open");render();if(view==="logs")refreshLogs();return}
   const selectedChat=event.target.closest("[data-chat]")?.dataset.chat;if(selectedChat){s.active=selectedChat;navigate('chat');return}
   if(event.target.closest("#new-chat,[data-new-chat]")){newChat();navigate("chat");return;}
+  if(event.target.closest('[data-embed-run]')){void runEncoder(viewRoot,backend);return;}
+  if(event.target.closest('[data-load-draft]')){void changeAuxiliary('draft');return;}
+  if(event.target.closest('[data-encoder-load]')){void changeAuxiliary('encoder');return;}
+  if(event.target.closest('[data-encoder-unload]')){void changeAuxiliary('unload');return;}
   if(event.target.closest(".load-model")){void load();return;}
   const recent=event.target.closest('[data-recent]');
   if(recent){void load(s.recents[Number(recent.dataset.recent)]);return;}
@@ -649,7 +732,7 @@ document.addEventListener("click",async event=>{
     s.hideHistory=!s.hideHistory;document.body.classList.toggle('hide-history',s.hideHistory);
     sessions.setAttribute('aria-expanded',String(!s.hideHistory));save();return;
   }
-  const model=event.target.closest("[data-model]");if(model){s.selected=+model.dataset.model;render()}
+  const model=event.target.closest("[data-model]");if(model){s.selected=+model.dataset.model;reconcileDraft();render()}
   const unload=event.target.closest("[data-unload]");if(unload)try{await backend.unloadModel(+unload.dataset.unload);ui.usage?.delete(+unload.dataset.unload);await refresh()}catch(error){toast(error.message,"error")}
   if(event.target.closest("#clear-chats")&&!s.busy){s.chats=[];newChat(false);render()}
   if(event.target.closest("#clear-active")&&!s.busy){chat().messages=[];ui.error='';render()}
@@ -716,7 +799,7 @@ document.addEventListener("change",event=>{
     document.querySelector('[data-engine]')?.focus();
     return;
   }
-  if(event.target.id==="global-model"&&s.provider.type==="local"){s.selected=+event.target.value||null;render()}
+  if(event.target.id==="global-model"&&s.provider.type==="local"){s.selected=+event.target.value||null;reconcileDraft();render()}
   if(event.target.id==="global-model"&&s.provider.type===LLAMA&&!s.busy){
     const id=event.target.value;
     if(selectedModels(s.provider).includes(id)){s.provider.model=id;render()}

@@ -2,13 +2,17 @@
 
 A desktop AI workspace with an independent native model backend.
 
-[Download Fyodor](https://github.com/Colin1337X/fyodor/releases/latest) for Windows, Linux or macOS. See the [Linux and Mac installation guide](scripts/release/README.md) for architecture choices, desktop requirements and the separate CLI and terminal tools.
+[Download Fyodor](https://github.com/Colin1337X/fyodor/releases/latest) for Windows, Linux, macOS or Android. Windows includes a custom installer and a portable ZIP. For Android, install the signed APK and run the optional remote gateway on the computer hosting your models. See the [Linux and Mac installation guide](scripts/release/README.md) for architecture choices, desktop requirements and the separate CLI and terminal tools.
 
 The [four-model llama.cpp comparison](docs/FOUR_MODEL_PARITY.md) covers the 31B model, MTP, image projector and Nomic embeddings running together at 65,536 input tokens. It checks output parity and speed against upstream separately from the 30 tok/s goal.
 
 See the [31B CPU/CUDA split and 64K measurements](docs/SPLIT_64K.md) for the optional llama-fyodor engine, Windows launch instructions and reproducible hardware benchmark.
 
 The backend is written in C, with CPU execution and an optional Vulkan provider. Both compile without a CUDA directory or toolkit. Tauri can launch the backend while the frontend communicates directly over authenticated local HTTP.
+
+Use **Models** to configure [KV compression, CUDA offloading, speculative decoding and a separate text encoder](docs/INFERENCE.md). Open [Tavern](docs/TAVERN.md) to import character cards, build world info and branch conversations. Under **Settings → Appearance → Customize appearance**, preview text and code fonts separately. Six font families ship with the app.
+
+For remote chat, set up the [HTTPS and WSS gateway](scripts/remote/README.md) and [Android client](android/README.md). The gateway is optional. Model loading and workspace operations stay local.
 
 See [backend/README.md](backend/README.md) for the architecture, supported models, CPU/Vulkan builds, API, configuration, ownership rules, tests, and current limitations.
 

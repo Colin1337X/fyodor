@@ -40,6 +40,12 @@ jobs:
           test "$(node -p process.arch)" = "$ARCH"
           version=$(node -p "require('./frontend/src-tauri/tauri.conf.json').version")
           test "$version" = "$(node -p "require('./frontend/package.json').version")"
+          test "$version" = "$(node -p "require('./frontend/package-lock.json').packages[''].version")"
+          grep -Fxq "version = \"$version\"" frontend/src-tauri/Cargo.toml
+          for project in CMakeLists.txt backend/CMakeLists.txt; do
+            grep -Fq "project(fyodor VERSION $version " "$project"
+          done
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           echo "ASSET=Fyodor-$version-${{ matrix.platform }}-$ARCH" >> "$GITHUB_ENV"
           mkdir dist
       - name: Install Linux build and display dependencies
@@ -63,17 +69,24 @@ jobs:
           resources=frontend/src-tauri/resources/backend
           if test -d "$resources"; then mv "$resources" "$RUNNER_TEMP/original-resources"; fi
           npm ci --prefix frontend --no-audit --no-fund
+          node --test frontend/tests/{inference,tavern,typography}.test.mjs
           npm --prefix frontend run prepare:sidecar
           chmod 755 "$resources"/fyodor-{backend,train}
           mv "$resources"/companions/*.{cs,ps1} "$RUNNER_TEMP/"
-          if [[ "$RUNNER_OS" == Linux ]]; then cp LICENSE frontend/public/theme-licenses.txt "$resources/"; fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp LICENSE frontend/public/theme-licenses.txt frontend/public/font-licenses.txt "$resources/"
+          fi
       - name: Bundle desktop
         working-directory: frontend
         run: |
           rustup default stable
           npm run tauri -- build --ci --bundles ${{ runner.os == 'Linux' && 'deb' || 'app' }} -- --locked
       - name: Check native desktop package
-        run: bash scripts/release/package-${{ matrix.platform }}.sh
+        run: |
+          for face in inter nunito lora atkinson-hyperlegible-next jetbrains-mono fira-code; do
+            test -s frontend/dist/assets/"$face"-latin-wght-normal-*.woff2
+          done
+          bash scripts/release/package-${{ matrix.platform }}.sh
       - uses: actions/upload-artifact@v6
         with:
           name: ${{ env.ASSET }}

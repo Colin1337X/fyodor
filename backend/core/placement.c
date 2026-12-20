@@ -8,6 +8,7 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <psapi.h>
 #elif defined(__linux__)
 #include <unistd.h>
 #endif
@@ -21,7 +22,7 @@ typedef struct {
 typedef struct {
     budget host, device;
     uint64_t weights, allocated, active, types[32];
-    uint32_t local, global, page, gpu_layers;
+    uint32_t local, global, page, gpu_layers, ffn_layers;
     int host_ffn;
     const char *problem;
 } placement;
@@ -58,6 +59,74 @@ static void host_memory(budget *b)
     (void)b;
 #endif
 }
+
+#ifdef _WIN32
+typedef struct { size_t first, end; } tensor_pages;
+
+static int page_order(const void *a, const void *b)
+{
+    size_t x = ((const tensor_pages *)a)->first, y = ((const tensor_pages *)b)->first;
+    return (x > y) - (x < y);
+}
+
+/* GlobalMemoryStatusEx excludes pages already in this process's working set.
+   Count only full pages of actual tensor payload within the live read-only
+   mapping. Querying residency does not fault cold weights into memory. */
+static uint64_t resident_weights(const nya_llm_context *c)
+{
+    enum { BATCH = 8192 };
+    typedef BOOL (WINAPI *query_fn)(HANDLE, PVOID, DWORD);
+    query_fn query;
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    FARPROC address = kernel ? GetProcAddress(kernel, "K32QueryWorkingSetEx") : NULL;
+    if (!address || sizeof(query) != sizeof(address) || !c->mapping.data || !c->mapping.mapping_handle ||
+        !c->tensor_count || c->tensor_count > SIZE_MAX / sizeof(tensor_pages)) return 0;
+    memcpy(&query, &address, sizeof(query));
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    size_t page = info.dwPageSize;
+    uintptr_t base = (uintptr_t)c->mapping.data;
+    if (!page || base % page || c->mapping.size > UINTPTR_MAX - base) return 0;
+    tensor_pages *ranges = malloc(c->tensor_count * sizeof(*ranges));
+    PSAPI_WORKING_SET_EX_INFORMATION *batch = malloc(BATCH * sizeof(*batch));
+    uint64_t resident = 0;
+    if (!ranges || !batch) goto cleanup;
+    size_t count = 0;
+    for (size_t i = 0; i < c->tensor_count; ++i) {
+        const nya_llm_tensor *t = &c->tensors[i];
+        uintptr_t data = (uintptr_t)t->data;
+        if (data < base || data - base >= c->mapping.size) continue;
+        size_t offset = data - base;
+        if (t->data_size > c->mapping.size - offset) continue;
+        size_t first = offset / page + (offset % page != 0);
+        size_t end = (offset + t->data_size) / page;
+        if (first < end) ranges[count++] = (tensor_pages){first, end};
+    }
+    /* Directory order need not match file order. Never count alias pages twice. */
+    qsort(ranges, count, sizeof(*ranges), page_order);
+    size_t cursor = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (cursor < ranges[i].first) cursor = ranges[i].first;
+        while (cursor < ranges[i].end) {
+            size_t n = ranges[i].end - cursor;
+            if (n > BATCH) n = BATCH;
+            for (size_t j = 0; j < n; ++j)
+                batch[j].VirtualAddress = c->mapping.data + (cursor + j) * page;
+            if (!query(GetCurrentProcess(), batch, (DWORD)(n * sizeof(*batch)))) {
+                resident = 0;
+                goto cleanup;
+            }
+            for (size_t j = 0; j < n; ++j)
+                if (batch[j].VirtualAttributes.Valid) resident += page;
+            cursor += n;
+        }
+    }
+cleanup:
+    free(batch);
+    free(ranges);
+    return resident;
+}
+#endif
 
 static int add(uint64_t *dst, uint64_t n, uint64_t stride)
 {
@@ -151,15 +220,21 @@ static int split_weight(const nya_llm_context *c, placement *p, const nya_llm_te
 
 /* The optional split keeps a suffix of dense FFNs on device. Only activation
    vectors cross the boundary once the provider has cached those weights. */
-int nya_plan_ffn_layers(const nya_llm_context *model, uint32_t *layers, uint64_t *bytes)
+int nya_plan_ffn_layers(const nya_llm_context *model, const nya_generation_request *r, uint32_t *layers, uint64_t *bytes)
 {
+    if (!model || !layers || !bytes) return -1;
     const char *value = getenv("NYA_DECODE_FFN_LAYERS");
     *layers = 0;
     *bytes = 0;
-    if (!value || !*value || !strcmp(value,"0")) return 0;
-    char *end;
-    unsigned long count = strtoul(value,&end,10);
-    if (*value<'1' || *value>'9' || *end || count>model->block_count ||
+    unsigned long count = 0;
+    if (r && r->gpu_ffn_layers_set) count = r->gpu_ffn_layers;
+    else if (value && *value && strcmp(value,"0")) {
+        char *end;
+        count = strtoul(value,&end,10);
+        if (*value<'1' || *value>'9' || *end) return -1;
+    }
+    if (!count) return 0;
+    if (!model->layers || count>model->block_count ||
         model->expert_count || model->is_assistant || model->per_layer_embedding_length) return -1;
     *layers = (uint32_t)count;
     for (uint32_t i=model->block_count-*layers; i<model->block_count; ++i) {
@@ -171,8 +246,18 @@ int nya_plan_ffn_layers(const nya_llm_context *model, uint32_t *layers, uint64_t
     return 0;
 }
 
-static int estimate(const nya_llm_context *c, uint32_t n, int device, int companion, placement *p)
+static int estimate(const nya_llm_context *c, uint32_t n, int device, int companion, const nya_generation_request *r, placement *p)
 {
+    const char *kv = r && r->kv_type ? r->kv_type : getenv("NYA_KV_TYPE");
+    int compressed = !companion && kv && *kv && strcmp(kv,"f32");
+    if (compressed && (!nya_generation_kv_type_valid(kv) || device || nya_llm_page_size())) {
+        p->problem = "Compressed KV requires native CPU execution with paging disabled.";
+        return -1;
+    }
+    if ((device || companion) && r && r->gpu_ffn_layers_set && r->gpu_ffn_layers) {
+        p->problem = "FFN offloading requires a native CPU target.";
+        return -1;
+    }
     budget *h = &p->host, *v = &p->device;
     uint32_t batch = nya_llm_prefill_batch(n), heads = 0;
     uint64_t d = c->embedding_length, q = c->maximum_query_length, hidden = c->maximum_hidden_length;
@@ -216,6 +301,17 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
         if (!rows || stride > UINT64_MAX/8) return -1;
         stride *= companion ? 4u : 8u;
         budget *owner = i >= c->block_count-p->gpu_layers ? v : h;
+        if (compressed) {
+            size_t bytes = nya_llm_kv_bytes(w->head_dimension, w->kv_head_count, (size_t)rows, kv);
+            size_t active = window && window < n ?
+                nya_llm_kv_bytes(w->head_dimension, w->kv_head_count, window, kv) : bytes;
+            if (!bytes || !active || add(&p->active,active,1) ||
+                add(&p->allocated,bytes,1) || add(&owner->kv,bytes,1)) {
+                p->problem = "Unsupported KV dimensions or compressed cache size overflow.";
+                return -1;
+            }
+            continue;
+        }
         if (add(&p->active,window && window<n ? window:n,stride) ||
             add(&p->allocated,rows,stride) || add(&owner->kv,rows,stride)) return -1;
     }
@@ -232,10 +328,16 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
         add(&h->overhead,c->tokenizer.vocabulary_size,64) ||
         add(&h->scratch,widths,4*(1+(uint64_t)batch)) ||
         add(&h->scratch,c->tokenizer.vocabulary_size,16) || add(&h->scratch,n,8)) return -1;
-    if (!device && !companion) {
-        uint32_t layers;
-        if (nya_plan_ffn_layers(c,&layers,&v->weights)) return -1;
-        if (layers) {
+    if (!companion) {
+        if (nya_plan_ffn_layers(c,r,&p->ffn_layers,&v->weights)) {
+            p->problem = "Choose at most the target depth in FFN layers on a dense non-PLE model.";
+            return -1;
+        }
+        if (p->ffn_layers) {
+            if (device) {
+                p->problem = "FFN offloading requires a native CPU target.";
+                return -1;
+            }
             v->reserve = h->reserve;
             v->overhead = 64*MIB;
             if (add(&v->scratch,d+hidden,8)) return -1;
@@ -270,34 +372,66 @@ static const char *split_issue(const placement *p)
     return NULL;
 }
 
-static int admit(const nya_llm_context *c, size_t capacity, int companion, char *error, size_t length)
+/* Match CUDA/cuda.c cache_limit and CUDA/assisted_ffn.inc. The cache cap
+   covers matrices and the input/output buffers. The planner's extra driver
+   allowance and reserve count against free VRAM, outside that cache cap. */
+static const char *ffn_issue(placement *p)
 {
+    if (!p->ffn_layers) return NULL;
+    if (!nya_compute_backend_compiled("cuda")) return "Selected FFN split requires a CUDA build.";
+    budget *v = &p->device;
+    uint64_t reserve = v->available / 10;
+    if (reserve < 256*MIB) reserve = 256*MIB;
+    if (v->reserve < reserve) v->reserve = reserve;
+    if (sum_budget(v)) return "FFN device memory estimate exceeds supported limits.";
+    const char *value = getenv("NYA_CUDA_MEMORY_MIB");
+    if (value) {
+        char *end;
+        unsigned long long mib = strtoull(value, &end, 10);
+        if (*value < '0' || *value > '9' || *end || mib > SIZE_MAX/MIB)
+            return "NYA_CUDA_MEMORY_MIB must be a nonnegative integer within the device address range.";
+        if (v->weights + v->scratch > mib*MIB)
+            return "Selected FFN weights and scratch exceed NYA_CUDA_MEMORY_MIB.";
+    }
+    if (v->total && v->required > v->available)
+        return "Insufficient VRAM for selected FFN layers, scratch and reserve.";
+    return NULL;
+}
+
+static int admit(const nya_llm_context *c, size_t capacity, int companion, const nya_generation_request *r, char *error, size_t length)
+{
+    if (!c || !c->layers || !c->block_count || (c->tensor_count && !c->tensors)) {
+        if (error && length) snprintf(error,length,"A bound model is required for placement.");
+        return -1;
+    }
     placement p = {0};
     host_memory(&p.host);
     int device = !companion && strcmp(nya_compute_name(c->compute),"cpu")!=0;
-    if (capacity > c->context_length || estimate(c,(uint32_t)capacity,device,companion,&p)) {
+    if (capacity > c->context_length || estimate(c,(uint32_t)capacity,device,companion,r,&p)) {
         if (error && length) snprintf(error,length,"%s",p.problem ? p.problem : "Cannot size this KV layout safely.");
         return -1;
     }
-    if (p.gpu_layers) {
+    if (p.gpu_layers || p.ffn_layers) {
 #ifdef NYA_ENABLE_CUDA
         nya_cuda_memory_snapshot(&p.device.available,&p.device.total);
 #endif
-        const char *issue = split_issue(&p);
+        const char *issue = p.gpu_layers ? split_issue(&p) : ffn_issue(&p);
         if (issue && error && length) snprintf(error,length,"%s",issue);
-        return issue ? -1 : 0;
+        if (issue) return -1;
+        if (p.gpu_layers) return 0;
     }
     budget *h = &p.host;
-#ifdef NYA_ENABLE_CUDA
-    if (!device && p.device.weights && !nya_cuda_memory_snapshot(&p.device.available,&p.device.total) &&
-        p.device.required > p.device.available) {
-        if (error && length) snprintf(error,length,"Insufficient VRAM for selected FFN layers and reserve.");
-        return -1;
-    }
-#endif
     /* A GPU plan still owns a host replay buffer. On CPU, include the mapped
        weights as a working set so a cold load cannot force sustained paging. */
     uint64_t peak = h->required - (device ? h->weights : 0);
+#ifdef _WIN32
+    /* Admission for an already-loaded CPU model can differ from a cold file
+       preview. Never discount KV, scratch, reserve or another model's mapping. */
+    if (!device && !companion && h->total && peak > h->available && peak - h->weights <= h->available) {
+        uint64_t resident = resident_weights(c);
+        if (resident <= h->weights) peak -= resident;
+    }
+#endif
     if (h->total && peak > h->available) {
         if (error && length) snprintf(error,length,"Insufficient RAM for %zu positions. Estimated %" PRIu64 " MiB including reserve, %" PRIu64 " MiB available.",capacity,peak/MIB,h->available/MIB);
         return -1;
@@ -307,12 +441,18 @@ static int admit(const nya_llm_context *c, size_t capacity, int companion, char 
 
 int nya_plan_admit(const nya_llm_context *c, size_t capacity, char *error, size_t length)
 {
-    return admit(c,capacity,0,error,length);
+    return admit(c,capacity,0,NULL,error,length);
+}
+
+int nya_plan_admit_request(const nya_llm_context *c, size_t capacity,
+    const nya_generation_request *r, char *error, size_t length)
+{
+    return admit(c,capacity,0,r,error,length);
 }
 
 int nya_plan_admit_companion(const nya_llm_context *c, size_t capacity, char *error, size_t length)
 {
-    return admit(c,capacity,1,error,length);
+    return admit(c,capacity,1,NULL,error,length);
 }
 
 static void memory_json(char out[512], const budget *b)
@@ -337,6 +477,17 @@ static void printable(char *text)
 int nya_plan_json(const char *path, uint32_t n, const char *compute,
     char *out, size_t length, char *error, size_t error_capacity)
 {
+    return nya_plan_json_request(path,n,compute,NULL,out,length,error,error_capacity);
+}
+
+int nya_plan_json_request(const char *path, uint32_t n, const char *compute,
+    const nya_generation_request *r, char *out, size_t length, char *error, size_t error_capacity)
+{
+    if (!error) error_capacity = 0;
+    if (!path || !*path || !out || !length) {
+        if (error_capacity) snprintf(error,error_capacity,"A model path and output buffer are required.");
+        return -1;
+    }
     nya_format_info info;
     uint64_t size;
     FILE *file = nya_file_open_read(path);
@@ -352,9 +503,18 @@ int nya_plan_json(const char *path, uint32_t n, const char *compute,
     nya_cuda_memory_snapshot(&p.device.available,&p.device.total);
 #endif
     char reason[512] = "", host[512], device[512];
-    const char *fit = "null", *quant = "Unknown", *kv = getenv("NYA_KV_TYPE");
+    const char *fit = "null", *quant = "Unknown", *kv = r && r->kv_type ? r->kv_type : getenv("NYA_KV_TYPE");
+    if (!kv || !*kv) kv = "f32";
+    if (!nya_generation_kv_type_valid(kv)) {
+        snprintf(error,error_capacity,"Unknown KV format.");
+        return -1;
+    }
     if (!compute || !*compute) compute = getenv("NYA_COMPUTE");
     if (!compute || !*compute) compute = "cpu";
+    if (r && r->gpu_ffn_layers_set && r->gpu_ffn_layers && strcmp(compute,"cpu")) {
+        snprintf(error,error_capacity,"FFN offloading requires a native CPU target.");
+        return -1;
+    }
     int companion = !strcmp(compute,"llama-fyodor");
     if (companion) compute = "cpu";
     int fallback = !nya_compute_backend_compiled(compute);
@@ -366,7 +526,7 @@ int nya_plan_json(const char *path, uint32_t n, const char *compute,
     int supported = !nya_llm_inspect(path,size,&c,reason,sizeof(reason));
     if (supported) {
         if (!n) n = c->context_length < 4096 ? c->context_length : 4096;
-        if (estimate(c,n,gpu,companion,&p)) {
+        if (estimate(c,n,gpu,companion,r,&p)) {
             nya_llm_free(c);
             snprintf(error,error_capacity,"%s",p.problem ? p.problem : "Invalid page size or memory estimate overflow.");
             return -1;
@@ -378,6 +538,7 @@ int nya_plan_json(const char *path, uint32_t n, const char *compute,
             quant = types[i];
         }
         if (p.types[12] && p.types[14]) quant = "Q4_K + Q6_K";
+        const char *ffn_problem = ffn_issue(&p);
         if (c->is_assistant) {
             supported = 0;
             strcpy(reason,"This is a draft assistant. Pair it with a compatible target.");
@@ -388,14 +549,12 @@ int nya_plan_json(const char *path, uint32_t n, const char *compute,
             const char *issue = split_issue(&p);
             fit = issue ? "false" : "true";
             strcpy(reason,issue ? issue : "Estimated split fits. RAM and VRAM reserves include scratch and staging.");
-        } else if (!gpu && p.device.weights && !nya_compute_backend_compiled("cuda")) {
+        } else if (ffn_problem) {
             fit = "false";
-            strcpy(reason,"Selected FFN split requires a CUDA build.");
+            strcpy(reason,ffn_problem);
         } else if (gpu && nya_llm_page_size()) {
             fit = "false";
             strcpy(reason,"Native paging requires CPU and F32 KV. Disable NYA_PAGE_SIZE for GPU execution.");
-        } else if (!companion && kv && *kv && strcmp(kv,"f32")) {
-            strcpy(reason,"The active KV format differs. This is an F32 reference estimate only.");
         } else if (gpu && (!cuda || c->expert_count || c->per_layer_embedding_length)) {
             strcpy(reason,"Resident placement for this provider or graph is unverified.");
         } else if (p.device.weights && p.device.total && p.device.required > p.device.available) {
@@ -431,6 +590,8 @@ int nya_plan_json(const char *path, uint32_t n, const char *compute,
     }
     name[bytes] = '\0';
     char policy[160] = "";
+    if (p.ffn_layers)
+        snprintf(policy,sizeof(policy),"\"gpu_ffn_layers\":%u,\"execution\":\"cpu-cuda-ffn\",",p.ffn_layers);
     if (p.gpu_layers) {
         char layers[16];
         snprintf(layers,sizeof(layers),"%u",p.gpu_layers);
@@ -446,7 +607,7 @@ int nya_plan_json(const char *path, uint32_t n, const char *compute,
         "\"tensors\":%" PRIu64 ",\"q4_k_bytes\":%" PRIu64 ",\"q6_k_bytes\":%" PRIu64
         ",\"ram\":%s,\"vram\":%s,\"supported\":%s,\"fit\":%s,\"reason\":\"%s%s\"}",
         companion?"llama-fyodor":"nya",p.gpu_layers?"cuda":compute,policy,info.architecture,name,quant,c?c->context_length:0,n,
-        p.local,p.global,c?c->sliding_window:0,p.page,companion?"f16":"f32",
+        p.local,p.global,c?c->sliding_window:0,p.page,companion?"f16":kv,
         size,p.weights,p.allocated,p.active,p.host.scratch+p.device.scratch,c?c->tokenizer.vocabulary_size:0,
         info.tensor_count,p.types[12],p.types[14],host,device,supported?"true":"false",fit,
         fallback?"Provider unavailable in this build. Showing CPU. ":"",reason);

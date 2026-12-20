@@ -49,6 +49,7 @@ fi
   fail "Unexpected non-native resources or links in the backend."
 install -m 644 LICENSE "$resources/LICENSE"
 install -m 644 frontend/public/theme-licenses.txt "$resources/theme-licenses.txt"
+install -m 644 frontend/public/font-licenses.txt "$resources/font-licenses.txt"
 
 check_arch() {
   [[ -f "$1" && -x "$1" && ! -L "$1" ]] || fail "Missing executable: $1"
@@ -78,7 +79,9 @@ backend="$resources/backend"
 [[ $(readlink "$mountpoint/Applications") == /Applications ]] || fail "Missing Applications shortcut."
 cmp LICENSE "$resources/LICENSE"
 cmp frontend/public/theme-licenses.txt "$resources/theme-licenses.txt"
+cmp frontend/public/font-licenses.txt "$resources/font-licenses.txt"
 plutil -lint "$app/Contents/Info.plist"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$RELEASE_VERSION"
 executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
 [[ -n "$executable" && "$executable" != */* ]] || fail "Invalid CFBundleExecutable."
 check_arch "$app/Contents/MacOS/$executable"

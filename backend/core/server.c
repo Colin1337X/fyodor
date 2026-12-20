@@ -3,6 +3,7 @@
 #include "nya.h"
 #include "execution.h"
 #include "generation.h"
+#include "embedding.h"
 #include "companion.h"
 #include "thread.h"
 #include "fyodor_store.h"
@@ -107,6 +108,9 @@ typedef struct nya_server_internal {
     nya_condition queue_ready;
     nya_mutex model_mutex;
     nya_mutex execution_mutex;
+    nya_mutex encoder_mutex;
+    nya_embedding *encoder;
+    int encoder_mutex_initialized;
     /* Linked under model_mutex, including streams queued for execution. */
     struct nya_stream_client *streams;
     nya_companion companion;
@@ -273,6 +277,8 @@ static int nya_server_workers_init(nya_server *server)
         return -1;
     }
     internal->execution_mutex_initialized = 1;
+    if (nya_mutex_init(&internal->encoder_mutex) != 0) return -1;
+    internal->encoder_mutex_initialized = 1;
     nya_companion_open(&internal->companion);
     for (index = 0; index < server->config.settings->worker_threads; ++index) {
         internal->workers[index].internal = internal;
@@ -349,6 +355,8 @@ static void nya_server_workers_shutdown(nya_server *server)
         nya_thread_join(&internal->threads[index]);
     }
     nya_companion_close(&internal->companion);
+    nya_embedding_free(internal->encoder);
+    if (internal->encoder_mutex_initialized) nya_mutex_destroy(&internal->encoder_mutex);
 
     if (internal->model_mutex_initialized) {
         nya_mutex_destroy(&internal->model_mutex);
@@ -1659,11 +1667,27 @@ static int nya_handle_models(nya_socket client, nya_server *server, const char *
     return nya_http_send_response(server, client, 200, "OK", body, origin);
 }
 
+/* Both preview and execution use the same validated request-local settings. */
+static int parse_placement_options(const nya_http_request *r, nya_generation_request *out, char kv[16])
+{
+    uint64_t layers=0;
+    int present=nya_json_optional_u64(r->body,r->body_length,"gpu_ffn_layers",&layers);
+    if (present<0 || layers>4096) return -1;
+    out->gpu_ffn_layers_set=present;
+    out->gpu_ffn_layers=(uint32_t)layers;
+    if (nya_json_value(r->body,r->body_length,"kv_type")) {
+        if (nya_json_string(r->body,r->body_length,"kv_type",kv,16) || !nya_generation_kv_type_valid(kv)) return -1;
+        out->kv_type=kv;
+    }
+    return 0;
+}
+
 static int nya_handle_plan(nya_socket client, nya_server *server, const nya_http_request *request, const char *origin)
 {
     char path[NYA_MODEL_PATH_LIMIT], compute[16] = "", body[6144], error[512] = "";
     uint64_t capacity = 0;
-    if (!nya_content_type_is_json(request->content_type) ||
+    nya_generation_request options={0}; char kv[16];
+    if (!nya_content_type_is_json(request->content_type) || parse_placement_options(request,&options,kv) ||
         nya_json_string(request->body,request->body_length,"path",path,sizeof(path)) ||
         nya_json_optional_u64(request->body,request->body_length,"context_length",&capacity) < 0 ||
         capacity > 1048576 ||
@@ -1674,7 +1698,7 @@ static int nya_handle_plan(nya_socket client, nya_server *server, const nya_http
     if (!strcmp(compute,"llama-fyodor") && !((nya_server_internal *)server->internal)->companion.api)
         return nya_http_send_error(server,client,409,"Conflict","companion_unavailable","The optional llama-fyodor companion is unavailable.",origin);
     if (nya_server_execution_lock(server) != 0) return -1;
-    int result = nya_plan_json(path,(uint32_t)capacity,compute,body,sizeof(body),error,sizeof(error));
+    int result = nya_plan_json_request(path,(uint32_t)capacity,compute,&options,body,sizeof(body),error,sizeof(error));
     nya_server_execution_unlock(server);
     if (result) return nya_http_send_error(server,client,422,"Unprocessable Content","plan_failed",error,origin);
     return nya_http_send_response(server,client,200,"OK",body,origin);
@@ -2007,6 +2031,7 @@ static int nya_handle_model_run(
 
 /* Native GGUF generation and compatible request adapters. */
 #include "server_compat.inc"
+#include "server_embeddings.inc"
 #include "server_runtime.inc"
 #include "server_stream.inc"
 
@@ -2174,6 +2199,18 @@ static int nya_handle_generate(
         return nya_http_send_error(server,client,400,"Bad Request","invalid_engine","Select nya or llama-fyodor.",origin);
     }
     int use_fork = !strcmp(engine, "llama-fyodor");
+    char kv[16];
+    if (parse_placement_options(http_request,&request,kv) ||
+        (use_fork && (request.gpu_ffn_layers || (request.kv_type && strcmp(kv,"f16"))))) {
+        free(prompt);
+        return nya_api_error(server,client,http_request->api_style,400,"Bad Request","invalid_placement",
+            "Use a supported kv_type and nonnegative gpu_ffn_layers. The companion uses fixed f16 KV and its own placement.",origin);
+    }
+    if (draft_model_id == model_id) {
+        free(prompt);
+        return nya_api_error(server,client,http_request->api_style,400,"Bad Request","invalid_draft",
+            "Choose a different model for the draft.",origin);
+    }
     if (use_fork && !companion->api) {
         free(prompt);
         return nya_http_send_error(server,client,409,"Conflict","companion_unavailable",
@@ -2385,6 +2422,10 @@ static int nya_http_dispatch_request(
         return nya_api_error(server, client, request->api_style, 400, "Bad Request", "invalid_json", "A valid JSON object with unique top-level fields is required.", origin);
     }
 
+    if (request->api_style==0 && (!strcmp(path,"/embedding") || !strcmp(path,"/embedding/load") || !strcmp(path,"/embedding/unload")))
+        return encoder_info(client,server,request,origin);
+    if ((!request->api_style && !strcmp(path,"/embeddings")) || (request->api_style==1 && !strcmp(path,"/v1/embeddings")))
+        return handle_embeddings(client,server,request,origin);
     if (strcmp(request->path,"/v1/models") == 0 && strcmp(request->method,"GET") == 0)
         return nya_handle_compat_models(client,server,request,origin);
     if(strncmp(request->path,"/resources/",11)==0 && request->api_style==0)
@@ -2405,7 +2446,7 @@ static int nya_http_dispatch_request(
         const char *split = getenv("FYODOR_SPLIT");
         int configured = companion->api && (companion->api->capabilities & FY_COMPANION_SPLIT_F16)
             && split && *split && strcmp(split,"0");
-        char body[1536];
+        char body[3072];
         nya_text_builder b;
         nya_builder_init(&b, body, sizeof(body));
         nya_builder_append(&b,
@@ -2418,7 +2459,8 @@ static int nya_http_dispatch_request(
             "\"compatibility\":{\"text\":true,\"streaming\":true,\"tools\":false,\"media\":false,\"stop_sequences\":true,\"multiple_choices\":false,"
             "\"openai\":{\"streaming\":true,\"stop_sequences\":true,\"penalties\":true},"
             "\"anthropic\":{\"streaming\":false,\"stop_sequences\":false}},"
-            "\"native_controls\":[\"model_load\",\"model_unload\",\"model_compute\",\"runtime\",\"tensor_execution\",\"tokenize\",\"top_k\",\"seed\",\"draft_model_id\",\"speculative_tokens\",\"engine\",\"stream\",\"stop\",\"generation_id\"]}");
+            "\"embeddings\":true,\"kv_types\":[\"f32\",\"f16\",\"q8_0\",\"q4_0\",\"turboquant3\",\"turboquant4\"],"
+            "\"native_controls\":[\"kv_type\",\"gpu_ffn_layers\",\"embedding_load\",\"embedding_unload\",\"embeddings\",\"model_load\",\"model_unload\",\"model_compute\",\"runtime\",\"tensor_execution\",\"tokenize\",\"top_k\",\"seed\",\"draft_model_id\",\"speculative_tokens\",\"engine\",\"stream\",\"stop\",\"generation_id\"]}");
         return b.failed ? -1 : nya_http_send_response(server,client,200,"OK",body,origin);
     }
     if (strcmp(request->path,"/tokenize") == 0 && strcmp(request->method,"POST") == 0) {

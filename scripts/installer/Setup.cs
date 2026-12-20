@@ -15,6 +15,8 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyCompany("Fyodor")]
 [assembly: AssemblyProduct("Fyodor")]
 [assembly: AssemblyVersion(FyodorSetup.BuildInfo.Version + ".0")]
+[assembly: AssemblyFileVersion(FyodorSetup.BuildInfo.Version + ".0")]
+[assembly: AssemblyInformationalVersion(FyodorSetup.BuildInfo.Version)]
 
 namespace FyodorSetup
 {
@@ -138,7 +140,7 @@ namespace FyodorSetup
                 destination.IsReadOnly = true;
                 browse.Visibility = Visibility.Collapsed;
                 shortcut.IsChecked = Shell.HasDesktopShortcut(installed);
-                apply.Content = "_Reinstall";
+                apply.Content = "_Update or repair";
             }
             window.Closing += (s, e) => e.Cancel = busy;
             window.PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape && !busy) window.Close(); };
@@ -208,10 +210,7 @@ namespace FyodorSetup
                     }
                     else
                     {
-                        bool installed = Package.IsInstalled(location);
-                        Package.Install(location, Progress);
-                        try { Shell.Register(location, desktop); }
-                        catch { if (!installed) Package.Uninstall(location, null); throw; }
+                        Package.Install(location, Progress, delegate { Shell.Register(location, desktop); });
                     }
                 }
                 catch (Exception ex) { failure = ex; }

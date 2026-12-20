@@ -37,6 +37,14 @@ try {
     const capabilities = await json(reply);
     assert.equal(capabilities.ok, true);
     assert.equal(capabilities.api?.native, '/api/v1');
+    for (const type of ['f32', 'f16', 'q8_0', 'q4_0', 'turboquant3', 'turboquant4'])
+      assert.ok(capabilities.kv_types?.includes(type), `Missing KV format ${type}`);
+    for (const control of ['draft_model_id', 'speculative_tokens', 'embedding_load', 'embedding_unload'])
+      assert.ok(capabilities.native_controls?.includes(control), `Missing native control ${control}`);
+    assert.equal(capabilities.embeddings, true);
+    const encoder = await json(server.request('/api/v1/embedding', { origin }));
+    assert.equal(encoder.ok, true);
+    assert.equal(encoder.model, null, 'A fresh release must start with an empty encoder slot');
     const runtime = await json(server.request('/api/v1/runtime', { origin }));
     assert.equal(runtime.ok, true);
     assert.equal(runtime.compiled?.cpu, true, 'Packaged backend lacks CPU support');
@@ -50,4 +58,4 @@ try {
 } finally {
   rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
 }
-console.log('Packaged trainer, CPU backend, authenticated Tauri requests and shutdown passed.');
+console.log('Packaged trainer, CPU backend, cache formats, speculative controls, encoder status and shutdown passed.');

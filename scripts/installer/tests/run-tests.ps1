@@ -10,7 +10,7 @@ $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $runName = 'Fyodor-package-tests-' + [Guid]::NewGuid().ToString('N')
 $sandbox = Join-Path $tempRoot $runName
 $utf8 = New-Object Text.UTF8Encoding($false)
-$rootEntry = 'Fyodor-0.3.0-windows-x64/'
+$release = '0.4.0'
 $files = @(
     'backend/companions/Fyodor-Companion.ps1',
     'backend/companions/fyodor_agent.mjs',
@@ -27,6 +27,7 @@ $files = @(
     'backend/nvrtc-builtins64_131.dll',
     'backend/nvrtc64_130_0.dll',
     'backend/theme-licenses.txt',
+    'backend/font-licenses.txt',
     'fyodor-desktop.exe',
     'LICENSE.txt',
     'README.txt',
@@ -42,6 +43,8 @@ function New-EmbeddedFixture([string]$Scenario) {
     $uninstaller = Join-Path $sandbox "$Scenario-uninstall.bin"
     $info = Join-Path $sandbox "$Scenario-info.cs"
     $exe = Join-Path $sandbox "test-$Scenario.exe"
+    $version = if ($Scenario -eq 'before') { '0.3.0' } else { $release }
+    $rootEntry = "Fyodor-$version-windows-x64/"
     $entries = $files
     if ($Scenario -in 'traversal', 'unknown', 'duplicate', 'missing') {
         $entries = $files -ne 'backend/fyodor-train.exe'
@@ -50,6 +53,10 @@ function New-EmbeddedFixture([string]$Scenario) {
         'traversal' { $entries += '../workspace.db' }
         'unknown'   { $entries += 'workspace.db' }
         'duplicate' { $entries += 'FYODOR-DESKTOP.EXE' }
+        'old-root'  { $rootEntry = 'Fyodor-0.3.0-windows-x64/' }
+        'no-fonts'  { $entries = $files -ne 'backend/font-licenses.txt' }
+        'no-themes' { $entries = $files -ne 'backend/theme-licenses.txt' }
+        'gateway'   { $entries += 'backend/gateway.mjs' }
     }
     $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -59,18 +66,18 @@ function New-EmbeddedFixture([string]$Scenario) {
         foreach ($name in $entries) {
             $stream = $zip.CreateEntry($rootEntry + $name).Open()
             try {
-                $bytes = $utf8.GetBytes($Scenario + ':' + $name)
+                $bytes = $utf8.GetBytes($version + ':' + $name)
                 $stream.Write($bytes, 0, $bytes.Length)
             } finally { $stream.Dispose() }
         }
     } finally { $zip.Dispose() }
     $digest = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
     if ($Scenario -eq 'bad-hash') { $digest = '0' * 64 }
-    [IO.File]::WriteAllText($uninstaller, $Scenario + ':Uninstall.exe', $utf8)
+    [IO.File]::WriteAllText($uninstaller, $version + ':Uninstall.exe', $utf8)
     [IO.File]::WriteAllText($info, @"
 namespace FyodorSetup {
     internal static class BuildInfo {
-        internal const string Version = "0.3.0";
+        internal const string Version = "$version";
         internal const string PackageSha256 = "$digest";
     }
 }
@@ -84,7 +91,8 @@ namespace FyodorSetup {
 if (Test-Path -LiteralPath $sandbox) { throw 'Test directory already exists' }
 $null = New-Item -Path $sandbox -ItemType Directory
 try {
-    foreach ($scenario in 'before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing', 'after') {
+    foreach ($scenario in 'before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
+        'old-root', 'no-fonts', 'no-themes', 'gateway', 'after') {
         New-EmbeddedFixture $scenario
     }
 } finally {

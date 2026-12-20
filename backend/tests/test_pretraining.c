@@ -30,7 +30,7 @@ static int compare_logits(nya_train_decoder *decoder, const nya_model *model)
     nya_llm_run_state state;
     nya_train_graph *graph = nya_train_graph_create(16*1024*1024);
     nya_train_tensor *logits = nya_train_decoder_forward(decoder,graph,tokens,12);
-    REQUIRE(logits != NULL && nya_llm_state_create(c,16,&state,error,sizeof(error)) == 0);
+    REQUIRE(logits != NULL && nya_llm_state_create(c,NULL,16,&state,error,sizeof(error)) == 0);
     size_t parameter_count;
     nya_train_parameter *const *parameters = nya_train_decoder_parameters(decoder,&parameter_count);
     nya_train_adamw snapshot; nya_train_adamw_defaults(&snapshot);

@@ -10,6 +10,7 @@ const paths = {
   explore: '<circle cx="12" cy="12" r="9"/><path d="m16 8-3 5-5 3 3-5 5-3Z"/>',
   writing: '<path d="M4 20h4L20 8l-4-4L4 16v4Zm9-13 4 4M4 20h16"/>',
   workspace: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+  tavern: '<path d="M5 5h12v9a6 6 0 0 1-12 0ZM17 7h2a3 3 0 0 1 0 6h-2M3 21h16M9 2v1m4-1v1"/>',
   chat: '<path d="M21 11a8 8 0 0 1-8 8H6l-4 3V11a9 9 0 0 1 19 0Z"/><path d="M7 9h10M7 13h6"/>',
   playground: '<path d="m8 4-6 8 6 8m8-16 6 8-6 8M14 3l-4 18"/>',
   models: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/>',
@@ -22,7 +23,7 @@ const paths = {
   benchmark: '<path d="M4 19a10 10 0 1 1 16 0M12 13l5-6M8 19h8"/><circle cx="12" cy="13" r="2"/>',
 };
 export const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.workspace}</svg>`;
-export const navigationGroups = [['Use', [['workspace','Overview'],['chat','Chat'],['models','Models']]],
+export const navigationGroups = [['Use', [['workspace','Overview'],['chat','Chat'],['tavern','Tavern'],['models','Models']]],
     ['Create', [['writing','Writing'],['explore','Explore'],['datasets','Datasets'],['resources','Resources'],['context','Context'],['playground','Playground'],['training','Training']]],
     ['Run', [['agents','Agents'],['workflows','Workflows'],['evaluations','Evaluations'],['benchmark','Benchmarks'],['logs','Logs']]], ['Serve', [['api','API access']]]];
 export function navigationMarkup() {

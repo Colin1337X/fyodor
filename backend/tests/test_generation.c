@@ -470,6 +470,22 @@ int main(int argument_count, char **arguments)
             draft_output.data = (const unsigned char *)(const void *)weights;
             draft.output = &draft_output;
             draft.compute = NULL;
+            if (!strcmp(nya_compute_name(context->compute), "cpu")) {
+                static const char *modes[] = {"f16", "q8_0", "q4_0", "", "q8"};
+                for (size_t i = 0; i < sizeof(modes)/sizeof(modes[0]); ++i) {
+                    request.kv_type = modes[i];
+                    int failed = nya_llm_generate_draft(context, &draft, &request, &response, error, sizeof(error));
+                    if (nya_llm_page_size() || i >= 3) {
+                        if (!failed || response.text) return fail("invalid KV request accepted", modes[i]);
+                    } else if (failed || strcmp(response.text, "aaaa") || response.accepted_draft_tokens ||
+                        !response.draft_tokens || strcmp(response.metrics.kv_type, modes[i]) ||
+                        !response.metrics.host_kv_bytes || response.metrics.device_kv_bytes) {
+                        return fail("packed KV greedy draft rollback failed", error);
+                    }
+                    nya_generation_response_free(&response);
+                }
+                request.kv_type = NULL;
+            }
             if (test_stream_generation(context, NULL, &request) ||
                 test_stream_generation(context, &draft, &request) ||
                 test_stream_generation(context, context, &request)) return 1;

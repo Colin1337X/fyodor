@@ -213,10 +213,11 @@ static int nya_handle_compat_generate(nya_socket client, nya_server *server, con
 {
     int count_only = strcmp(r->path,"/v1/messages/count_tokens") == 0;
     const char *common[] = {"model","messages","max_tokens","max_completion_tokens","temperature","top_p","seed","stream","n",
-        "stop","stream_options","top_k","presence_penalty","frequency_penalty","logit_bias","logprobs","top_logprobs"};
+        "stop","stream_options","top_k","presence_penalty","frequency_penalty","logit_bias","logprobs","top_logprobs",
+        "kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers"};
     const char *anthropic[] = {"model","messages","max_tokens","temperature","top_p","top_k","stream","system"};
     const char *completion[] = {"model","prompt","max_tokens","temperature","top_p","seed","stream","n",
-        "stop","stream_options","top_k","presence_penalty","frequency_penalty","logit_bias","logprobs"};
+        "stop","stream_options","top_k","presence_penalty","frequency_penalty","logit_bias","logprobs","kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers"};
     const char *const *allowed = r->api_style == 2 ? anthropic : r->api_style == 3 ? completion : common;
     size_t allowed_count = (r->api_style == 2 ? sizeof(anthropic) : r->api_style == 3 ? sizeof(completion) : sizeof(common)) / sizeof(*allowed);
     if (!nya_content_type_is_json(r->content_type)) return nya_api_error(server,client,r->api_style,415,"Unsupported Media Type","json_required","Use Content-Type: application/json.",origin);
@@ -253,7 +254,7 @@ static int nya_handle_compat_generate(nya_socket client, nya_server *server, con
     nya_builder_init(&b,json,json_capacity);
     nya_builder_append(&b,"{\"model_id\":%" PRIu64 ",\"prompt\":",id); nya_builder_append_json_string(&b,prompt);
     const char *fields[] = {"temperature","top_p","seed","max_tokens","max_completion_tokens","top_k",
-        "presence_penalty","frequency_penalty","stream","stream_options","stop"};
+        "presence_penalty","frequency_penalty","stream","stream_options","stop","kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers"};
     int has_max = 0;
     for (size_t i = 0; i < sizeof(fields)/sizeof(*fields); ++i) {
         const char *field = fields[i];
@@ -301,6 +302,13 @@ static int nya_handle_compat_models(nya_socket client, nya_server *server, const
         }
     }
     nya_server_models_unlock(server);
+    if (r->api_style == 1) {
+        nya_server_internal *state=server->internal;
+        nya_mutex_lock(&state->encoder_mutex);
+        if (state->encoder) nya_builder_append(&b,"%s{\"id\":\"embedding\",\"object\":\"model\",\"owned_by\":\"local\",\"created\":0,\"type\":\"embedding\",\"dimensions\":%u}",
+            emitted ? "," : "", nya_embedding_dimension(state->encoder));
+        nya_mutex_unlock(&state->encoder_mutex);
+    }
     if (r->api_style == 2) {
         nya_builder_append(&b,"],\"has_more\":false,\"first_id\":");
         if (emitted != 0) nya_builder_append(&b,"\"%" PRIu64 "\",\"last_id\":\"%" PRIu64 "\"}",first,last);

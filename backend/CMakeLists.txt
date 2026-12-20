@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(fyodor VERSION 0.3.0 LANGUAGES C)
+    project(fyodor VERSION 0.4.0 LANGUAGES C)
     include(CTest)
 endif()
 
@@ -150,7 +150,7 @@ add_library(nya-engine STATIC
     core/cpu_backend.c core/cpu_kernels.c core/turboquant.c core/llm_quant.c core/thread.c core/vendor.c
     core/compute.c core/execution.c core/generation.c core/file.c core/format.c
     core/format_gguf.c core/format_onnx.c core/format_safetensors.c
-    core/llm_cpu.c core/llm_gguf.c core/multimodal.c core/model.c core/runtime.c core/training.c core/train_executor.c core/training_device.c core/training_indices.c core/training_session.c core/pretraining.c)
+    core/llm_cpu.c core/llm_gguf.c core/embedding.c core/multimodal.c core/model.c core/runtime.c core/training.c core/train_executor.c core/training_device.c core/training_indices.c core/training_session.c core/pretraining.c)
 target_include_directories(nya-engine
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/core")
@@ -846,6 +846,10 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sillytavern.mjs" "$<TARGET_FILE:fyodor-backend>"
             "${nya_fixtures}/pretraining.trained.gguf")
         set_tests_properties(application-sillytavern PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=cpu")
+        add_test(NAME application-inference-options COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_inference_options.mjs" "$<TARGET_FILE:fyodor-backend>"
+            "${nya_fixtures}/pretraining.trained.gguf")
+        set_tests_properties(application-inference-options PROPERTIES TIMEOUT 90 FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=cpu")
         add_test(NAME application-resource-http COMMAND "${FYODOR_NODE_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_http.mjs" "$<TARGET_FILE:fyodor-backend>" "$<TARGET_FILE:fyodor>"
             "${nya_fixtures}/pretraining.trained.gguf")

@@ -50,11 +50,16 @@ int main(int argc,char **argv)
     if (!ref || nya_llm_session_run(ref,tokens,12,1)) goto done;
     memcpy(f32,nya_llm_session_logits(ref),n*sizeof(float));
     nya_llm_session_free(ref);ref=NULL;
-    for (unsigned bits=3;bits<=4;++bits) {
-        const char *setting=bits==3?"turboquant3":"turboquant4";
-        if (mode(setting)) goto done;
-        s=nya_llm_session_create(m,12,error,sizeof(error));if (!s) goto done;
-        if (strcmp(nya_llm_session_kv_type(s),setting) || strcmp(nya_llm_session_execution(s),"cpu-turboquant-reference")) goto done;
+    static const char *formats[]={"turboquant3","turboquant4","f16","q8_0","q4_0"};
+    for (size_t index=0;index<sizeof(formats)/sizeof(formats[0]);++index) {
+        const char *setting=formats[index];
+        /* Keep a different environment default while exercising explicit
+           session selection. Explicit options must not modify that default. */
+        if (mode(index<2?setting:"f32")) goto done;
+        s=nya_llm_session_create_with_kv(m,12,index<2?NULL:setting,error,sizeof(error));if (!s) goto done;
+        if (strcmp(nya_llm_session_kv_type(s),setting) ||
+            strcmp(nya_llm_session_execution(s),index<2?"cpu-turboquant-reference":"cpu-packed-kv") ||
+            strcmp(getenv("NYA_KV_TYPE"),index<2?setting:"f32")) goto done;
         if (nya_llm_session_run(s,tokens,12,0)) goto done;
         memcpy(expected,nya_llm_session_logits(s),n*sizeof(float));
         double squared=0,maximum=0;
@@ -64,6 +69,11 @@ int main(int argc,char **argv)
             double delta=(double)expected[i]-f32[i];squared+=delta*delta;maximum=fmax(maximum,fabs(delta));
         }
         nya_compute_stats stats;nya_llm_session_stats(s,&stats);
+        if (index>=2 && argc==1) {
+            size_t owners=scenario==2?1:2;
+            size_t row=index==2?128:index==3?68:36;
+            if (stats.kv_bytes!=owners*2*(12*row+64*sizeof(float)) || squared<=0) goto done;
+        }
         printf("scenario=%u %s logit_rmse=%.9g max_abs=%.9g host_cache_including_transforms=%zu\n",scenario,setting,sqrt(squared/(double)n),maximum,stats.kv_bytes);
         /* Quality diagnostic, NOT F32-equivalence acceptance. Integration must
          * reproduce precisely across reset, batched input and single steps. */
@@ -71,6 +81,8 @@ int main(int argc,char **argv)
         if (nya_llm_session_logits(s)) goto done;
         for (size_t i=0;i<12;++i) if (nya_llm_session_run(s,tokens+i,1,1)) goto done;
         if (memcmp(expected,nya_llm_session_logits(s),n*sizeof(float))) goto done;
+        if (nya_llm_session_rewind(s,6) || nya_llm_session_run(s,tokens+6,6,0) ||
+            memcmp(expected,nya_llm_session_logits(s),n*sizeof(float))) goto done;
         size_t width=m->layers[0].head_dimension*m->layers[0].kv_head_count;
         float *kv=malloc(2*width*sizeof(float));if (!kv) goto done;
         int bad=nya_llm_session_read_kv(s,0,11,1,kv,kv+width,width);
@@ -82,6 +94,8 @@ int main(int argc,char **argv)
     }
     if (mode("invalid")) goto done;
     s=nya_llm_session_create(m,12,error,sizeof(error));if (s) goto done;
+    s=nya_llm_session_create_with_kv(m,12,"f32",error,sizeof(error));
+    if (!s || strcmp(nya_llm_session_kv_type(s),"f32") || strcmp(getenv("NYA_KV_TYPE"),"invalid")) goto done;
     result=0;
 done:
     if (result) fprintf(stderr,"TurboQuant inference failed: %s\n",error);

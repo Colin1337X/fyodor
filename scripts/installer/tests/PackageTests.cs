@@ -9,7 +9,10 @@ namespace FyodorSetup
     internal static class PackageTests
     {
         const string Marker = ".fyodor-install.manifest";
+        const string Previous = "0.3.0";
+        const string Current = "0.4.0";
         const string Desktop = "fyodor-desktop.exe";
+        const string FontNotice = "backend/font-licenses.txt";
         const string Extra = @"backend\companions\user-note.txt";
         const string Database = "workspace.db";
         static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
@@ -55,7 +58,8 @@ namespace FyodorSetup
         {
             Check(Package.IsInstalled(dir), "Missing installed state");
             string[] lines = File.ReadAllLines(Path.Combine(dir, Marker));
-            Check(lines.Length == 25 && lines[0] == "Fyodor installation v1", "Wrong manifest");
+            Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong manifest");
+            Verify(dir, FontNotice, version + ":" + FontNotice);
             foreach (var line in lines.Skip(1))
             {
                 string[] fields = line.Split('\t');
@@ -81,7 +85,7 @@ namespace FyodorSetup
             Check(!Package.IsInstalled(App), "Fresh directory looks installed");
             Write(Root, Database, "outside the application");
             Package.Install(App, Progress);
-            VerifyPackage(App, "before");
+            VerifyPackage(App, Previous);
             Check(reports > 0, "Install did not report progress");
             Write(App, Database, "private database");
             Write(App, Extra, "unlisted companion file");
@@ -109,7 +113,7 @@ namespace FyodorSetup
             string previous = Hash(Path.Combine(App, Marker));
             ExpectFailure(() => Package.Install(App, Progress), "invalid embedded archive");
             Check(Hash(Path.Combine(App, Marker)) == previous, "Failed upgrade rewrote the manifest");
-            VerifyPackage(App, "before");
+            VerifyPackage(App, Previous);
             VerifyUserData();
         }
 
@@ -124,22 +128,50 @@ namespace FyodorSetup
                 }
             }), "interrupted upgrade");
             Check(interrupted, "Upgrade stopped before the test interruption");
-            VerifyPackage(App, "before");
+            VerifyPackage(App, Previous);
             VerifyUserData();
 
             Write(App, Desktop, "locally modified");
             ExpectFailure(() => Package.Install(App, Progress), "modified installed file");
             Verify(App, Desktop, "locally modified");
-            Write(App, Desktop, "before:" + Desktop);
-            VerifyPackage(App, "before");
+            Write(App, Desktop, Previous + ":" + Desktop);
+            VerifyPackage(App, Previous);
+
+            // A v1 install has no ownership claim over a user's font notice.
+            string manifest = Path.Combine(App, Marker);
+            string[] legacy = File.ReadAllLines(manifest).Where(line => !line.EndsWith("\t" + FontNotice)).ToArray();
+            legacy[0] = "Fyodor installation v1";
+            File.WriteAllLines(manifest, legacy);
+            Check(Package.IsInstalled(App), "Previous installer version not recognized");
+            Write(App, FontNotice, "local file");
+            ExpectFailure(() => Package.Install(App, Progress), "unowned notice in an old install");
+            Verify(App, FontNotice, "local file");
+            File.Delete(Path.Combine(App, FontNotice));
+            string oldManifest = Hash(manifest);
+            ExpectFailure(() => Package.Install(App, Progress, delegate {
+                VerifyPackage(App, Current);
+                throw new IOException("Simulated Windows registration error");
+            }), "failed upgrade registration");
+            Check(Hash(manifest) == oldManifest, "Registration failure lost the previous manifest");
+            Check(!File.Exists(Path.Combine(App, FontNotice)), "Upgrade leaked a new notice");
+            Verify(App, Desktop, Previous + ":" + Desktop);
+            Verify(App, "Uninstall.exe", Previous + ":Uninstall.exe");
+            VerifyUserData();
             Package.Install(App, Progress);
-            VerifyPackage(App, "after");
+            VerifyPackage(App, Current);
+            VerifyUserData();
+
+            File.Delete(Path.Combine(App, FontNotice));
+            File.Delete(Path.Combine(App, Desktop));
+            Check(Package.IsInstalled(App), "Repair path lost when desktop executable is missing");
+            Package.Install(App, Progress);
+            VerifyPackage(App, Current);
             VerifyUserData();
 
             // A late sharing violation must put all previously removed files back.
             using (File.Open(Path.Combine(App, "README.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
                 ExpectFailure(() => Package.Uninstall(App, Progress), "locked file");
-            VerifyPackage(App, "after");
+            VerifyPackage(App, Current);
             VerifyUserData();
 
             string marker = Path.Combine(App, Marker);
@@ -154,7 +186,7 @@ namespace FyodorSetup
                 ExpectFailure(() => Package.Uninstall(App, Progress), "forged manifest entry " + path);
                 VerifyUserData();
                 File.WriteAllBytes(marker, original);
-                VerifyPackage(App, "after");
+                VerifyPackage(App, Current);
             }
 
             Write(App, "README.txt", "edited locally");
@@ -167,9 +199,13 @@ namespace FyodorSetup
                 "Uninstall left unexpected files");
 
             string empty = Path.Combine(Root, "empty");
+            ExpectFailure(() => Package.Install(empty, Progress, delegate {
+                throw new IOException("Simulated Windows registration error");
+            }), "failed fresh registration");
+            Check(!Directory.Exists(empty), "Failed registration left a new install");
             Directory.CreateDirectory(empty);
             Package.Install(empty, Progress);
-            VerifyPackage(empty, "after");
+            VerifyPackage(empty, Current);
             Package.Uninstall(empty, Progress);
             Check(!Directory.Exists(empty) || Directory.GetFileSystemEntries(empty).Length == 0,
                 "Unmodified installation was not removed");

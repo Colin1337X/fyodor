@@ -13,6 +13,7 @@ extern "C" {
  * Buffers must not alias. All functions return -1 on invalid input/failure.
  * This CPU reference does not select a GPU provider or change model defaults. */
 typedef struct nya_turboquant_cache nya_turboquant_cache;
+size_t nya_turboquant_required_bytes(size_t width, size_t kv_heads, size_t capacity, unsigned bits);
 nya_turboquant_cache *nya_turboquant_create(size_t width, size_t kv_heads,
     size_t capacity, unsigned bits, uint64_t seed);
 void nya_turboquant_free(nya_turboquant_cache *cache);

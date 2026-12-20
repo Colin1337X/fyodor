@@ -9,10 +9,29 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $version = (Get-Content -LiteralPath "$root\frontend\package.json" -Raw | ConvertFrom-Json).version
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'A numeric release version is required.' }
+$manifest = [xml](Get-Content -LiteralPath "$PSScriptRoot\app.manifest" -Raw)
+if ($manifest.assembly.assemblyIdentity.version -ne "$version.0") {
+    throw "Update the Setup application manifest to match Fyodor $version."
+}
 $archivePath = (Get-Item -LiteralPath $Archive).FullName
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash
 $zip = [IO.Compression.ZipFile]::OpenRead($archivePath)
 try {
+    $prefix = "Fyodor-$version-windows-x64/"
+    foreach ($entry in $zip.Entries) {
+        if (!$entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal)) {
+            throw "Expected a single portable archive root named $prefix"
+        }
+    }
+    foreach ($notice in 'font-licenses.txt','theme-licenses.txt') {
+        $entry = $zip.GetEntry($prefix + 'backend/' + $notice)
+        if (!$entry -or !$entry.Length) { throw "Missing portable notice backend/$notice" }
+        $stream = $entry.Open()
+        try { $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash } finally { $stream.Dispose() }
+        if ($digest -ne (Get-FileHash -LiteralPath "$root\frontend\public\$notice" -Algorithm SHA256).Hash) {
+            throw "Portable notice backend/$notice differs from this release."
+        }
+    }
     $size = [Math]::Ceiling((($zip.Entries | Measure-Object -Property Length -Sum).Sum + 1MB) / 1MB)
 } finally { $zip.Dispose() }
 if (!$OutputDirectory) { $OutputDirectory = "$root\build-installer" }

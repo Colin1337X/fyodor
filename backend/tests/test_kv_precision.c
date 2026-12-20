@@ -21,8 +21,45 @@ static int same(float a, float b)
     return aa == bb;
 }
 
+static int packed_rows(void)
+{
+    static const uint32_t types[] = {NYA_LLM_TENSOR_F16, NYA_LLM_TENSOR_Q8_0, NYA_LLM_TENSOR_Q4_0};
+    static const size_t block[] = {64, 34, 18};
+    static const float error[] = {.0005f, .0045f, .126f};
+    float input[65], output[65];
+    unsigned char data[131];
+    for (size_t i = 0; i < 65; ++i) input[i] = i >= 32 && i < 64 ? 0 : sinf((float)i);
+    for (size_t mode = 0; mode < 3; ++mode) {
+        uint32_t type = types[mode];
+        if (nya_llm_kv_row_bytes(type, 32) != block[mode]) return 1;
+        for (size_t width = 1; width <= 65; ++width) {
+            size_t bytes = nya_llm_kv_row_bytes(type, width);
+            memset(data, 0xcc, sizeof(data));
+            if (bytes >= sizeof(data) || nya_llm_kv_pack(type, width, input, data) || data[bytes] != 0xcc) return 1;
+            nya_llm_kv_unpack(type, width, data, output);
+            for (size_t i = 0; i < width; ++i)
+                if (!isfinite(output[i]) || fabsf(input[i]-output[i]) > error[mode]) return 1;
+            if (width == 64) {
+                /* An independent reader of the GGML scalar layout must agree
+                   for complete blocks, including the all-zero block. */
+                nya_llm_tensor t = {0};
+                t.type = type; t.data = data; t.data_size = bytes;
+                for (size_t i = 0; i < width; ++i)
+                    if (nya_llm_tensor_value(&t, i) != output[i]) return 1;
+            }
+        }
+        float invalid = INFINITY;
+        if (!nya_llm_kv_pack(type, 1, &invalid, data)) return 1;
+    }
+    return 0;
+}
+
 int main(void)
 {
+    if (packed_rows()) { fprintf(stderr,"packed KV row mismatch\n"); return 1; }
+    if (nya_generation_kv_type_valid(NULL) || nya_generation_kv_type_valid("") ||
+        nya_generation_kv_type_valid("q8") || nya_generation_kv_type_valid("F16") ||
+        nya_llm_kv_bytes(32, 1, SIZE_MAX, "q4_0") || nya_llm_kv_bytes(16, 1, 4, "turboquant3")) return 1;
     for (unsigned h = 0; h < 65536; ++h) {
         if (((h >> 10) & 31U) == 31U) continue;
         float value = half_value(h);

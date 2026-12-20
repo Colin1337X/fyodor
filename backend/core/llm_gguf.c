@@ -1,4 +1,5 @@
 #include "llm_internal.h"
+#include "embedding_internal.h"
 
 #include <errno.h>
 #include <float.h>
@@ -56,6 +57,7 @@ typedef struct nya_llm_reader {
 
 /* Temporary text settings are validated before tensor binding begins. */
 typedef struct nya_llm_metadata_state {
+    nya_encoder_metadata *encoder;
     char architecture[32];
     char tokenizer_model[32];
     char tokenizer_pretokenizer[64];
@@ -529,7 +531,77 @@ static int nya_llm_gemma_metadata(nya_llm_reader *r, uint32_t t,
     return -1;
 }
 
-/* Parse one metadata entry needed by a native generation provider. */
+/* Encoder-only preflight. GGUF permits the architecture to follow the
+   vocabulary. Walk a bounded copy of the reader without allocating any model
+   strings, so an unrelated model never materializes a tokenizer. */
+static int nya_llm_encoder_preflight(nya_llm_reader r, uint64_t entries)
+{
+    const size_t prefix_limit = 64U * 1024U * 1024U;
+    size_t piece_budget = 16U * 1024U * 1024U;
+    uint64_t vocabulary = 0;
+    int architecture = 0;
+    if (r.size > prefix_limit) r.size = prefix_limit;
+    for (uint64_t i = 0; i < entries; ++i) {
+        char key[256];
+        uint64_t length;
+        uint32_t type;
+        if (nya_llm_u64(&r, &length) || !length || length >= sizeof(key) ||
+            nya_llm_read(&r, key, (size_t)length) || memchr(key, 0, (size_t)length) ||
+            nya_llm_u32(&r, &type)) return -1;
+        key[length] = 0;
+        if (!strcmp(key, "general.architecture")) {
+            static const char expected[] = "nomic-bert-moe";
+            char value[sizeof(expected)-1];
+            if (architecture || type != NYA_LLM_GGUF_STRING || nya_llm_u64(&r, &length) ||
+                length != sizeof(value) || nya_llm_read(&r, value, sizeof(value)) ||
+                memcmp(value, expected, sizeof(value))) return -1;
+            architecture = 1;
+        } else if (!strcmp(key, "tokenizer.ggml.tokens") || !strcmp(key, "tokenizer.ggml.scores") ||
+                   !strcmp(key, "tokenizer.ggml.token_type")) {
+            uint32_t unit;
+            uint64_t count;
+            if (type != NYA_LLM_GGUF_ARRAY || nya_llm_u32(&r, &unit) || nya_llm_u64(&r, &count) ||
+                !count || count > 524288 || (vocabulary && count != vocabulary)) return -1;
+            vocabulary = count;
+            if (!strcmp(key, "tokenizer.ggml.tokens")) {
+                if (unit != NYA_LLM_GGUF_STRING) return -1;
+                for (uint64_t j = 0; j < count; ++j) {
+                    if (nya_llm_u64(&r, &length) || length > 1024 || length >= piece_budget ||
+                        nya_llm_read(&r, NULL, (size_t)length)) return -1;
+                    piece_budget -= (size_t)length + 1;
+                }
+            } else {
+                uint32_t required = !strcmp(key, "tokenizer.ggml.scores") ?
+                    NYA_LLM_GGUF_FLOAT32 : NYA_LLM_GGUF_INT32;
+                if (unit != required || nya_llm_read(&r, NULL, (size_t)count * 4)) return -1;
+            }
+        } else if (!strcmp(key, "tokenizer.ggml.merges") || !strcmp(key, "tokenizer.ggml.suppress_tokens")) {
+            /* Generation-only arrays have no meaning in the Unigram encoder. */
+            return -1;
+        } else if (nya_llm_skip_value(&r, type, 0)) return -1;
+    }
+    return architecture && vocabulary ? 0 : -1;
+}
+
+/* Parse the supported noncausal encoder graph parameters. */
+static int nya_llm_encoder_key(nya_llm_reader *r, uint32_t t, const char *key,
+    nya_llm_context *c, nya_encoder_metadata *m)
+{
+    if (!strcmp(key, "block_count")) return nya_llm_assign_u32(r, t, 64, &c->block_count);
+    if (!strcmp(key, "context_length")) return nya_llm_assign_u32(r, t, 8192, &c->context_length);
+    if (!strcmp(key, "embedding_length")) return nya_llm_assign_u32(r, t, 4096, &c->embedding_length);
+    if (!strcmp(key, "feed_forward_length")) return nya_llm_assign_u32(r, t, 16384, &c->feed_forward_length);
+    if (!strcmp(key, "attention.head_count")) return nya_llm_assign_u32(r, t, 128, &c->head_count);
+    if (!strcmp(key, "attention.layer_norm_epsilon")) return nya_llm_float_value(r, t, &c->norm_epsilon);
+    if (!strcmp(key, "attention.causal")) return nya_llm_boolean_value(r, t, &m->causal);
+    if (!strcmp(key, "pooling_type")) return nya_llm_assign_u32(r, t, 1, &m->pooling);
+    if (!strcmp(key, "rope.freq_base")) return nya_llm_float_value(r, t, &c->rope_frequency_base);
+    if (!strcmp(key, "expert_count")) return nya_llm_assign_u32(r, t, 64, &c->expert_count);
+    if (!strcmp(key, "expert_used_count")) return nya_llm_assign_u32(r, t, 64, &c->experts_used);
+    if (!strcmp(key, "moe_every_n_layers")) return nya_llm_assign_u32(r, t, 64, &m->moe_interval);
+    return -1;
+}
+
 static int nya_llm_metadata(
     nya_llm_reader *reader,
     nya_llm_context *context,
@@ -551,6 +623,23 @@ static int nya_llm_metadata(
     if (strcmp(key, "general.architecture") == 0) {
         result = type == NYA_LLM_GGUF_STRING ?
             nya_llm_fixed_string(reader, state->architecture, sizeof(state->architecture)) : -1;
+    } else if (state->encoder && !strncmp(key, "nomic-bert-moe.", 15)) {
+        result = nya_llm_encoder_key(reader, type, key + 15, context, state->encoder);
+    } else if (state->encoder && (!strncmp(key, "llama.", 6) || !strncmp(key, "gemma4", 6))) {
+        result = -1;
+    } else if (state->encoder && !strcmp(key, "tokenizer.ggml.token_type_count")) {
+        result = nya_llm_assign_u32(reader, type, 1, &state->encoder->token_types);
+    } else if (state->encoder && !strcmp(key, "tokenizer.ggml.precompiled_charsmap")) {
+        uint64_t length;
+        uint32_t unit;
+        if (state->encoder->charsmap || type != NYA_LLM_GGUF_ARRAY ||
+            nya_llm_u32(reader, &unit) || unit != NYA_LLM_GGUF_UINT8 ||
+            nya_llm_u64(reader, &length) || length > 4U * 1024U * 1024U ||
+            nya_llm_read(reader, NULL, (size_t)length)) result = -1;
+        else {
+            state->encoder->charsmap = reader->data + reader->position - (size_t)length;
+            state->encoder->charsmap_size = (size_t)length;
+        }
     } else if (strncmp(key, "gemma4.", 7) == 0) {
         result = nya_llm_gemma_metadata(reader, type, key + 7, context);
     } else if (strncmp(key, "gemma4-assistant.", 17) == 0) {
@@ -644,7 +733,8 @@ static int nya_llm_metadata(
     } else if (strcmp(key, "tokenizer.ggml.remove_extra_whitespaces") == 0) {
         int remove_whitespace = 0;
         result = nya_llm_boolean_value(reader, type, &remove_whitespace);
-        if (remove_whitespace) result = -1;
+        if (state->encoder) state->encoder->collapse_spaces = remove_whitespace;
+        else if (remove_whitespace) result = -1;
     } else if (strncmp(key, "llama.", 6) == 0) {
         /* Unknown architecture parameters may alter the graph without changing
            tensor shapes (for example attention scaling). Never silently claim
@@ -1418,7 +1508,7 @@ static int nya_llm_load_impl(
     nya_llm_context **output,
     char *error,
     size_t error_capacity,
-    int projector, int inspect_only
+    int projector, int inspect_only, nya_encoder_metadata *encoder
 )
 {
     nya_llm_context *context;
@@ -1453,6 +1543,7 @@ static int nya_llm_load_impl(
     context->tokenizer.add_space_prefix = 1;
     memset(&state, 0, sizeof(state));
     state.alignment = 32;
+    state.encoder = encoder;
 
     if (nya_llm_mapping_open(path, expected_size, &context->mapping, error, error_capacity) != 0) {
         nya_llm_free(context);
@@ -1471,9 +1562,16 @@ static int nya_llm_load_impl(
         return -1;
     }
 
+    if (encoder && (tensor_count > 1024 || nya_llm_encoder_preflight(reader, metadata_count))) {
+        nya_llm_error(error, error_capacity, "expected a nomic-bert-moe GGUF within encoder tokenizer limits");
+        nya_llm_free(context);
+        return -1;
+    }
     for (index = 0; index < metadata_count; ++index) {
         if (nya_llm_metadata(&reader, context, &state) != 0) {
-            nya_llm_error(error, error_capacity, "GGUF generation metadata is malformed or unsupported");
+            nya_llm_error(error, error_capacity, encoder ?
+                "expected a supported nomic-bert-moe GGUF encoder" :
+                "GGUF generation metadata is malformed or unsupported");
             nya_llm_free(context);
             return -1;
         }
@@ -1482,6 +1580,21 @@ static int nya_llm_load_impl(
     context->metadata_end = reader.position;
     context->gguf_metadata_count = metadata_count;
     context->tensor_alignment = state.alignment;
+    if (encoder) {
+        if (strcmp(state.architecture, "nomic-bert-moe") || strcmp(state.tokenizer_model, "t5") ||
+            (state.tokenizer_pretokenizer[0] && strcmp(state.tokenizer_pretokenizer, "default")) ||
+            state.alignment < 8 || state.alignment % 8 ||
+            !context->tokenizer.types || context->tokenizer.unknown_token >= context->tokenizer.vocabulary_size ||
+            nya_llm_finalize_tokenizer(context, &state, error, error_capacity) ||
+            nya_llm_tensor_directory(&reader, context, tensor_count, state.alignment)) {
+            if (!error || !error_capacity || !error[0])
+                nya_llm_error(error, error_capacity, "invalid nomic-bert-moe GGUF architecture, tokenizer or tensors");
+            nya_llm_free(context);
+            return -1;
+        }
+        *output = context;
+        return 0;
+    }
     if (projector) {
         if (strcmp(state.architecture, "clip") != 0 || state.alignment < 8 || state.alignment % 8 != 0 ||
             nya_llm_tensor_directory(&reader, context, tensor_count, state.alignment) != 0 ||
@@ -1551,19 +1664,28 @@ static int nya_llm_load_impl(
 int nya_llm_load(const char *path, uint64_t expected_size, nya_llm_context **output,
     char *error, size_t error_capacity)
 {
-    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 0, 0);
+    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 0, 0, NULL);
 }
 
 int nya_llm_inspect(const char *path, uint64_t expected_size, nya_llm_context **output,
     char *error, size_t error_capacity)
 {
-    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 0, 1);
+    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 0, 1, NULL);
 }
 
 int nya_llm_load_projector(const char *path, uint64_t expected_size, nya_llm_context **output,
     char *error, size_t error_capacity)
 {
-    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 1, 0);
+    return nya_llm_load_impl(path, expected_size, output, error, error_capacity, 1, 0, NULL);
+}
+
+int nya_llm_load_encoder(const char *path, uint64_t size, nya_llm_context **out,
+    nya_encoder_metadata *metadata, char *error, size_t cap)
+{
+    if (!metadata) return -1;
+    memset(metadata, 0, sizeof(*metadata));
+    metadata->causal = 1;
+    return nya_llm_load_impl(path, size, out, error, cap, 0, 1, metadata);
 }
 
 /* Release tokenizer strings, tensor bindings, and the mapped model. */

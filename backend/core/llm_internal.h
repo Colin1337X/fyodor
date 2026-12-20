@@ -182,8 +182,13 @@ int nya_llm_load_projector(const char *path, uint64_t expected_size,
 typedef struct nya_llm_session nya_llm_session;
 uint32_t nya_llm_page_size(void);
 uint32_t nya_llm_prefill_batch(size_t capacity);
+/* Per owning layer, including projection scratch for compressed KV. Zero on
+   invalid shape, type or arithmetic overflow. */
+size_t nya_llm_kv_bytes(uint32_t head_dim, uint32_t kv_heads, size_t capacity, const char *kv_type);
 nya_llm_session *nya_llm_session_create(const nya_llm_context *context, size_t capacity,
     char *error, size_t error_capacity);
+nya_llm_session *nya_llm_session_create_with_kv(const nya_llm_context *context, size_t capacity,
+    const char *kv_type, char *error, size_t error_capacity);
 void nya_llm_session_free(nya_llm_session *session);
 /* Truncate to a previously consumed prefix. Forward movement and evicted
    resident KV are rejected without mutation. A successful truncation invalidates
@@ -210,6 +215,10 @@ int nya_llm_session_read_kv(nya_llm_session *session, size_t layer, size_t posit
 
 float nya_llm_tensor_value(const nya_llm_tensor *tensor, size_t index);
 float nya_llm_round_f16(float value);
+/* Private per-head KV rows. The final block may be shorter than 32 values. */
+size_t nya_llm_kv_row_bytes(uint32_t type, size_t width);
+int nya_llm_kv_pack(uint32_t type, size_t width, const float *input, unsigned char *row);
+void nya_llm_kv_unpack(uint32_t type, size_t width, const unsigned char *row, float *output);
 void nya_llm_matvec(nya_compute_context *compute, float *output,
     const nya_llm_tensor *matrix, const float *input, size_t columns, size_t rows);
 

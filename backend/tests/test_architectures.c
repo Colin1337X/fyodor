@@ -439,7 +439,7 @@ static int check_gemma_training(nya_llm_context *c, const char *path)
                     compare = exported;
                 }
                 nya_llm_run_state state;
-                if (nya_llm_state_create(compare,4,&state,error,sizeof(error)) != 0) return 1;
+                if (nya_llm_state_create(compare,NULL,4,&state,error,sizeof(error)) != 0) return 1;
                 for (size_t row = 0; row < 4; ++row) {
                     if (nya_llm_forward(compare,&state,ids[row],row,1) != 0) return 1;
                     for (size_t col = 0; col < 8; ++col) if (fabs((double)state.logits[col]-nya_train_data(logits)[row*8+col]) > 8e-5) {
@@ -513,7 +513,7 @@ int main(int argc, char **argv)
             c->cache_width != 12 || !c->tokenizer.stop_tokens[7]) return 1;
         free(tokens);
         if (variant < 2 && check_gemma_training(c,path) != 0) return 1;
-        if (nya_llm_state_create(c, 8, &s, error, sizeof(error)) != 0) return 1;
+        if (nya_llm_state_create(c, NULL, 8, &s, error, sizeof(error)) != 0) return 1;
         for (size_t i = 0; i < 4; ++i) {
             if (nya_llm_forward(c, &s, prompt[i], i, 1) != 0) return 1;
             /* Goldens come from sequence-at-once float64 NumPy equations,
@@ -550,6 +550,16 @@ int main(int argc, char **argv)
             for (size_t j = 0; j < 8; ++j) if (fabs((double)s.logits[j] - gemma_media_reference[variant][j]) > 3e-5) {
                 fprintf(stderr, "Multimodal prefill %d logit %zu: %.9g vs %.9g\n", variant, j,
                     (double)s.logits[j], gemma_media_reference[variant][j]); return 1;
+            }
+            if (!strcmp(nya_compute_name(c->compute), "cpu") && !nya_llm_page_size()) {
+                nya_llm_run_state packed;
+                request.kv_type = "f16";
+                if (nya_llm_state_create(c, &request, 8, &packed, error, sizeof(error)) ||
+                    nya_llm_prefill(c, &packed, prompt, 4, &request, error, sizeof(error))) return 1;
+                for (size_t j = 0; j < 8; ++j)
+                    if (!isfinite(packed.logits[j]) || fabsf(packed.logits[j] - s.logits[j]) > .01f) return 1;
+                nya_llm_state_free(&packed);
+                request.kv_type = NULL;
             }
             span.position = 3;
             if (nya_llm_prefill(c, &s, prompt, 4, &request, error, sizeof(error)) == 0) return 1;
@@ -599,6 +609,22 @@ int main(int argc, char **argv)
             free(actual.text);
         }
         free(expected.text);
+        if (!strcmp(nya_compute_name(target->compute), "cpu") && !nya_llm_page_size()) {
+            static const char *modes[] = {"f16","q8_0","q4_0"};
+            for (size_t i = 0; i < 3; ++i) {
+                request.kv_type = modes[i];
+                if (nya_llm_generate(target, &request, &expected, error, sizeof(error)) ||
+                    nya_llm_generate_draft(target, assistant, &request, &actual, error, sizeof(error)) ||
+                    strcmp(actual.text, expected.text) || actual.generated_tokens != expected.generated_tokens ||
+                    !actual.draft_tokens || strcmp(actual.metrics.kv_type, modes[i]) ||
+                    !actual.metrics.host_kv_bytes || actual.metrics.host_kv_bytes != expected.metrics.host_kv_bytes ||
+                    actual.metrics.device_kv_bytes) {
+                    fprintf(stderr, "Packed KV MTP %s: %s\n", modes[i], error); return 1;
+                }
+                free(expected.text); free(actual.text);
+            }
+            request.kv_type = NULL;
+        }
         if(getenv("NYA_TEST_MTP_COMPARE")) {
             nya_llm_context host_target=*target,host_assistant=*assistant;
             host_target.compute=NULL;host_assistant.compute=NULL;

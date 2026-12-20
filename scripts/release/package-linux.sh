@@ -15,10 +15,15 @@ backend="$stage/usr/lib/Fyodor/backend"
 chmod 755 "$backend"/fyodor-{backend,train}
 dpkg-deb --build --root-owner-group "$stage" "dist/$ASSET.deb"
 test "$(dpkg-deb -f "dist/$ASSET.deb" Architecture)" = "$deb_arch"
+test "$(dpkg-deb -f "dist/$ASSET.deb" Version)" = "$RELEASE_VERSION"
 dpkg-deb --info "dist/$ASSET.deb"
 dpkg-deb -x "dist/$ASSET.deb" "$work/check"
 root="$work/check/usr"
 backend="$root/lib/Fyodor/backend"
+cmp LICENSE "$backend/LICENSE"
+for notice in theme-licenses.txt font-licenses.txt; do
+  cmp "frontend/public/$notice" "$backend/$notice"
+done
 test -z "$(find "$backend" \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.py' \) -print)"
 node scripts/release/smoke-backend.mjs "$backend"
 desktop="$root/bin/fyodor-desktop"
@@ -51,3 +56,6 @@ xvfb-run -a bash -eu -c '
 # Preserve the relative bin/ and lib/Fyodor/ paths for non-Debian installs.
 mv "$root" "$work/$ASSET"
 tar -czf "dist/$ASSET.tar.gz" -C "$work" "$ASSET"
+for notice in theme-licenses.txt font-licenses.txt; do
+  tar -xOzf "dist/$ASSET.tar.gz" "$ASSET/lib/Fyodor/backend/$notice" | cmp "frontend/public/$notice" -
+done

@@ -54,7 +54,7 @@ static int run(unsigned type,size_t d,size_t h)
     CHECK(input && output);
     g=matrix(type,h,d,1,&gb);u=matrix(type,h,d,2,&ub);w=matrix(type,d,h,3,&wb);CHECK(g && u && w);
     c=nya_compute_create_for("cuda");if(!c){result=77;goto done;}
-    nya_compute_ffn f={g,u,w,gb,ub,wb,d,h,type,type,type,0,input,output+1};
+    nya_compute_ffn f={g,u,w,gb,ub,wb,d,h,type,type,type,0,input,output+1,0};
     output[0]=output[d+1]=12345;
     CHECK(!setting("0"));CHECK(nya_compute_ffn_f32(c,&f)<0);CHECK(!setting("1"));
     for(unsigned gelu=0;gelu<2;++gelu) for(unsigned repeat=0;repeat<2;++repeat) {
@@ -87,7 +87,7 @@ static int budget(void)
     g=matrix(0,512,256,1,&gb);u=matrix(0,512,256,2,&ub);w=matrix(0,256,512,3,&wb);
     CHECK(g && u && w);CHECK(!setting("1"));
     c=nya_compute_create_for("cuda");if(!c){result=77;goto done;}
-    nya_compute_ffn f={g,u,w,gb,ub,wb,256,512,0,0,0,1,input,output+1};
+    nya_compute_ffn f={g,u,w,gb,ub,wb,256,512,0,0,0,1,input,output+1,0};
     for(size_t i=0;i<258;++i)output[i]=12345;
     CHECK(nya_compute_ffn_f32(c,&f)<0);
     for(size_t i=0;i<258;++i)CHECK(output[i]==12345);

@@ -1,0 +1,18 @@
+.inference-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:12px;margin:15px 0;min-width:0}
+.inference-fields label,.deployment-panel .encoder-field{display:grid;gap:6px;min-width:0;font-size:.88em;color:var(--muted);font-weight:550}
+.inference-fields :is(input,select),.deployment-panel textarea{display:block;width:100%;max-width:100%;min-width:0;margin:0;padding:9px 10px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:10px;font:inherit;text-overflow:ellipsis}
+.deployment-panel .encoder-field{margin:12px 0}
+.deployment-panel textarea{resize:vertical;min-height:56px}
+.deploy-actions,.encoder-result{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}
+.deployment-panel{min-width:0;overflow-wrap:anywhere;container:deployment / inline-size}
+.deployment-panel .inference-fields{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+@container deployment (min-width:740px){
+  .deployment-panel .inference-fields{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@container deployment (max-width:370px){
+  .deployment-panel .inference-fields{grid-template-columns:minmax(0,1fr)}
+}
+.encoder-name,.decode-receipt{padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);font-weight:600}
+.encoder-result,.decode-receipt{font-size:.92em;font-variant-numeric:tabular-nums}
+.encoder-result:empty{display:none}
+.generation-controls[open]{overflow:auto;max-height:40vh}

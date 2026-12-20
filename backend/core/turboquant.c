@@ -55,18 +55,26 @@ void nya_turboquant_free(nya_turboquant_cache *c)
     if (!c) return;
     free(c->rotation);free(c->sketch);free(c->data);free(c->pending);free(c);
 }
+size_t nya_turboquant_required_bytes(size_t width,size_t heads,size_t capacity,unsigned bits)
+{
+    if (width<32 || width>512 || !heads || !capacity || bits<2 || bits>4) return 0;
+    size_t kb=8+(width*(bits-1)+7)/8+(width+7)/8, vb=4+(width*bits+7)/8;
+    if (heads>SIZE_MAX/(kb+vb)) return 0;
+    size_t token=heads*(kb+vb), overhead=sizeof(nya_turboquant_cache)+2*width*width*sizeof(double);
+    if (token>SIZE_MAX-overhead || capacity>(SIZE_MAX-overhead-token)/token) return 0;
+    return overhead+token+capacity*token;
+}
 nya_turboquant_cache *nya_turboquant_create(size_t width,size_t heads,size_t capacity,unsigned bits,uint64_t seed)
 {
-    if (width<32 || width>512 || !heads || !capacity || bits<2 || bits>4) return NULL;
+    size_t bytes=nya_turboquant_required_bytes(width,heads,capacity,bits);
+    if (!bytes) return NULL;
     size_t kb=8+(width*(bits-1)+7)/8+(width+7)/8, vb=4+(width*bits+7)/8;
-    if (heads>SIZE_MAX/(kb+vb)) return NULL;
-    size_t token=heads*(kb+vb), overhead=sizeof(nya_turboquant_cache)+2*width*width*sizeof(double);
-    if (token>SIZE_MAX-overhead || capacity>(SIZE_MAX-overhead-token)/token) return NULL;
+    size_t token=heads*(kb+vb);
     nya_turboquant_cache *c=calloc(1,sizeof(*c));
     if (!c) return NULL;
     c->width=width;c->heads=heads;c->capacity=capacity;c->bits=bits;
     c->key_bytes=kb;c->value_bytes=vb;c->token_bytes=token;
-    c->bytes=overhead+token+capacity*token;
+    c->bytes=bytes;
     c->rotation=malloc(width*width*sizeof(double));
     c->sketch=malloc(width*width*sizeof(double));
     c->data=malloc(capacity*token);c->pending=malloc(token);

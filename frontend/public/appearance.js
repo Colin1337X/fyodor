@@ -9,8 +9,30 @@
   try { saved = JSON.parse(localStorage.getItem('fyodor-appearance')) || {}; } catch {}
   saved = typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
   saved.theme = aliases[saved.theme] || saved.theme;
-  const fonts={system:"system-ui,-apple-system,'Segoe UI',sans-serif",serif:"Georgia,'Times New Roman',serif",sans:"Arial,Helvetica,sans-serif"};
-  const monos={system:"ui-monospace,'Cascadia Code',Consolas,monospace",consolas:"Consolas,'Liberation Mono',monospace",courier:"'Courier New',monospace"};
+  // Keep persisted preferences as short allowlisted IDs, never arbitrary CSS.
+  const monos={
+    system:"ui-monospace,'Cascadia Code',Consolas,monospace",
+    jetbrains:"'JetBrains Mono Variable',ui-monospace,monospace",
+    fira:"'Fira Code Variable',ui-monospace,monospace",
+    cascadia:"'Cascadia Code','Cascadia Mono',Consolas,monospace",
+    consolas:"Consolas,'Liberation Mono',monospace",
+    menlo:"Menlo,Monaco,'DejaVu Sans Mono',monospace",
+    courier:"'Courier New',monospace"
+  };
+  const fonts={
+    system:"system-ui,-apple-system,'Segoe UI',sans-serif",
+    inter:"'Inter Variable',system-ui,sans-serif",
+    atkinson:"'Atkinson Hyperlegible Next Variable',system-ui,sans-serif",
+    nunito:"'Nunito Variable',system-ui,sans-serif",
+    lora:"'Lora Variable',Georgia,serif",
+    jetbrains:monos.jetbrains,
+    fira:monos.fira,
+    sans:"Arial,Helvetica,sans-serif",
+    serif:"Georgia,'Times New Roman',serif",
+    verdana:"Verdana,'DejaVu Sans',sans-serif",
+    segoe:"'Segoe UI Variable','Segoe UI',system-ui,sans-serif",
+    palatino:"'Palatino Linotype',Palatino,'Book Antiqua',serif"
+  };
   const defaults={accent:'',codeColor:'',syntaxKeyword:'',syntaxString:'',syntaxComment:'',syntaxNumber:'',radius:18,fontSize:14,font:'system',mono:'system',sidebarWidth:190,spacing:24,chatLayout:'centered',borders:true,shadows:true,translucency:false,motion:'system'};
   function normalize(input,base=defaults){
     const next={...base};

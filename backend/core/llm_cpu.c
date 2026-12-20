@@ -11,6 +11,54 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct nya_kv_format {
+    const char *name;
+    uint32_t type;
+    unsigned turbo_bits;
+} nya_kv_format;
+
+static const nya_kv_format *nya_kv_parse(const char *name)
+{
+    static const nya_kv_format formats[] = {
+        {"f32", NYA_LLM_TENSOR_F32, 0}, {"f16", NYA_LLM_TENSOR_F16, 0},
+        {"q8_0", NYA_LLM_TENSOR_Q8_0, 0}, {"q4_0", NYA_LLM_TENSOR_Q4_0, 0},
+        {"turboquant3", 0, 3}, {"turboquant4", 0, 4}
+    };
+    if (name) for (size_t i = 0; i < sizeof(formats)/sizeof(formats[0]); ++i)
+        if (!strcmp(name, formats[i].name)) return &formats[i];
+    return NULL;
+}
+
+int nya_generation_kv_type_valid(const char *kv_type)
+{
+    return nya_kv_parse(kv_type) != NULL;
+}
+
+typedef union nya_kv_layer {
+    unsigned char *rows;
+    nya_turboquant_cache *turbo;
+} nya_kv_layer;
+
+size_t nya_llm_kv_bytes(uint32_t head_dim, uint32_t kv_heads, size_t capacity, const char *kv_type)
+{
+    const nya_kv_format *format = nya_kv_parse(kv_type);
+    if (!format || !head_dim || !kv_heads || !capacity ||
+        head_dim > SIZE_MAX / (2 * sizeof(float)) / kv_heads) return 0;
+    size_t scratch = (size_t)head_dim * kv_heads * 2 * sizeof(float);
+    size_t bytes;
+    if (format->turbo_bits) {
+        bytes = nya_turboquant_required_bytes(head_dim, kv_heads, capacity, format->turbo_bits);
+        if (!bytes) return 0;
+    } else if (format->type == NYA_LLM_TENSOR_F32) {
+        return capacity <= SIZE_MAX / scratch ? capacity * scratch : 0;
+    } else {
+        size_t row = nya_llm_kv_row_bytes(format->type, head_dim);
+        if (!row || capacity > SIZE_MAX / 2 / kv_heads / row) return 0;
+        bytes = capacity * 2 * kv_heads * row;
+    }
+    return bytes > SIZE_MAX - scratch ? 0 : bytes + scratch;
+}
+
 /* One request owns all mutable transformer buffers and its complete KV cache. */
 typedef struct nya_llm_run_state {
     float *activation;
@@ -26,9 +74,9 @@ typedef struct nya_llm_run_state {
     int paged_verify;
     size_t paged_kv_bytes;
     unsigned long long paged_calls, paged_256, paged_512;
-    nya_turboquant_cache **turboquant;
-    size_t turboquant_layers;
-    unsigned turboquant_bits;
+    const nya_kv_format *kv;
+    nya_kv_layer *compressed;
+    size_t compressed_layers, compressed_bytes;
     float *key_cache;
     float *value_cache;
     float *rope_frequencies;
@@ -188,6 +236,7 @@ static int nya_llm_allocate_pages(const nya_llm_context *c, uint32_t capacity, n
 /* Allocate every mutable buffer from model dimensions and this request's sequence. */
 static int nya_llm_state_create(
     const nya_llm_context *context,
+    const nya_generation_request *request,
     size_t sequence_capacity,
     nya_llm_run_state *state,
     char *error,
@@ -204,35 +253,55 @@ static int nya_llm_state_create(
     size_t index;
 
     memset(state, 0, sizeof(*state));
-    const char *kv = getenv("NYA_KV_TYPE");
+    const char *kv = request ? request->kv_type : NULL;
+    if (!kv) {
+        kv = getenv("NYA_KV_TYPE");
+        if (!kv || !*kv) kv = "f32";
+    }
+    state->kv = nya_kv_parse(kv);
+    if (!state->kv) {
+        nya_llm_cpu_error(error, error_capacity, "unsupported kv_type or NYA_KV_TYPE");
+        return -1;
+    }
+    int compressed = state->kv->turbo_bits || state->kv->type != NYA_LLM_TENSOR_F32;
     state->page_size = context->is_assistant ? 0 : nya_llm_page_size();
     if (state->page_size == UINT32_MAX || (state->page_size &&
-        (strcmp(nya_compute_name(context->compute), "cpu") || (kv && *kv && strcmp(kv, "f32"))))) {
+        (strcmp(nya_compute_name(context->compute), "cpu") || compressed))) {
         nya_llm_cpu_error(error, error_capacity, "NYA_PAGE_SIZE requires 16, 32 or 64 and CPU F32 KV, or 0 to disable paging");
         return -1;
     }
-    if (kv && *kv && strcmp(kv,"f32")) {
-        if (!strcmp(kv,"turboquant3")) state->turboquant_bits=3;
-        else if (!strcmp(kv,"turboquant4")) state->turboquant_bits=4;
-        else { nya_llm_cpu_error(error,error_capacity,"unsupported NYA_KV_TYPE"); return -1; }
-        if (strcmp(nya_compute_name(context->compute),"cpu") || context->is_assistant) {
-            nya_llm_cpu_error(error,error_capacity,"TurboQuant currently requires the CPU text backend; resident GPU and MTP are unsupported");return -1;
-        }
-        state->turboquant_layers=context->block_count;
-        state->turboquant=calloc(context->block_count,sizeof(*state->turboquant));
-        if (!state->turboquant) return -1;
-        for (size_t layer=0;layer<context->block_count;++layer) {
-            const nya_llm_layer *w=&context->layers[layer];
-            if (w->kv_source!=layer) continue;
-            state->turboquant[layer]=nya_turboquant_create(w->head_dimension,w->kv_head_count,
-                sequence_capacity,state->turboquant_bits,UINT64_C(0x66796f646f72)+layer);
-            if (!state->turboquant[layer]) {
-                nya_llm_cpu_error(error,error_capacity,"TurboQuant cache allocation or shape unsupported (head width 32..512)");return -1;
+    if (compressed && !context->is_assistant && strcmp(nya_compute_name(context->compute), "cpu")) {
+        nya_llm_cpu_error(error, error_capacity, "Compressed KV requires CPU computation, optionally with GPU FFN offload");
+        return -1;
+    }
+    if (!context->is_assistant &&
+        nya_plan_admit_request(context, sequence_capacity, request, error, error_capacity) != 0) return -1;
+    if (compressed && !context->is_assistant) {
+        state->compressed_layers = context->block_count;
+        state->compressed = calloc(context->block_count, sizeof(*state->compressed));
+        if (!state->compressed) return -1;
+        for (size_t layer = 0; layer < context->block_count; ++layer) {
+            const nya_llm_layer *w = &context->layers[layer];
+            if (w->kv_source != layer) continue;
+            size_t bytes = nya_llm_kv_bytes(w->head_dimension, w->kv_head_count, sequence_capacity, state->kv->name);
+            if (!bytes || bytes > SIZE_MAX - state->compressed_bytes) {
+                nya_llm_cpu_error(error, error_capacity, "Unsupported or overflowing KV cache shape");
+                return -1;
             }
+            state->compressed_bytes += bytes;
+            if (state->kv->turbo_bits) {
+                state->compressed[layer].turbo = nya_turboquant_create(w->head_dimension, w->kv_head_count,
+                    sequence_capacity, state->kv->turbo_bits, UINT64_C(0x66796f646f72) + layer);
+                if (state->compressed[layer].turbo) continue;
+            } else {
+                size_t scratch = (size_t)w->head_dimension * w->kv_head_count * 2 * sizeof(float);
+                state->compressed[layer].rows = malloc(bytes - scratch);
+                if (state->compressed[layer].rows) continue;
+            }
+            nya_llm_cpu_error(error, error_capacity, "Compressed KV cache allocation failed");
+            return -1;
         }
     }
-    if (!state->turboquant && !context->is_assistant &&
-        nya_plan_admit(context, sequence_capacity, error, error_capacity) != 0) return -1;
     if (state->page_size && nya_llm_allocate_pages(context, (uint32_t)sequence_capacity, state)) {
         nya_llm_cpu_error(error, error_capacity, "Paged CPU KV allocation failed or head width exceeds 512");
         return -1;
@@ -246,7 +315,7 @@ static int nya_llm_state_create(
             rope_pairs = context->layers[index].head_dimension / 2;
     if (sequence_capacity == 0 ||
         nya_llm_cpu_product(sequence_capacity, sizeof(float), &attention_bytes) != 0 ||
-        nya_llm_cpu_product(state->pages ? 0 : context->cache_width, state->turboquant ? 1 : sequence_capacity, &cache_count) != 0 ||
+        nya_llm_cpu_product(state->pages ? 0 : context->cache_width, state->compressed ? 1 : sequence_capacity, &cache_count) != 0 ||
         nya_llm_cpu_product(cache_count, sizeof(float), &cache_bytes) != 0 ||
         dimension > SIZE_MAX / sizeof(float) || hidden > SIZE_MAX / sizeof(float) ||
         vocabulary > SIZE_MAX / sizeof(float)) {
@@ -327,7 +396,7 @@ static int nya_llm_state_create(
        the complete reference path rather than falling back matrix by matrix. */
     const char *reference = getenv("NYA_INFERENCE_REFERENCE");
     state->reference_only = reference != NULL && strcmp(reference, "1") == 0;
-    if (!state->turboquant && !state->reference_only && (nya_compute_capabilities(context->compute) & NYA_COMPUTE_RESIDENT)) {
+    if (!compressed && !state->reference_only && (nya_compute_capabilities(context->compute) & NYA_COMPUTE_RESIDENT)) {
         state->device_tokens = malloc(sequence_capacity * sizeof(uint32_t));
         if (state->device_tokens != NULL)
             state->device_plan = nya_compute_plan_create(context->compute, context, sequence_capacity);
@@ -338,9 +407,9 @@ static int nya_llm_state_create(
     if (state->reference_only && !context->is_assistant && strcmp(nya_compute_name(context->compute),"cpu")) {
         nya_llm_context cpu = *context;
         cpu.compute = NULL;
-        if (nya_plan_admit(&cpu,sequence_capacity,error,error_capacity)) return -1;
+        if (nya_plan_admit_request(&cpu, sequence_capacity, request, error, error_capacity)) return -1;
     }
-    if (!state->turboquant && !state->reference_only && !state->device_plan &&
+    if (!compressed && !state->reference_only && !state->device_plan &&
         (nya_compute_capabilities(context->compute) & NYA_COMPUTE_MATMUL) &&
         !context->is_assistant && !context->expert_count && !context->per_layer_embedding_length) {
         size_t batch = nya_llm_prefill_batch(sequence_capacity);
@@ -360,16 +429,16 @@ static int nya_llm_state_create(
     const char *batch_verify = getenv("NYA_SPECULATIVE_BATCH");
     state->paged_verify = state->pages && state->prefill_batch > 1 &&
         batch_verify && !strcmp(batch_verify, "1");
-    if (!context->is_assistant && nya_plan_ffn_layers(context,&state->ffn_layers,&state->ffn_bytes)) {
-        nya_llm_cpu_error(error,error_capacity,"Invalid NYA_DECODE_FFN_LAYERS for this model");
+    if (!context->is_assistant && nya_plan_ffn_layers(context,request,&state->ffn_layers,&state->ffn_bytes)) {
+        nya_llm_cpu_error(error,error_capacity,"GPU FFN layer count must fit the dense target's depth");
         return -1;
     }
     if (state->ffn_layers) {
         const char *enabled = getenv("NYA_CUDA_ASSISTED_FFN");
-        if (!enabled || strcmp(enabled,"1") || state->turboquant || state->reference_only ||
+        if ((!(request && request->gpu_ffn_layers_set) && (!enabled || strcmp(enabled,"1"))) ||
             strcmp(nya_compute_name(context->compute),"cpu") ||
             !(state->decode_ffn = nya_compute_create_for("cuda"))) {
-            nya_llm_cpu_error(error,error_capacity,"FFN split needs CPU F32, available CUDA and NYA_CUDA_ASSISTED_FFN=1");
+            nya_llm_cpu_error(error,error_capacity,"FFN offloading needs a CPU target and CUDA. Environment splits also require NYA_CUDA_ASSISTED_FFN=1.");
             return -1;
         }
     }
@@ -393,8 +462,11 @@ static void nya_llm_state_free(nya_llm_run_state *state)
     free(state->logits);
     for (uint32_t i = 0; state->pages && i < state->page_layers; ++i) fy_pages_free(state->pages[i]);
     free(state->pages);
-    for (size_t i=0;state->turboquant && i<state->turboquant_layers;++i) nya_turboquant_free(state->turboquant[i]);
-    free(state->turboquant);
+    for (size_t i = 0; state->compressed && i < state->compressed_layers; ++i) {
+        if (state->kv->turbo_bits) nya_turboquant_free(state->compressed[i].turbo);
+        else free(state->compressed[i].rows);
+    }
+    free(state->compressed);
     free(state->key_cache);
     free(state->value_cache);
     free(state->rope_frequencies);
@@ -585,25 +657,25 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
         const nya_llm_layer *w = &c->layers[layer];
         size_t hd = w->head_dimension, heads = w->head_count, kv_heads = w->kv_head_count;
         size_t qdim = heads * hd, kvdim = kv_heads * hd, h = w->hidden_length;
-        fy_pages *pages = s->pages ? s->pages[w->kv_source] : NULL;
-        size_t offset = pages ? 0 : w->cache_offset * (s->turboquant ? 1 : s->sequence_capacity);
-        const float *read_keys = s->key_cache, *read_values = s->value_cache;
+        /* An MTP query always borrows its target's storage, including the
+           effective codec and the frozen upper bound of the target prefix. */
+        const nya_llm_run_state *owner = c->is_assistant ? target_state : s;
+        size_t source = c->is_assistant ? s->mtp_sources[layer] : w->kv_source;
+        const nya_llm_layer *source_layer = c->is_assistant ? &target->layers[source] : w;
+        fy_pages *pages = owner->pages ? owner->pages[source] : NULL;
+        nya_kv_layer *cache = owner->compressed ? &owner->compressed[source] : NULL;
+        size_t row = cache && !owner->kv->turbo_bits ? nya_llm_kv_row_bytes(owner->kv->type, hd) : 0;
+        size_t offset = pages ? 0 : source_layer->cache_offset * (cache ? 1 : owner->sequence_capacity);
+        float *read_keys = owner->key_cache + offset, *read_values = owner->value_cache + offset;
         size_t attention_end = position;
         if (w->sliding_window != 0 && s->attention_extent > position) attention_end = s->attention_extent;
-        if (c->is_assistant) {
-            const nya_llm_layer *source = &target->layers[s->mtp_sources[layer]];
-            pages = target_state->pages ? target_state->pages[s->mtp_sources[layer]] : NULL;
-            offset = pages ? 0 : source->cache_offset * target_state->sequence_capacity;
-            read_keys = target_state->key_cache;
-            read_values = target_state->value_cache;
-            attention_end = cache_length - 1;
-        }
+        if (c->is_assistant) attention_end = cache_length - 1;
         size_t rope_offset = w->sliding_window != 0 ? s->rope_stride : 0;
         const float *co = s->rope_cosines + rope_offset, *si = s->rope_sines + rope_offset;
         /* Do not even form out-of-bounds pointers into the assistant's empty
            KV allocation: pointer arithmetic beyond an object is itself UB. */
-        float *key = c->is_assistant || pages ? NULL : s->key_cache + offset + (s->turboquant ? 0 : position * kvdim);
-        float *value = c->is_assistant || pages ? NULL : s->value_cache + offset + (s->turboquant ? 0 : position * kvdim);
+        float *key = c->is_assistant || pages ? NULL : read_keys + (cache ? 0 : position * kvdim);
+        float *value = c->is_assistant || pages ? NULL : read_values + (cache ? 0 : position * kvdim);
         /* Gemma's vision overlay extends the causal upper boundary to the end
            of this image; the local window supplies only the lower boundary.
            MTP instead reads the final window of its fixed borrowed prefix. */
@@ -628,16 +700,25 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
                 nya_llm_gemma_rope(key, kv_heads, hd, co, si);
             } else nya_llm_rope(key, kv_heads, hd, co, si);
         }
-        if (s->turboquant && w->kv_source==layer &&
-            nya_turboquant_store(s->turboquant[layer],position,key,value)) return -1;
+        if (cache && w->kv_source == layer) {
+            if (owner->kv->turbo_bits) {
+                if (nya_turboquant_store(cache->turbo, position, key, value)) return -1;
+            } else {
+                for (size_t head = 0; head < kv_heads; ++head) {
+                    unsigned char *p = cache->rows + (position * kv_heads + head) * 2 * row;
+                    if (nya_llm_kv_pack(owner->kv->type, hd, key + head * hd, p) ||
+                        nya_llm_kv_pack(owner->kv->type, hd, value + head * hd, p + row)) return -1;
+                }
+            }
+        }
         if (s->prepare_kv_only) continue;
         if (c->is_gemma) nya_llm_gemma_rope(s->query, heads, hd, co, si);
         else nya_llm_rope(s->query, heads, hd, co, si);
-        nya_compute_attention attention = {s->query,read_keys+offset,read_values+offset,s->normalized,1,heads,kv_heads,hd,
+        nya_compute_attention attention = {s->query,read_keys,read_values,s->normalized,1,heads,kv_heads,hd,
             s->sequence_capacity,attention_end,w->sliding_window,c->is_gemma ? 1 : 1/sqrtf((float)hd)};
         /* Multimodal bidirectional spans and borrowed MTP prefixes have
            different window anchors from the causal backend descriptor. */
-        int attention_ready = !pages && !s->turboquant && !s->reference_only && !c->is_assistant && attention_end == position &&
+        int attention_ready = !pages && !cache && !s->reference_only && !c->is_assistant && attention_end == position &&
             !nya_compute_attention_f32(c->compute,&attention);
         if (pages) {
             if (fy_pages_attention(pages, (uint32_t)first, (uint32_t)(attention_end + 1),
@@ -652,9 +733,9 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
                 s->query,heads,w->sliding_window,s->normalized,qdim)) return -1;
             attention_ready=1;
         }
-        if (s->turboquant) {
-            if (nya_turboquant_attention(s->turboquant[w->kv_source],s->query,heads,position,
-                    w->sliding_window,attention.scale,s->normalized)) return -1;
+        if (cache && owner->kv->turbo_bits) {
+            if (nya_turboquant_attention(cache->turbo, s->query, heads, attention_end,
+                    length, attention.scale, s->normalized)) return -1;
             attention_ready=1;
         }
         if (!attention_ready)
@@ -664,7 +745,12 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
             float *out = s->normalized + head * hd;
             float attention_scale = c->is_gemma ? 1.0f : 1.0f / sqrtf((float)hd);
             for (size_t t = first; t <= attention_end; ++t) {
-                const float *k = read_keys + offset + t * kvdim + kv_head * hd;
+                /* Decode just one head into the now reusable projection
+                   scratch. No historical F32 mirror is allocated. */
+                const float *k = read_keys;
+                if (cache) nya_llm_kv_unpack(owner->kv->type, hd,
+                    cache->rows + (t * kv_heads + kv_head) * 2 * row, read_keys);
+                else k += t * kvdim + kv_head * hd;
                 float score = 0.0f;
                 for (size_t j = 0; j < hd; ++j) score += query[j] * k[j];
                 s->attention[t - first] = score * attention_scale;
@@ -672,7 +758,10 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
             if (nya_llm_softmax(s->attention, length) != 0) return -1;
             memset(out, 0, hd * sizeof(float));
             for (size_t t = first; t <= attention_end; ++t) {
-                const float *v = read_values + offset + t * kvdim + kv_head * hd;
+                const float *v = read_values;
+                if (cache) nya_llm_kv_unpack(owner->kv->type, hd,
+                    cache->rows + (t * kv_heads + kv_head) * 2 * row + row, read_values);
+                else v += t * kvdim + kv_head * hd;
                 float score = s->attention[t - first];
                 for (size_t j = 0; j < hd; ++j) out[j] += score * v[j];
             }
@@ -684,8 +773,9 @@ static int nya_llm_forward_impl(const nya_llm_context *c, nya_llm_run_state *s,
         nya_compute_ffn ffn={w->feed_forward_gate->data,w->feed_forward_up->data,w->feed_forward_down->data,
             w->feed_forward_gate->data_size,w->feed_forward_up->data_size,w->feed_forward_down->data_size,
             d,h,w->feed_forward_gate->type,w->feed_forward_up->type,w->feed_forward_down->type,
-            (unsigned)(c->is_gemma!=0),s->normalized,s->residual};
+            (unsigned)(c->is_gemma!=0),s->normalized,s->residual,0};
         if (s->decoding && s->decode_ffn && layer >= c->block_count - s->ffn_layers) {
+            ffn.offload=1;
             if (nya_compute_ffn_f32(s->decode_ffn,&ffn)) return -1;
             ++s->ffn_calls;
         } else if(!c->is_assistant || nya_compute_ffn_f32(c->compute,&ffn)) {
@@ -792,8 +882,8 @@ static int nya_llm_prefill(const nya_llm_context *c, nya_llm_run_state *s,
         for (size_t i = 0; i < count; ++i) if (nya_llm_forward(c, s, tokens[i], i, i + 1 == count) != 0) return -1;
         return 0;
     }
-    if (s->pages || s->turboquant) {
-        nya_llm_cpu_error(error, capacity, "Multimodal prompts require contiguous F32 KV"); return -1;
+    if (s->pages) {
+        nya_llm_cpu_error(error, capacity, "Multimodal prompts require non-paged KV"); return -1;
     }
     /* Vision overlays need future image KV entries and remain on the validated
        layer-first path until the device planner supports that attention mask. */
@@ -866,11 +956,19 @@ struct nya_llm_session {
 nya_llm_session *nya_llm_session_create(const nya_llm_context *c, size_t capacity,
     char *error, size_t error_capacity)
 {
+    return nya_llm_session_create_with_kv(c, capacity, NULL, error, error_capacity);
+}
+
+nya_llm_session *nya_llm_session_create_with_kv(const nya_llm_context *c, size_t capacity,
+    const char *kv_type, char *error, size_t error_capacity)
+{
     if (c == NULL || c->is_assistant || capacity == 0 || capacity > c->context_length) return NULL;
     nya_llm_session *s = (nya_llm_session *)calloc(1, sizeof(*s));
     if (s == NULL) return NULL;
     s->context = c;
-    if (nya_llm_state_create(c, capacity, &s->state, error, error_capacity) != 0) {
+    nya_generation_request request = {0};
+    request.kv_type = kv_type;
+    if (nya_llm_state_create(c, kv_type ? &request : NULL, capacity, &s->state, error, error_capacity) != 0) {
         nya_llm_session_free(s); return NULL;
     }
     return s;
@@ -995,7 +1093,7 @@ const float *nya_llm_session_logits(const nya_llm_session *s)
 
 static const char *nya_llm_kv_type(const nya_llm_run_state *s)
 {
-    return s->turboquant_bits==3 ? "turboquant3" : s->turboquant_bits==4 ? "turboquant4" : "f32";
+    return s->kv->name;
 }
 const char *nya_llm_session_kv_type(const nya_llm_session *s)
 {
@@ -1005,7 +1103,7 @@ static const char *nya_llm_execution(const nya_llm_context *c, const nya_llm_run
 {
     if (s->ffn_calls) return s->pages ? "cpu-paged-cuda-ffn" : "cpu-cuda-ffn";
     if (s->pages) return "cpu-paged";
-    if (s->turboquant) return "cpu-turboquant-reference";
+    if (s->compressed) return s->kv->turbo_bits ? "cpu-turboquant-reference" : "cpu-packed-kv";
     if (s->device_plan) return "resident";
     if (s->reference_only || !nya_compute_capabilities(c->compute)) return "cpu-reference";
     if (!strcmp(nya_compute_name(c->compute), "cpu")) return "cpu-optimized";
@@ -1013,6 +1111,9 @@ static const char *nya_llm_execution(const nya_llm_context *c, const nya_llm_run
 }
 const char *nya_llm_session_execution(const nya_llm_session *s)
 {
+    /* Benchmark labels describe the configured decode path even before
+       the first token. Per-request telemetry reports actual calls. */
+    if (s && s->state.decode_ffn) return s->state.pages ? "cpu-paged-cuda-ffn" : "cpu-cuda-ffn";
     return s ? nya_llm_execution(s->context, &s->state) : "unavailable";
 }
 void nya_llm_session_stats(const nya_llm_session *s, nya_compute_stats *stats)
@@ -1028,11 +1129,7 @@ void nya_llm_session_stats(const nya_llm_session *s, nya_compute_stats *stats)
         stats->paged_attention_512 = s->state.paged_512;
         if (s->state.ffn_calls) stats->weights_bytes = (size_t)s->state.ffn_bytes;
         stats->decode_ffn_calls = s->state.ffn_calls;
-        if (s->state.turboquant) {
-            stats->kv_bytes=0;
-            for (size_t i=0;i<s->state.turboquant_layers;++i)
-                stats->kv_bytes+=nya_turboquant_bytes(s->state.turboquant[i]);
-        }
+        if (s->state.compressed) stats->kv_bytes = s->state.compressed_bytes;
     }
 }
 
@@ -1047,9 +1144,19 @@ int nya_llm_session_read_kv(nya_llm_session *s, size_t layer, size_t position,
     if (s->state.device_plan) return nya_compute_plan_read_kv(s->state.device_plan,layer,position,count,keys,values,elements);
     if (s->state.pages) return fy_pages_read(s->state.pages[w->kv_source],
         (uint32_t)position, (uint32_t)count, keys, values, elements);
-    if (s->state.turboquant) {
-        for (size_t i=0;i<count;++i)
-            if (nya_turboquant_read(s->state.turboquant[w->kv_source],position+i,keys+i*width,values+i*width)) return -1;
+    if (s->state.compressed) {
+        nya_kv_layer *cache = &s->state.compressed[w->kv_source];
+        if (s->state.kv->turbo_bits) {
+            for (size_t i = 0; i < count; ++i)
+                if (nya_turboquant_read(cache->turbo, position+i, keys+i*width, values+i*width)) return -1;
+        } else {
+            size_t hd = w->head_dimension, row = nya_llm_kv_row_bytes(s->state.kv->type, hd);
+            for (size_t i = 0; i < count * w->kv_head_count; ++i) {
+                const unsigned char *p = cache->rows + (position * w->kv_head_count + i) * 2 * row;
+                nya_llm_kv_unpack(s->state.kv->type, hd, p, keys + i*hd);
+                nya_llm_kv_unpack(s->state.kv->type, hd, p + row, values + i*hd);
+            }
+        }
         return 0;
     }
     size_t offset = w->cache_offset*s->state.sequence_capacity+position*width;
@@ -1242,15 +1349,15 @@ static void nya_llm_measure(const nya_llm_context *c, const nya_llm_run_state *s
     m->page_size = s->page_size;
     m->paged_attention_calls = s->paged_calls;
     if (s->pages) m->host_kv_bytes = s->paged_kv_bytes;
-    else if (s->turboquant) {
-        for (size_t i = 0; i < s->turboquant_layers; ++i)
-            m->host_kv_bytes += nya_turboquant_bytes(s->turboquant[i]);
-    } else m->host_kv_bytes = (uint64_t)c->cache_width * s->sequence_capacity * sizeof(float) * 2;
+    else if (s->compressed) m->host_kv_bytes = s->compressed_bytes;
+    else m->host_kv_bytes = (uint64_t)c->cache_width * s->sequence_capacity * sizeof(float) * 2;
     nya_compute_stats stats;
     if (s->device_plan) nya_compute_plan_stats(s->device_plan, &stats);
     else nya_compute_context_stats(c->compute, &stats);
     m->device_weights_bytes = stats.weights_bytes;
     if (s->ffn_calls) m->device_weights_bytes = s->ffn_bytes;
+    m->gpu_ffn_layers = s->ffn_layers;
+    m->gpu_ffn_calls = s->ffn_calls;
     m->device_kv_bytes = stats.kv_bytes;
     m->device_scratch_bytes = stats.scratch_bytes;
 }
@@ -1350,7 +1457,7 @@ int nya_llm_generate(
     }
     sequence_capacity = prompt_count + generation_limit;
     if (nya_llm_cancelled(request->stream) ||
-        nya_llm_state_create(context, sequence_capacity, &state, error, error_capacity) != 0) goto cleanup;
+        nya_llm_state_create(context, request, sequence_capacity, &state, error, error_capacity) != 0) goto cleanup;
     state.stream = request->stream;
 
     /* A zero-penalty request incurs neither a histogram nor a vocabulary scan.
@@ -1537,21 +1644,12 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
         nya_llm_cpu_error(error, error_capacity, "token penalties require ordinary decoding");
         return -1;
     }
-    const char *ffn_split = getenv("NYA_DECODE_FFN_LAYERS");
-    if (ffn_split && *ffn_split && strcmp(ffn_split,"0")) {
-        nya_llm_cpu_error(error,error_capacity,"FFN split supports ordinary decode only");
-        return -1;
-    }
     if (c == NULL || r == NULL || out == NULL || r->prompt == NULL || r->max_tokens == 0 ||
         r->max_output_bytes == 0 || r->max_output_bytes == SIZE_MAX || r->speculative_tokens > 32 ||
         !isfinite(r->temperature) || r->temperature < 0.0f || r->temperature > 5.0f ||
         !isfinite(r->top_p) || r->top_p <= 0.0f || r->top_p > 1.0f ||
         nya_llm_output_init(&output, r->stream)) {
         nya_llm_cpu_error(error, error_capacity, "invalid speculative generation request"); return -1;
-    }
-    const char *kv_mode=getenv("NYA_KV_TYPE");
-    if (kv_mode && *kv_mode && strcmp(kv_mode,"f32")) {
-        nya_llm_cpu_error(error,error_capacity,"TurboQuant speculative/MTP generation is not yet supported");return -1;
     }
     if (!nya_llm_tokenizers_match(&c->tokenizer, &draft->tokenizer, draft->is_assistant)) {
         nya_llm_cpu_error(error, error_capacity, "target and draft tokenizers are incompatible"); return -1;
@@ -1566,9 +1664,12 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
     if (prompt_count >= count) { nya_llm_cpu_error(error, error_capacity, "prompt fills target or draft context"); goto cleanup; }
     limit = r->max_tokens < count - prompt_count ? r->max_tokens : count - prompt_count;
     if (nya_llm_cancelled(r->stream) ||
-        nya_llm_state_create(c, prompt_count + limit, &target_state, error, error_capacity) != 0 ||
-        nya_llm_cancelled(r->stream) ||
-        nya_llm_state_create(draft, prompt_count + limit, &draft_state, error, error_capacity) != 0) goto cleanup;
+        nya_llm_state_create(c, r, prompt_count + limit, &target_state, error, error_capacity) != 0 ||
+        nya_llm_cancelled(r->stream)) goto cleanup;
+    nya_generation_request draft_request = {0};
+    draft_request.kv_type = target_state.kv->name;
+    draft_request.gpu_ffn_layers_set = 1;
+    if (nya_llm_state_create(draft, &draft_request, prompt_count + limit, &draft_state, error, error_capacity) != 0) goto cleanup;
     target_state.stream = draft_state.stream = r->stream;
     /* Default MTP reads coherent host storage. The opt-in bridge keeps target
        KV resident and transfers hidden/query/result vectors for the assistant.
@@ -1640,6 +1741,7 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
     if (nya_llm_prefill(c, &target_state, prompt, prompt_count, r, error, error_capacity) != 0 ||
         (!draft->is_assistant && nya_llm_prefill(draft, &draft_state, prompt, prompt_count, r, error, error_capacity) != 0)) goto cleanup;
     out->metrics.prompt_ms = nya_llm_elapsed_ms(prompt_start, nya_runtime_monotonic_seconds());
+    target_state.decoding = 1;
     position = prompt_count; out->target_steps = prompt_count;
     const char *trace=getenv("NYA_MTP_TRACE");
     if(draft->is_assistant && trace && !strcmp(trace,"1")) {

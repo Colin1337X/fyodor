@@ -11,7 +11,9 @@ namespace FyodorSetup
     internal static class Package
     {
         const string Marker = ".fyodor-install.manifest";
-        const string Header = "Fyodor installation v1";
+        const string Header = "Fyodor installation v2";
+        const string LegacyHeader = "Fyodor installation v1";
+        const string FontNotice = "backend/font-licenses.txt";
         const string Remover = "Uninstall.exe";
 
         // Neither a forged manifest nor a zip entry can nominate arbitrary files.
@@ -22,7 +24,7 @@ namespace FyodorSetup
             "backend/companions/neutrino_fyodor.mjs", "backend/CUDA-LICENSE.txt",
             "backend/fyodor-backend.exe", "backend/fyodor-bench.exe", "backend/fyodor-plan.exe",
             "backend/fyodor-train.exe", "backend/fyodor-tui.exe", "backend/fyodor.exe",
-            "backend/nvrtc-builtins64_131.dll", "backend/nvrtc64_130_0.dll", "backend/theme-licenses.txt",
+            "backend/nvrtc-builtins64_131.dll", "backend/nvrtc64_130_0.dll", "backend/theme-licenses.txt", FontNotice,
             "fyodor-desktop.exe", "LICENSE.txt", "README.txt", "Start-Fyodor-CLI.cmd",
             "Start-Fyodor-Companion.cmd", "Start-Fyodor-TUI.cmd", "Start-Fyodor.cmd",
             "THIRD-PARTY-NOTICES.txt", Remover
@@ -93,13 +95,15 @@ namespace FyodorSetup
             const string invalid = "The Fyodor installation manifest is damaged or incompatible.";
             Require(new FileInfo(marker).Length <= 16384, invalid);
             string[] lines = File.ReadAllLines(marker);
-            Require(lines.Length == Files.Length + 1 && lines[0] == Header, invalid);
+            // v1 owned exactly the same files except the new typeface notice.
+            bool legacy = lines.Length == Files.Length && lines[0] == LegacyHeader;
+            Require(legacy || (lines.Length == Files.Length + 1 && lines[0] == Header), invalid);
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 1; i < lines.Length; ++i)
             {
                 string[] pair = lines[i].Split('\t');
                 Require(pair.Length == 2 && Array.IndexOf(Files, pair[1]) >= 0
-                    && !result.ContainsKey(pair[1]) && pair[0].Length == 64, invalid);
+                    && (!legacy || pair[1] != FontNotice) && !result.ContainsKey(pair[1]) && pair[0].Length == 64, invalid);
                 foreach (char c in pair[0]) Require(Uri.IsHexDigit(c), invalid);
                 result.Add(pair[1], pair[0]);
             }
@@ -146,20 +150,18 @@ namespace FyodorSetup
                 data.Position = 0;
                 using (var zip = new ZipArchive(data, ZipArchiveMode.Read))
                 {
-                    string prefix = null;
+                    string prefix = "Fyodor-" + BuildInfo.Version + "-windows-x64/";
                     long total = 0;
                     foreach (ZipArchiveEntry entry in zip.Entries)
                     {
                         string path = entry.FullName;
-                        int split = path.IndexOf('/');
                         int type = (entry.ExternalAttributes >> 16) & 0xF000;
-                        Require(split > 0 && path.Substring(0, split).IndexOfAny(Path.GetInvalidFileNameChars()) < 0
-                            && !path.StartsWith(".") && seen.Add(path)
+                        Require(path.StartsWith(prefix, StringComparison.Ordinal),
+                            "The portable archive must have the single root " + prefix);
+                        Require(seen.Add(path)
                             && (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) == 0
                             && (type == 0 || type == 0x8000 || type == 0x4000),
                             "Invalid or duplicate entry in the package.");
-                        if (prefix == null) prefix = path.Substring(0, split + 1);
-                        Require(path.StartsWith(prefix, StringComparison.Ordinal), "Multiple package roots.");
                         string name = path.Substring(prefix.Length);
                         if (name == "" || name == "backend/" || name == "backend/companions/")
                         {
@@ -203,17 +205,17 @@ namespace FyodorSetup
             catch (InvalidDataException) { }
         }
 
-        public static void Install(string destination, Action<int, string> progress)
+        public static void Install(string destination, Action<int, string> progress, Action register = null)
         {
-            Apply(Root(destination), false, progress);
+            Apply(Root(destination), false, progress, register);
         }
 
         public static void Uninstall(string destination, Action<int, string> progress)
         {
-            Apply(Root(destination), true, progress);
+            Apply(Root(destination), true, progress, null);
         }
 
-        static void Apply(string root, bool remove, Action<int, string> progress)
+        static void Apply(string root, bool remove, Action<int, string> progress, Action register)
         {
             Require(!File.Exists(root), "Select a folder, not a file.");
             var previous = Inventory(root);
@@ -237,6 +239,9 @@ namespace FyodorSetup
                     Report(progress, 90, "Installing Fyodor");
                     CheckPath(root);
                     Directory.Move(stage, root);
+                    // Fresh installations have no previous files to restore.
+                    // Honor the same ownership rules if registration fails.
+                    rollback.Push(delegate { Uninstall(root, null); });
                 }
                 else
                 {
@@ -260,7 +265,8 @@ namespace FyodorSetup
                         {
                             if (remove && name == Remover && String.Equals(target, typeof(Package).Assembly.Location,
                                 StringComparison.OrdinalIgnoreCase)) continue;
-                            bool owned = previous != null && (name == Marker || HashFile(target) == previous[name]);
+                            bool owned = previous != null && (name == Marker ||
+                                (previous.ContainsKey(name) && HashFile(target) == previous[name]));
                             if (!owned && remove) continue;
                             Require(owned, "A local file would be overwritten: " + target);
                             if (remove) File.Move(target, saved);
@@ -279,6 +285,9 @@ namespace FyodorSetup
                         }
                     }
                 }
+                // Shell registration rolls back its own changes. Keep the old
+                // files and manifest until it succeeds, including on upgrades.
+                if (register != null) register();
             }
             catch
             {

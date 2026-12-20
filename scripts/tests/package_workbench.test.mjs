@@ -69,6 +69,7 @@ test('revision and stock DLLs are verified before compiling chat', t => {
     put('cuda23/' + name + '.exe', ['fyodor', 'fyodor-tui'].includes(name) ? 'fyodor_agent.mjs neutrino_fyodor.mjs' : 'fixture');
   }
   put('split/desktop-snow/backend/split.dll');
+  put('split/desktop-snow/backend/font-licenses.txt', 'outdated');
   put('integration.json', JSON.stringify({ control: repo }));
   const stock = 'parity/stock/';
   put(stock + 'build.json', JSON.stringify({ revision: 'stale' }));
@@ -79,6 +80,9 @@ test('revision and stock DLLs are verified before compiling chat', t => {
   reject(/Stock DLL mismatch at llama\.dll/);
   const target = join(root, 'new folder/backend');
   assert.equal(existsSync(join(target, 'llama.cpp/llama.dll')), false);
+  for (const notice of ['theme-licenses.txt', 'font-licenses.txt']) {
+    assert.deepEqual(readFileSync(join(target, notice)), readFileSync(join(repo, 'frontend/public', notice)));
+  }
   for (const file of ['fyodor-train.exe', 'cublasLt64_13.dll', 'split.dll']) {
     assert.equal(readFileSync(join(target, file), 'utf8'), 'fixture');
   }

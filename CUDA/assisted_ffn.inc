@@ -36,7 +36,7 @@ static int cuda_assisted_ffn(void *opaque,const nya_compute_ffn *f)
 {
     nya_cuda_context *c=opaque;
     const char *enabled=getenv("NYA_CUDA_ASSISTED_FFN");
-    if(!nya_cuda_active(c) || c->reference || !enabled || strcmp(enabled,"1")) return -1;
+    if(!nya_cuda_active(c) || c->reference || (!f->offload && (!enabled || strcmp(enabled,"1")))) return -1;
     size_t d=f->width,h=f->hidden;
     if(d>(size_t)c->grid_limit || h>(size_t)c->grid_limit || d>SIZE_MAX/sizeof(float) ||
        h>(SIZE_MAX/sizeof(float)-d)/2) return -1;

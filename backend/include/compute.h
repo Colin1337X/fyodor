@@ -46,6 +46,7 @@ typedef struct nya_compute_ffn {
     unsigned gate_type, up_type, down_type, gelu;
     const float *input;
     float *output;
+    unsigned offload;
 } nya_compute_ffn;
 int nya_compute_ffn_f32(nya_compute_context *context, const nya_compute_ffn *ffn);
 /* Host F32 attention view: query/output are [batch,heads,width], KV is

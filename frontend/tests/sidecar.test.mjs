@@ -8,6 +8,9 @@ import {spawnSync} from 'node:child_process';
 async function prepareScripts(root,script){
   await mkdir(dirname(script),{recursive:true});
   await mkdir(resolve(root,'scripts'));
+  await mkdir(resolve(root,'frontend/public'));
+  for(const notice of ['theme-licenses.txt','font-licenses.txt'])
+    await writeFile(resolve(root,'frontend/public',notice),notice);
   await copyFile(new URL('../scripts/prepare-sidecar.mjs',import.meta.url),script);
   await copyFile(new URL('../../scripts/package_resources.mjs',import.meta.url),resolve(root,'scripts/package_resources.mjs'));
   for(const name of companions)await writeFile(resolve(root,'scripts',name),name);
@@ -31,6 +34,8 @@ test('native trainer packages alone and removes previously generated adapters',a
     let result=run();
     assert.equal(result.status,0,result.stderr);
     assert.equal(await readFile(resolve(destination,'fyodor-train'+extension),'utf8'),'trainer fixture');
+    if(process.platform==='win32')for(const notice of ['theme-licenses.txt','font-licenses.txt'])
+      assert.equal(await readFile(resolve(destination,notice),'utf8'),notice);
     for(const name of companions)assert.equal(await readFile(resolve(destination,'companions',name),'utf8'),name);
     const obsolete=resolve(destination,'companions','fyodor_agent.py');
     await writeFile(obsolete,'obsolete');

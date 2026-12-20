@@ -71,6 +71,9 @@ if(process.platform==='win32'&&process.env.NYA_CUDA_CUTLASS_LIBRARY){
   console.log('Prepared optional CUTLASS bridge and upstream license (cuBLAS retains priority).');
 }
 if(process.platform==='win32'){
+  // Windows portable bundles use the staged backend as their notices directory.
+  for(const notice of ['theme-licenses.txt','font-licenses.txt'])
+    await copyFile(resolve(root,'frontend/public',notice),resolve(destination,notice));
   let runtime=process.env.NYA_CUDA_NVRTC;
   if(!runtime){
     for(const dir of nativeSources.flatMap(source=>[dirname(source),resolve(dirname(source),'..')])){

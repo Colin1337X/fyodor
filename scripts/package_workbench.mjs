@@ -115,6 +115,10 @@ async function packageWorkbench({ root, out, desktop, server, 'no-companions': n
   }
   const split = join(root, 'split/desktop-snow');
   stageSplit(join(split, 'backend'), target);
+  // Split bundles can carry notices for older builds. Use this revision's copies.
+  for (const notice of ['theme-licenses.txt', 'font-licenses.txt']) {
+    stage(join(repo, 'frontend/public', notice), target);
+  }
   await buildChat(root, join(target, 'llama.cpp'));
 
   const serverOut = join(target, 'llama-server');

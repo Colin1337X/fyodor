@@ -18,8 +18,20 @@ export function appearanceControls(a){
     ${color('accent','Accent override')}${color('codeColor','Code text color')}
     ${color('syntaxKeyword','Syntax keywords')}${color('syntaxString','Syntax strings')}${color('syntaxComment','Syntax comments')}${color('syntaxNumber','Syntax numbers')}
     ${number('radius','Corner radius (px)',0,24)}${number('fontSize','Font size (px)',12,20)}
-    ${select('font','Text font',[['system','System'],['sans','Sans serif'],['serif','Serif']])}
-    ${select('mono','Code font',[['system','System monospace'],['consolas','Consolas'],['courier','Courier New']])}
+    ${select('font','Text font',[
+      ['system','System'],['inter','Inter'],['atkinson','Atkinson Hyperlegible Next'],['nunito','Nunito'],
+      ['lora','Lora'],['jetbrains','JetBrains Mono'],['fira','Fira Code'],['sans','Arial / Helvetica'],
+      ['serif','Georgia'],['verdana','Verdana'],['segoe','Segoe UI'],['palatino','Palatino']
+    ])}
+    ${select('mono','Code font',[
+      ['system','System monospace'],['jetbrains','JetBrains Mono'],['fira','Fira Code'],['cascadia','Cascadia Code'],
+      ['consolas','Consolas'],['menlo','Menlo / Monaco'],['courier','Courier New']
+    ])}
+    <div class="type-preview" aria-label="Font preview">
+      <div><b>Morning on the ridge</b> · <i>Snow fell silently.</i></div>
+      <code>if (count &gt;= 10) return "Il1 O0";</code>
+      <small>Inter, Atkinson Hyperlegible Next, Nunito, Lora, JetBrains Mono and Fira Code are bundled. Other fonts depend on your system.</small>
+    </div>
     ${number('sidebarWidth','Sidebar width (px)',160,320)}${number('spacing','Workspace spacing (px)',12,36)}
     ${select('chatLayout','Chat layout',[['centered','Centered'],['wide','Wide']])}
     ${select('motion','Animation',[['system','Follow system'],['reduced','Reduced'],['full','Standard']])}

@@ -1,4 +1,5 @@
 #include "llm_internal.h"
+#include <math.h>
 #include <string.h>
 
 /* Convert one IEEE binary16 value into the host float representation. */
@@ -38,12 +39,10 @@ static float nya_llm_half_to_float(const unsigned char *bytes)
     return value;
 }
 
-/* Round to IEEE binary16, then expand for reference arithmetic. Integer
+/* Round to IEEE binary16. Integer
    rounding implements ties-to-even independently of the host FP rounding mode;
-   memcpy avoids aliasing UB. Subnormals, signed zero and overflow are retained.
-   Used by cache diagnostics to study rounding boundaries; normal inference
-   retains F32 KV. This is never an autograd operation. */
-float nya_llm_round_f16(float value)
+   memcpy avoids aliasing UB. Subnormals, signed zero and overflow are retained. */
+static uint16_t nya_llm_float_to_half(float value)
 {
     uint32_t bits;
     memcpy(&bits, &value, sizeof(bits));
@@ -61,9 +60,98 @@ float nya_llm_round_f16(float value)
         if (remainder > midpoint || (remainder == midpoint && (rounded & 1U))) ++rounded;
         result = exponent < 113U ? rounded : ((exponent-112U) << 10) + rounded;
     }
-    uint16_t half = (uint16_t)(sign | result);
+    return (uint16_t)(sign | result);
+}
+
+float nya_llm_round_f16(float value)
+{
+    uint16_t half = nya_llm_float_to_half(value);
     unsigned char bytes[2] = {(unsigned char)half, (unsigned char)(half >> 8)};
     return nya_llm_half_to_float(bytes);
+}
+
+static int store_half(unsigned char *p, float value)
+{
+    uint16_t half = nya_llm_float_to_half(value);
+    if ((half & 0x7c00U) == 0x7c00U) return -1;
+    p[0] = (unsigned char)half;
+    p[1] = (unsigned char)(half >> 8);
+    return 0;
+}
+
+/* Q8_0 and Q4_0 use a binary16 scale per block of 32. Small test models
+   may end a head mid-block. Store only valid codes in the final block. */
+size_t nya_llm_kv_row_bytes(uint32_t type, size_t width)
+{
+    if (!width || width > SIZE_MAX / 3) return 0;
+    if (type == NYA_LLM_TENSOR_F16) return width * 2;
+    size_t scales = 2 * ((width + 31) / 32);
+    if (type == NYA_LLM_TENSOR_Q8_0) return scales + width;
+    if (type == NYA_LLM_TENSOR_Q4_0) return scales + (width + 1) / 2;
+    return 0;
+}
+
+int nya_llm_kv_pack(uint32_t type, size_t width, const float *input, unsigned char *row)
+{
+    if (type == NYA_LLM_TENSOR_F16) {
+        for (size_t j = 0; j < width; ++j)
+            if (store_half(row + 2*j, input[j])) return -1;
+        return 0;
+    }
+    int q8 = type == NYA_LLM_TENSOR_Q8_0;
+    while (width) {
+        size_t n = width < 32 ? width : 32;
+        float peak = 0;
+        for (size_t j = 0; j < n; ++j) {
+            if (!isfinite(input[j])) return -1;
+            if (fabsf(input[j]) > fabsf(peak)) peak = input[j];
+        }
+        float scale = q8 ? fabsf(peak) / 127.0f : peak / -8.0f;
+        if (store_half(row, scale)) return -1;
+        row += 2;
+        size_t half = (n + 1) / 2;
+        for (size_t j = 0; j < n; ++j) {
+            float x = scale ? input[j] / scale : 0;
+            if (q8) {
+                int q = (int)roundf(x);
+                row[j] = (unsigned char)(q < -127 ? -127 : q > 127 ? 127 : q);
+            } else {
+                int q = (int)(x + 8.5f);
+                unsigned char code = (unsigned char)(q < 0 ? 0 : q > 15 ? 15 : q);
+                if (j < half) row[j] = code;
+                else row[j-half] |= (unsigned char)(code << 4);
+            }
+        }
+        row += q8 ? n : half;
+        input += n;
+        width -= n;
+    }
+    return 0;
+}
+
+void nya_llm_kv_unpack(uint32_t type, size_t width, const unsigned char *row, float *output)
+{
+    if (type == NYA_LLM_TENSOR_F16) {
+        for (size_t j = 0; j < width; ++j) output[j] = nya_llm_half_to_float(row + 2*j);
+        return;
+    }
+    int q8 = type == NYA_LLM_TENSOR_Q8_0;
+    while (width) {
+        size_t n = width < 32 ? width : 32, half = (n + 1) / 2;
+        float scale = nya_llm_half_to_float(row);
+        row += 2;
+        if (q8) {
+            for (size_t j = 0; j < n; ++j) output[j] = scale * (float)(int8_t)row[j];
+        } else {
+            for (size_t j = 0; j < n; ++j) {
+                int q = j < half ? row[j] & 15 : row[j-half] >> 4;
+                output[j] = scale * (float)(q - 8);
+            }
+        }
+        row += q8 ? n : half;
+        output += n;
+        width -= n;
+    }
 }
 
 /* Read one supported vector or matrix scalar for small non-matmul operations. */
