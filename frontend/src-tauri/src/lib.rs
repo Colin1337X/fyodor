@@ -426,11 +426,12 @@ fn spawn_backend(app: &tauri::App, logs: Logs) -> Result<Backend, String> {
     let workspace_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&workspace_dir).map_err(|error| error.to_string())?;
     command.env("FYODOR_STORE_PATH", workspace_dir.join("workspace.db"));
-    // Each model starts with the requested accelerator, with native CPU fallback.
-    // The REST compute endpoint can later switch a single loaded model safely.
+    // CPU-only distribution builds must open the CPU provider so that
+    // batched prefill is available. A runtime selection still takes priority.
+    let default_compute = option_env!("FYODOR_DEFAULT_COMPUTE").unwrap_or("cuda");
     command.env(
         "NYA_COMPUTE",
-        std::env::var("NYA_COMPUTE").unwrap_or_else(|_| "cuda".into()),
+        std::env::var("NYA_COMPUTE").unwrap_or_else(|_| default_compute.into()),
     );
     if std::env::args().any(|arg| arg == "--verbose")
         || std::env::var("FYODOR_VERBOSE").as_deref() == Ok("1")

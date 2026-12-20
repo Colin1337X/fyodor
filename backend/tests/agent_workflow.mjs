@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -16,7 +16,7 @@ const script = fileURLToPath(new URL('../../scripts/fyodor_agent.mjs', import.me
 const command = cli ? [cli, 'agent'] : [process.execPath, script];
 
 function workspace(t) {
-  const root = mkdtempSync(join(tmpdir(), 'fyodor-agent-'));
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'fyodor-agent-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -39,6 +39,13 @@ async function serverAt(t, handler) {
   t.after(() => { server.closeAllConnections(); server.close(); });
   return 'http://127.0.0.1:' + server.address().port + '/v1';
 }
+
+test('agent entry point runs from a linked parent directory', async t => {
+  const link = join(workspace(t), 'linked');
+  symlinkSync(dirname(script), link, process.platform === 'win32' ? 'junction' : 'dir');
+  const help = await run([process.execPath, join(link, 'fyodor_agent.mjs')], ['--help'], process.env);
+  assert.match(help, /Usage: fyodor agent/);
+});
 
 test('loopback JSON and OpenAI calls each require approval, including through the stdio UI', async t => {
   const root = workspace(t), calls = [];

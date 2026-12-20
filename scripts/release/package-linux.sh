@@ -37,6 +37,7 @@ xvfb-run -a bash -eu -c '
     kill -0 "$pid"
     child=$(pgrep -P "$pid" -x fyodor-backend || true)
     if [[ -n "$child" && $(readlink "/proc/$child/exe") == "$2" ]]; then
+      grep -zqx "NYA_COMPUTE=cpu" "/proc/$child/environ"
       sleep 3
       kill -0 "$pid" "$child"
       echo "Desktop launched its packaged backend."

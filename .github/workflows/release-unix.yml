@@ -25,6 +25,7 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       CARGO_TERM_COLOR: never
+      FYODOR_DEFAULT_COMPUTE: cpu
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     steps:
       - uses: actions/checkout@v6
@@ -65,7 +66,7 @@ jobs:
           npm --prefix frontend run prepare:sidecar
           chmod 755 "$resources"/fyodor-{backend,train}
           mv "$resources"/companions/*.{cs,ps1} "$RUNNER_TEMP/"
-          cp LICENSE frontend/public/theme-licenses.txt "$resources/"
+          if [[ "$RUNNER_OS" == Linux ]]; then cp LICENSE frontend/public/theme-licenses.txt "$resources/"; fi
       - name: Bundle desktop
         working-directory: frontend
         run: |

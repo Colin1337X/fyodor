@@ -490,7 +490,16 @@ async function main() {
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+// Node resolves links in the module URL, but argv can retain the original
+// path (including /var instead of /private/var on macOS).
+function isMain() {
+  if (import.meta.main !== undefined) return import.meta.main;
+  if (!process.argv[1]) return false;
+  try { return pathToFileURL(realpathSync.native(process.argv[1])).href === import.meta.url; }
+  catch { return false; }
+}
+
+if (isMain()) {
   main().catch(e => {
     if (!(e instanceof Interrupted)) console.error(clean(e.message));
     process.exitCode = e instanceof Interrupted ? 130 : e instanceof UsageError ? 2 : 1;
