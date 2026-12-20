@@ -2,7 +2,7 @@
 // Native HTTP keeps the ephemeral loopback credential out of console output.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants, mkdtempSync, rmSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { json, shutdown, startBackend, terminate } from '../../backend/tests/native_http.mjs';
@@ -32,6 +32,9 @@ try {
   const server = await startBackend(backend, cwd, env);
   try {
     const origin = process.platform === 'win32' ? 'http://tauri.localhost' : 'tauri://localhost';
+    const version = JSON.parse(readFileSync(new URL('../../frontend/package.json', import.meta.url), 'utf8')).version;
+    const health = await json(server.request('/api/v1/health', { origin }));
+    assert.equal(health.engine_version, version, 'Native engine version differs from desktop release');
     const reply = await server.request('/api/v1/capabilities', { origin });
     assert.equal(reply.headers['access-control-allow-origin'], origin, 'Desktop origin was rejected');
     const capabilities = await json(reply);
