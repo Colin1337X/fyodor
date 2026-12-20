@@ -14,6 +14,7 @@ if(NOT NYA_C_STANDARD MATCHES "^(17|23)$")
     message(FATAL_ERROR "NYA_C_STANDARD must be 17 or 23")
 endif()
 option(NYA_ENABLE_OPTCPP "Enable physically removable root optcpp components" ON)
+option(NYA_ENABLE_COMPANIONS "Include the optional Node.js agent and Neutrino launchers" ON)
 option(NYA_ENABLE_PORTABLE_ATTENTION "Compile experimental portable attention kernels" OFF)
 option(NYA_ENABLE_VULKAN "Enable independent Vulkan compute acceleration" OFF)
 option(NYA_ENABLE_CUDA "Enable optional CUDA driver/NVRTC provider when its directory and headers exist" OFF)
@@ -242,16 +243,23 @@ add_executable(fyodor-backend core/main.c)
 nya_target_policy(fyodor-backend)
 target_link_libraries(fyodor-backend PRIVATE nya-server)
 add_executable(fyodor-train core/train_main.c)
-add_executable(fyodor-train-bridge core/train_bridge.c)
-nya_target_policy(fyodor-train-bridge)
-target_link_libraries(fyodor-train-bridge PRIVATE nya-engine)
-add_dependencies(fyodor-train fyodor-train-bridge)
-foreach(trainer_script IN ITEMS runner.py torch_backend.py tensorflow_backend.py qlora.py qlora_cuda.py)
-    configure_file("training/${trainer_script}" "${CMAKE_BINARY_DIR}/training/${trainer_script}" COPYONLY)
-endforeach()
-foreach(companion IN ITEMS fyodor_agent.py fyodor_desktop_tools.py neutrino_fyodor.py)
-    configure_file("../scripts/${companion}" "${CMAKE_BINARY_DIR}/companions/${companion}" COPYONLY)
-endforeach()
+if(NYA_ENABLE_COMPANIONS)
+    set(companion_dirs "${CMAKE_BINARY_DIR}/companions")
+    if(CMAKE_CONFIGURATION_TYPES)
+        set(companion_dirs "")
+        foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
+            list(APPEND companion_dirs "${CMAKE_BINARY_DIR}/${config}/companions")
+        endforeach()
+    endif()
+    foreach(directory IN LISTS companion_dirs)
+        foreach(companion IN ITEMS fyodor_agent.mjs fyodor_desktop_tools.mjs fyodor_desktop_win32.cs neutrino_fyodor.mjs)
+            configure_file("../scripts/${companion}" "${directory}/${companion}" COPYONLY)
+        endforeach()
+    endforeach()
+else()
+    # Also exclude the launcher in reused builds where old scripts may still exist.
+    target_compile_definitions(fyodor-client PUBLIC FYODOR_NO_COMPANIONS)
+endif()
 add_executable(fyodor-bench core/bench_main.c)
 add_executable(fyodor-plan core/plan_main.c)
 add_executable(fyodor-trial core/decode_trial.c)
@@ -272,7 +280,6 @@ target_link_libraries(fyodor-train PRIVATE nya-engine)
 if(MINGW)
     # Use the UTF-16 CRT entry point, then convert arguments to internal UTF-8.
     target_link_options(fyodor-train PRIVATE -municode)
-    target_link_options(fyodor-train-bridge PRIVATE -municode)
 endif()
 function(nya_copy_provider target)
     if(NYA_ENABLE_ONNXRUNTIME)
@@ -284,7 +291,6 @@ function(nya_copy_provider target)
 endfunction()
 nya_copy_provider(fyodor-backend)
 nya_copy_provider(fyodor-train)
-nya_copy_provider(fyodor-train-bridge)
 
 set(NYA_VERIFY_MODEL "" CACHE FILEPATH "Optional real GGUF for physical-removal benchmark comparison")
 set(nya_removal_cases rocm mlx optcpp non-c cuda vulkan cpu-only)
@@ -305,6 +311,7 @@ foreach(optional IN LISTS nya_removal_cases)
     add_custom_target(${removal_target}
         COMMAND "${CMAKE_COMMAND}"
             "-DNYA_EXCLUDE=${optional}"
+            "-DNYA_ENABLE_COMPANIONS=${NYA_ENABLE_COMPANIONS}"
             "-DNYA_SOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/.."
             "-DNYA_VERIFY_PARENT=${CMAKE_BINARY_DIR}"
             "-DNYA_GENERATOR=${CMAKE_GENERATOR}"
@@ -668,6 +675,12 @@ if(BUILD_TESTING)
     target_link_libraries(nya-test-training-embedding PRIVATE nya-engine)
     add_test(NAME training-embedding-interface COMMAND nya-test-training-embedding)
     if(NYA_CUDA_AVAILABLE)
+        add_executable(nya-test-training-qlora ../CUDA/test_qlora.c)
+        nya_target_policy(nya-test-training-qlora)
+        target_include_directories(nya-test-training-qlora PRIVATE core)
+        target_link_libraries(nya-test-training-qlora PRIVATE nya-engine)
+        add_test(NAME training-qlora-cuda COMMAND nya-test-training-qlora)
+        set_tests_properties(training-qlora-cuda PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
         add_test(NAME training-graph-cuda COMMAND nya-test-training-graph --cuda "${CMAKE_CURRENT_BINARY_DIR}/training-graph-cuda")
         add_test(NAME training-graph-cuda-reference COMMAND nya-test-training-graph --cuda "${CMAKE_CURRENT_BINARY_DIR}/training-graph-reference")
         set_tests_properties(training-graph-cuda training-graph-cuda-reference PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
@@ -781,57 +794,87 @@ if(BUILD_TESTING)
     add_test(NAME train-cli-workflows COMMAND "${CMAKE_COMMAND}" "-DTRAINER=$<TARGET_FILE:fyodor-train>"
         "-DFIXTURES=${nya_fixtures}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/TrainCli.cmake")
     set_tests_properties(train-cli-workflows PROPERTIES TIMEOUT 120)
-    # Python drives real child-process interruption; never a runtime dependency.
-    # Native control-pipe checks also run in train-accumulation without Python.
-    find_package(Python3 QUIET COMPONENTS Interpreter)
-    if(Python3_Interpreter_FOUND)
-        add_test(NAME application-resource-http COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_http.py" "$<TARGET_FILE:fyodor-backend>" "$<TARGET_FILE:fyodor>"
+    add_test(NAME application-tool-routing COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:fyodor>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tool_routing.cmake")
+    set_tests_properties(application-tool-routing PROPERTIES TIMEOUT 60)
+    add_test(NAME application-store-recovery COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:fyodor-test-store>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/store_recovery.cmake")
+    add_test(NAME train-learning-rate-metrics COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:fyodor-train>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_learning_rate.cmake")
+    set_tests_properties(application-store-recovery train-learning-rate-metrics PROPERTIES TIMEOUT 120)
+    find_program(FYODOR_NODE_EXECUTABLE NAMES node nodejs)
+    if(FYODOR_NODE_EXECUTABLE)
+        execute_process(COMMAND "${FYODOR_NODE_EXECUTABLE}" -p "process.versions.node"
+            OUTPUT_VARIABLE node_version OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(node_version VERSION_LESS 22)
+            message(STATUS "Node.js 22 or newer is required for optional script tests")
+            set(FYODOR_NODE_EXECUTABLE "")
+        endif()
+    endif()
+    if(FYODOR_NODE_EXECUTABLE)
+        add_test(NAME application-theme-generated COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/generate-themes.mjs" --check)
+        add_test(NAME train-qlora-options COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/qlora_options.mjs" "$<TARGET_FILE:fyodor-train>")
+        if(NYA_CUDA_AVAILABLE)
+            add_test(NAME train-cuda-batch COMMAND "${FYODOR_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_batch.mjs" "$<TARGET_FILE:fyodor-train>")
+            set_tests_properties(train-cuda-batch PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+            add_test(NAME train-cuda-qlora-resume COMMAND "${FYODOR_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/qlora_resume.mjs" "$<TARGET_FILE:fyodor-train>"
+                "${nya_fixtures}/tiny-gemma4.gguf.0")
+            set_tests_properties(train-cuda-qlora-resume PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 FIXTURES_REQUIRED gemma_models)
+        endif()
+
+        if(NYA_ENABLE_COMPANIONS)
+            add_test(NAME application-agent COMMAND "${FYODOR_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/agent_workflow.mjs" "$<TARGET_FILE:fyodor>")
+            add_test(NAME application-desktop-tools COMMAND "${FYODOR_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/desktop_tools.mjs")
+            add_test(NAME application-neutrino-help COMMAND "$<TARGET_FILE:fyodor>" neutrino --help)
+            set_tests_properties(application-agent application-neutrino-help PROPERTIES TIMEOUT 120
+                ENVIRONMENT "FYODOR_COMPANION_NODE=${FYODOR_NODE_EXECUTABLE}")
+            set_tests_properties(application-neutrino-help PROPERTIES PASS_REGULAR_EXPRESSION "Usage: fyodor neutrino")
+        endif()
+        add_test(NAME application-sillytavern COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sillytavern.mjs" "$<TARGET_FILE:fyodor-backend>"
+            "${nya_fixtures}/pretraining.trained.gguf")
+        set_tests_properties(application-sillytavern PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=cpu")
+        add_test(NAME application-resource-http COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_http.mjs" "$<TARGET_FILE:fyodor-backend>" "$<TARGET_FILE:fyodor>"
             "${nya_fixtures}/pretraining.trained.gguf")
         set_tests_properties(application-resource-http PROPERTIES TIMEOUT 60 FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=cpu")
-        add_test(NAME application-theme-generated COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/generate-themes.py" --check)
-        add_test(NAME application-tui-workflow COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_workflow.py" "$<TARGET_FILE:fyodor-tui>" "$<TARGET_FILE:fyodor>")
+        add_test(NAME application-tui-workflow COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_workflow.mjs" "$<TARGET_FILE:fyodor-tui>" "$<TARGET_FILE:fyodor>")
         set_tests_properties(application-tui-workflow PROPERTIES TIMEOUT 60)
-        add_test(NAME application-tool-routing COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tool_routing.py" "$<TARGET_FILE:fyodor>")
-        set_tests_properties(application-tool-routing PROPERTIES TIMEOUT 60)
         if(UNIX)
-            add_test(NAME application-tui-posix-pty COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_posix_pty.py" "$<TARGET_FILE:fyodor-tui>" "$<TARGET_FILE:fyodor>")
+            add_executable(fyodor-test-pty tests/tui_pty.c)
+            add_test(NAME application-tui-posix-pty COMMAND "${FYODOR_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_posix_pty.mjs" "$<TARGET_FILE:fyodor-tui>" "$<TARGET_FILE:fyodor>" "$<TARGET_FILE:fyodor-test-pty>")
             set_tests_properties(application-tui-posix-pty PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77)
         endif()
         if(WIN32)
-            add_test(NAME application-tui-console COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_console.py" "$<TARGET_FILE:fyodor-tui>")
+            add_test(NAME application-tui-console COMMAND "${FYODOR_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/tui_console.mjs" "$<TARGET_FILE:fyodor-tui>")
             set_tests_properties(application-tui-console PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
         endif()
-        add_test(NAME application-resource-cli COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_cli.py" "$<TARGET_FILE:fyodor>"
+        add_test(NAME application-resource-cli COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/resource_cli.mjs" "$<TARGET_FILE:fyodor>"
             "${nya_fixtures}/pretraining.trained.gguf")
         set_tests_properties(application-resource-cli PROPERTIES TIMEOUT 120 FIXTURES_REQUIRED trained_model ENVIRONMENT "NYA_COMPUTE=cpu")
-        add_test(NAME application-store-recovery COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/store_recovery.py" "$<TARGET_FILE:fyodor-test-store>")
-        set_tests_properties(application-store-recovery PROPERTIES TIMEOUT 120)
-        add_test(NAME train-stop-workflows COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_stop.py" "$<TARGET_FILE:fyodor-train>")
+        add_test(NAME train-stop-workflows COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_stop.mjs" "$<TARGET_FILE:fyodor-train>")
         set_tests_properties(train-stop-workflows PROPERTIES TIMEOUT 120)
-        add_test(NAME train-unicode-paths COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_paths.py" "$<TARGET_FILE:fyodor-train>")
+        add_test(NAME train-unicode-paths COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_paths.mjs" "$<TARGET_FILE:fyodor-train>")
         set_tests_properties(train-unicode-paths PROPERTIES TIMEOUT 120)
-        add_test(NAME train-evaluation COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_eval.py" "$<TARGET_FILE:fyodor-train>")
+        add_test(NAME train-evaluation COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_eval.mjs" "$<TARGET_FILE:fyodor-train>")
         set_tests_properties(train-evaluation PROPERTIES TIMEOUT 120)
-        add_test(NAME train-qlora-options COMMAND "${Python3_EXECUTABLE}"
-            -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/qlora_options.py")
-        add_test(NAME train-learning-rate-metrics COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_learning_rate.py" "$<TARGET_FILE:fyodor-train>")
-        set_tests_properties(train-learning-rate-metrics PROPERTIES TIMEOUT 120)
         if(NYA_CUDA_AVAILABLE)
             foreach(workflow eval stop)
-                add_test(NAME train-cuda-${workflow} COMMAND "${Python3_EXECUTABLE}"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_${workflow}.py" "$<TARGET_FILE:fyodor-train>" --compute cuda)
+                add_test(NAME train-cuda-${workflow} COMMAND "${FYODOR_NODE_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/train_${workflow}.mjs" "$<TARGET_FILE:fyodor-train>" --compute cuda)
                 set_tests_properties(train-cuda-${workflow} PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
             endforeach()
         endif()
@@ -971,13 +1014,13 @@ if(BUILD_TESTING)
     add_test(NAME tui-state-render COMMAND nya-test-tui "${CMAKE_CURRENT_BINARY_DIR}/tui-test-metrics.csv")
     add_test(NAME tui-snapshot COMMAND fyodor-tui --monitor --snapshot)
     set_tests_properties(tui-state-render tui-snapshot PROPERTIES TIMEOUT 30)
-    if(Python3_Interpreter_FOUND)
-        add_test(NAME tui-monitor-theme-cli COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tui_monitor_cli.py" "$<TARGET_FILE:fyodor-tui>")
+    if(FYODOR_NODE_EXECUTABLE)
+        add_test(NAME tui-monitor-theme-cli COMMAND "${FYODOR_NODE_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tui_monitor_cli.mjs" "$<TARGET_FILE:fyodor-tui>")
         set_tests_properties(tui-monitor-theme-cli PROPERTIES TIMEOUT 60)
         if(UNIX)
-            add_test(NAME tui-monitor-posix-pty COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tui_monitor_pty.py" "$<TARGET_FILE:fyodor-tui>")
+            add_test(NAME tui-monitor-posix-pty COMMAND "${FYODOR_NODE_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tui_monitor_pty.mjs" "$<TARGET_FILE:fyodor-tui>" "$<TARGET_FILE:fyodor-test-pty>")
             set_tests_properties(tui-monitor-posix-pty PROPERTIES TIMEOUT 45)
         endif()
     endif()

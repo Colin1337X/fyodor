@@ -200,6 +200,39 @@ static int checkpoint(void)
     return 0;
 }
 
+static int checkpoint_blocks(void)
+{
+    /* The first tensor spans a 16 KiB block plus one float. These v1
+       reference bytes cover the header, shapes, signed zero and all states. */
+    const unsigned char checksum[] = {0x6b,0xb8,0x16,0x89,0x0a,0x82,0x6f,0x28};
+    nya_train_adamw opt = {0.125f,0.5f,0.75f,0.0625f,0.03125f,2.0f,17};
+    nya_train_parameter *p[] = {nya_train_parameter_create(1,4097,NULL),nya_train_parameter_create(1,1,NULL)};
+    FILE *f = tmpfile();
+    REQUIRE(f && p[0] && p[1]);
+    float *v = nya_train_parameter_data(p[0]), *last = nya_train_parameter_data(p[1]);
+    v[0] = -0.0f; *last = -3.5f;
+    for (size_t i = 1; i <= 4096; ++i) v[i] = (float)i/32.0f;
+    REQUIRE(!nya_train_checkpoint_write(f,&opt,p,2) && ftell(f)==65656);
+    unsigned char actual[8];
+    REQUIRE(!fseek(f,-8,SEEK_END) && fread(actual,1,8,f)==8 && !memcmp(actual,checksum,8));
+    v[0]=0; v[4096]=0; *last=0; opt.step=0;
+    rewind(f);
+    REQUIRE(!nya_train_checkpoint_read(f,&opt,p,2));
+    REQUIRE(signbit(v[0]) && v[4096]==128 && *last==-3.5f && opt.step==17);
+    /* A negative final variance with a matching checksum must fail before
+       any earlier parameter or optimizer field is committed. */
+    const unsigned char invalid[] = {0,0,0x80,0xbf,0x22,0x53,0x87,0x8a,0x0a,0xef,0x21,0x2a};
+    REQUIRE(!fseek(f,-12,SEEK_END) && fwrite(invalid,1,sizeof(invalid),f)==sizeof(invalid));
+    v[4096]=42; *last=9; opt.step=19;
+    rewind(f);
+    REQUIRE(nya_train_checkpoint_read(f,&opt,p,2)!=0);
+    REQUIRE(v[4096]==42 && *last==9 && opt.step==19);
+    rewind(f); v[4096]=NAN;
+    REQUIRE(nya_train_checkpoint_write(f,&opt,p,2)!=0);
+    fclose(f); nya_train_parameter_free(p[0]); nya_train_parameter_free(p[1]);
+    return 0;
+}
+
 static int frozen_matrix(void)
 {
     /* BF16 weights exercise the exact frozen-quantized backward path that LoRA
@@ -530,5 +563,5 @@ static int executor_lifecycle(void)
 int main(void)
 {
     return executor_lifecycle() != 0 || f32_cancellation() != 0 || mapped_gradient_oracle() != 0 || linear_oracle() != 0 || attention_tile_gradients() != 0 || gradients() != 0 || attention_gradients() != 0 || frozen_matrix() != 0 ||
-        lora() != 0 || checkpoint() != 0 || invalid_inputs() != 0;
+        lora() != 0 || checkpoint() != 0 || checkpoint_blocks() != 0 || invalid_inputs() != 0;
 }

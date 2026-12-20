@@ -332,23 +332,34 @@ function Start-FyodorSession {
     Clear-FyodorConversation
     Set-FyodorPhase 'busy' 'Starting'
     try {
-        $python = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\training\venv\Scripts\python.exe'))
-        if (-not [IO.File]::Exists($python)) {
-            $python = $env:FYODOR_TRAIN_PYTHON
-            if ($python -notmatch '^(?:[a-zA-Z]:[\\/]|\\\\)' -or -not [IO.File]::Exists($python)) {
-                throw 'Set FYODOR_TRAIN_PYTHON to the full path of python.exe, then choose Restart.'
+        $node = $env:FYODOR_COMPANION_NODE
+        if (-not $node) {
+            $node = Join-Path $PSScriptRoot 'node.exe'
+            if (-not [IO.File]::Exists($node)) {
+                foreach ($folder in ($env:Path -split ';')) {
+                    if ($folder -notmatch '^[a-zA-Z]:[\\/]') { continue }
+                    $candidate = [IO.Path]::Combine($folder, 'node.exe')
+                    if ([IO.File]::Exists($candidate)) {
+                        $node = $candidate
+                        break
+                    }
+                }
             }
         }
-        $agent = Join-Path $PSScriptRoot 'fyodor_agent.py'
-        if (-not [IO.File]::Exists($agent)) { throw 'fyodor_agent.py is missing beside the companion.' }
-        $parts = @('-I','-B','-u','-X','utf8',$agent,'--desktop','--stdio-ui')
+        if ($node -notmatch '^[a-zA-Z]:[\\/]' -or -not [IO.File]::Exists($node)) {
+            throw 'Set FYODOR_COMPANION_NODE to the full path of node.exe, then choose Restart.'
+        }
+        $agent = Join-Path $PSScriptRoot 'fyodor_agent.mjs'
+        if (-not [IO.File]::Exists($agent)) { throw 'fyodor_agent.mjs is missing beside the companion.' }
+        $parts = @('--',$agent,'--desktop','--stdio-ui')
         $options = [ordered]@{workspace=$Workspace; model=$Model; endpoint=$Endpoint;
                               provider=$Provider; protocol=$Protocol; 'key-env'=$KeyEnv}
         foreach ($key in $options.Keys) {
             if ($options[$key]) { $parts += "--$key=$($options[$key])" }
         }
         $start = [Diagnostics.ProcessStartInfo]::new()
-        $start.FileName = $python
+        $start.FileName = $node
+        $start.EnvironmentVariables.Remove('NODE_OPTIONS')
         $start.Arguments = ($parts | ForEach-Object { ConvertTo-FyodorArgument $_ }) -join ' '
         $start.WorkingDirectory = (Get-Location).ProviderPath
         $start.UseShellExecute = $false
@@ -440,7 +451,7 @@ $window.Add_Closed({
 })
 
 if ($CheckUI) {
-    # Exercise the visual states without showing a window, starting Python,
+    # Exercise the visual states without showing a window, starting Node,
     # contacting a provider, accessing the microphone or sending any input.
     $inputStream = [IO.MemoryStream]::new()
     $outputStream = [IO.StringReader]::new((@(

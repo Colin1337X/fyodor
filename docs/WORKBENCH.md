@@ -9,15 +9,17 @@ Open [the command-line launcher](E:/fyodor-run/workbench/Start-Fyodor-CLI.cmd) o
 .\fyodor.exe help workspace
 .\fyodor.exe --store ../workspace.db --namespace local overview
 .\fyodor.exe tui --store ../workspace.db --namespace local
-.\fyodor.exe train --backends
-.\fyodor.exe train --backend pytorch --capabilities
-.\fyodor.exe train --backend tensorflow --capabilities
+.\fyodor.exe train --capabilities
 .\fyodor.exe agent --help
 .\fyodor.exe neutrino doctor
 .\fyodor.exe monitor --metrics train.csv --snapshot --chart loss
 ```
 
-See [the command guide](../backend/RESOURCE_CLIENT.md), [terminal navigation](../backend/TUI.md), [training monitor](../backend/docs/tui.md) and [training providers](../backend/training/README.md). Store operations use the shared C dispatcher. Top-level tools use fixed paths next to the executable. The launcher passes arguments without a shell.
+See [the command guide](../backend/RESOURCE_CLIENT.md), [terminal navigation](../backend/TUI.md) and [training monitor](../backend/docs/tui.md). Store operations use the shared C dispatcher. Top-level tools use fixed paths next to the executable. The launcher passes arguments without a shell.
+
+## Training
+
+The desktop and `fyodor train` use [Native Fyodor](../backend/training/README.md). Select CPU or CUDA with `--compute`. For [QLoRA](../backend/training/QLORA.md), use `--compute cuda --qlora` with a supported quantized base. The output is a standalone GGUF adapter. To resume, pass the native checkpoint to `--resume` and choose new paths for the output, metrics and next checkpoint. The monitor can read archived CSV logs.
 
 ## Companion and roleplay
 
@@ -46,4 +48,14 @@ The terminal client supports CPU by default and an optional CUDA attention split
 
 ## Local build
 
-Build the ordinary CMake targets `fyodor`, `fyodor-tui`, `fyodor-train`, `fyodor-plan`, `fyodor-bench` and `fyodor-backend`. For the optional training adapters use [setup_training.py](../scripts/setup_training.py) with the directory containing the trainer. The [packaging helper](../scripts/package_workbench.py) also expects this PC's completed [CUDA split](SPLIT_64K.md), [stock control](../integration/llama/stock/README.md) and upstream server distribution. It builds the [terminal chat executable](../integration/llama/chat.cpp) with the Windows GCC kit. Use a new destination for a new set of binaries. Supply `--desktop` with a matching release Tauri executable. The local package is unsigned.
+Build the ordinary CMake targets `fyodor`, `fyodor-tui`, `fyodor-train`, `fyodor-plan`, `fyodor-bench` and `fyodor-backend`. The [packaging helper](../scripts/package_workbench.mjs) also expects this PC's completed [CUDA split](SPLIT_64K.md), [stock control](../integration/llama/stock/README.md) and upstream server distribution. It builds the [terminal chat executable](../integration/llama/chat.cpp) with the Windows GCC kit. Use a new destination for a new set of binaries. Supply `--desktop` with a matching release Tauri executable. The local package is unsigned.
+
+Rebuild the two launchers from this checkout before packaging. The helper rejects older binaries that still expect the retired scripts. Run these commands from the repository root using Node.js 22 or newer.
+
+```powershell
+cmake -S . -B E:/fyodor-run/cuda23 -DNYA_ENABLE_CUDA=ON -DNYA_ENABLE_COMPANIONS=ON
+cmake --build E:/fyodor-run/cuda23 --target fyodor fyodor-tui fyodor-train fyodor-plan fyodor-bench fyodor-backend
+node scripts/package_workbench.mjs --root E:/fyodor-run --out E:/fyodor-run/workbench-new
+```
+
+The optional `agent` and `neutrino` commands use Node.js 22 or newer. The default workbench stages their scripts. Install Node on `PATH` or set `FYODOR_COMPANION_NODE` to its absolute path. For a native-only build, configure CMake with `-DNYA_ENABLE_COMPANIONS=OFF` and pass `--no-companions` when packaging the matching `cuda23` binaries. Training, inference, store access and the terminal UI remain available.

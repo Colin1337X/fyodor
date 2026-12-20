@@ -15,14 +15,17 @@ typedef uint64_t nya_train_indices;
 typedef uint64_t nya_train_optimizer_plan;
 /* Bounded descriptor capacity includes persistent parameters/model bindings
    and both branches of a DPO graph. Byte capacity is still caller-selected. */
-#define NYA_TRAIN_BUFFER_LIMIT 16384
+#define NYA_TRAIN_BUFFER_LIMIT 65536
 typedef struct nya_train_device_stats {
     size_t capacity_bytes, used_bytes, buffers, peak_bytes;
     uint64_t kernel_launches, uploads, downloads, upload_bytes, download_bytes, synchronizations;
     uint64_t scratch_resets;
+    uint64_t frozen_device_bytes, frozen_host_bytes, frozen_streamed_bytes, frozen_gemms;
     int failed;
 } nya_train_device_stats;
 
+/* "cuda" requires exact capacity. "cuda-qlora" treats capacity as a ceiling
+   and reports the actual admitted arena through stats.capacity_bytes. */
 nya_train_device *nya_train_device_create(const char *backend, size_t capacity_bytes);
 void nya_train_device_free(nya_train_device *device);
 const char *nya_train_device_error(const nya_train_device *device);
@@ -32,6 +35,16 @@ int nya_train_device_write(nya_train_device *device, nya_train_buffer buffer, si
 int nya_train_device_read(nya_train_device *device, nya_train_buffer buffer, size_t offset, void *destination, size_t bytes);
 int nya_train_device_zero(nya_train_device *device, nya_train_buffer buffer);
 int nya_train_device_finish(nya_train_device *device);
+
+/* Opt in to mixed-precision QLoRA before registering any immutable matrices.
+   The cache and bounded BLAS/conversion workspace share the device arena.
+   Register embedding tables first with require_resident=1. Other matrices
+   that do not fit are copied to private host RAM and streamed in row tiles.
+   A frozen handle may be used only as W for linear/linear_dx, or as a resident
+   embedding source. The supplied bytes can be released after this call. */
+int nya_train_device_qlora(nya_train_device *device, size_t cache_bytes, size_t max_tokens);
+nya_train_buffer nya_train_device_frozen(nya_train_device *device, const void *host,
+    size_t bytes, int require_resident);
 /* Eight reusable stream-event slots. Marks use unique handles; recording a
    ninth expires the oldest. Elapsed time requires both marks to have completed
    (observe/finish explicitly first), never waits and leaves output unchanged on
@@ -142,6 +155,11 @@ int nya_train_device_loss(nya_train_device *device, nya_train_buffer y, nya_trai
     nya_train_view logits, nya_train_buffer labels, nya_train_buffer mask, nya_train_loss_op operation);
 int nya_train_device_loss_backward(nya_train_device *device, nya_train_buffer dx, nya_train_buffer state,
     nya_train_view logits, nya_train_buffer labels, nya_train_buffer mask, nya_train_buffer dy);
+/* Private packed decoder loss. dy=0 computes a scalar with softcapping.
+   With dy supplied, replaces the owned raw logit buffer with its gradient. */
+int nya_train_device_terminal_loss(nya_train_device *device, nya_train_buffer out, nya_train_buffer state,
+    nya_train_view logits, nya_train_buffer labels, nya_train_buffer mask, nya_train_buffer dy,
+    nya_train_loss_op operation, double terminal_cap);
 /* Stable scalar DPO. Reference log probabilities are finite doubles; beta is
    positive finite F32. State saves one double derivative. Nonfinite margin or
    output is reported through the scalar finite check. Backward accepts either
@@ -226,7 +244,9 @@ int nya_train_device_attention_backward(nya_train_device *device, nya_train_buff
    weights and ordered F32 products/additions for packed weights (Q4_0 interleaves
    low/high nibbles). Gradient operations accumulate each F32-rounded product
    in CPU reduction order into initialized dX/dW, without fused multiply-add.
-   Outputs must not alias inputs. No implicit transfers or fences occur here. */
+   Outputs must not alias inputs. No implicit transfers or fences occur here
+   except in QLoRA mode, where frozen weights use tiled BF16 operands and
+   F32 accumulation. Its trainable adapters use F32 cuBLAS operations. */
 int nya_train_device_linear(nya_train_device *device, nya_train_buffer y, nya_train_buffer w,
     unsigned type, size_t outputs, size_t inputs, nya_train_buffer x, size_t tokens);
 int nya_train_device_linear_dx(nya_train_device *device, nya_train_buffer dx, nya_train_buffer w,

@@ -1,6 +1,6 @@
 # Four-model llama.cpp parity at 65,536 input tokens
 
-**The Fyodor CUDA fork reached baseline parity on this PC. The 30 tok/s target remains unmet.** The baseline check requires five matched continuations and identical speculative commit groups per workload, plus a Fyodor median at least as fast as upstream on each workload. The [audit](../scripts/audit_parity.py) checks the raw driver records, model and binary identities, device placement, activity of the two encoders, timers and process logs.
+**The Fyodor CUDA fork reached baseline parity on this PC. The 30 tok/s target remains unmet.** The baseline check requires five matched continuations and identical speculative commit groups per workload, plus a Fyodor median at least as fast as upstream on each workload. The [audit](../scripts/audit_parity.mjs) checks the raw driver records, model and binary identities, device placement, activity of the two encoders, timers and process logs.
 
 ## Screened results, 18–19 December 2026
 
@@ -61,7 +61,7 @@ The owner selected these four GGUFs. The [input manifest](E:/fyodor-run/parity/i
 | `nomic-embed-text-v2-moe-q8_0.gguf` | One CPU thread, non-causal mean-pooled embeddings |
 
 * Each process loads all four models together. The [auxiliary probe](../integration/llama/parity_aux.h) projects a 480 × 336 RGB test pattern to 70 vectors of width 5,376 and embeds a 19-token query to 768 dimensions. It runs before and after the sequence and once during every decode. Both encoders must overlap each other inside the generation interval and finish before the timer stops. Their outputs must match their own first run at cosine similarity ≥ 0.99999. The encoder calls run independently of the text prompt. These checks cover concurrent requests and repeatability. They do not measure sustained encoder throughput, semantic quality or simultaneous execution of four individual kernels.
-* Each process warms up once on each workload, then runs prose, code and retrieval in order per round. Every attempt clears KV, starts at depth zero and performs a fresh 65,536-token prefill in microbatches of 512. The [held-out inputs](../scripts/prepare_decode_suite.py) include the chat template and special tokens. The preparation tool compares token IDs across three tokenizers. Pretraining overlap is unknown.
+* Each process warms up once on each workload, then runs prose, code and retrieval in order per round. Every attempt clears KV, starts at depth zero and performs a fresh 65,536-token prefill in microbatches of 512. The [held-out inputs](../scripts/prepare_decode_suite.mjs) include the chat template and special tokens. The preparation tool compares token IDs across three tokenizers. Pretraining overlap is unknown.
 * The first target continuation token is selected outside the decode timer. A trial measures the next 512 greedy outputs, ending at logical depth 66,048 with capacity 66,304. The [MTP loop](../integration/llama/mtp_greedy.h) commits only target-verified predictions plus a correction or bonus. It rolls back unused positions. The fixed length includes tokens after a turn boundary. In particular, the retrieval answer ends at generated index 14, counting the untimed token as index zero. Most of that workload's throughput comes from subsequent generation. The lookup score stops at the first boundary.
 * This parity result compares the same MTP algorithm on both builds. The previous [single-model split](SPLIT_64K.md) used target-only decoding. The original stock MTP prose continuation agreed with that earlier run for 112 IDs before diverging. No general equivalence to non-MTP generation or to another 31B checkpoint is established.
 
@@ -91,26 +91,26 @@ $root = 'E:/fyodor-run'
 $models = 'E:/models'
 $p = "$root/parity"
 # Only when preparing a fresh build
-python -B integration/llama/build_parity.py --root $root stock zen fork
-python -B scripts/prepare_parity.py --root $root --models $models --suite "$root/heldout" --out "$p/inputs"
+node integration/llama/build_parity.mjs --root $root stock zen fork
+node scripts/prepare_parity.mjs --root $root --models $models --suite "$root/heldout" --out "$p/inputs"
 ```
 
 Run sequentially on an idle machine. Each output directory must be new. The runner exits with 1 when a measured median fails the 30 tok/s goal, 2 for a run error and 0 for normal completion without a recorded failure. Check the exit code and the results after each run. A shorter diagnostic cannot establish a release pass.
 
 ```powershell
 $run = @('--root', $root, '--models', $models, '--widths', '3')
-python -B scripts/run_parity.py @run --variant stock --out "$p/stock-qpc"
-python -B scripts/run_parity.py @run --variant zen --out "$p/fyodor-qpc" --reference "$p/stock-qpc"
+node scripts/run_parity.mjs @run --variant stock --out "$p/stock-qpc"
+node scripts/run_parity.mjs @run --variant zen --out "$p/fyodor-qpc" --reference "$p/stock-qpc"
 $audit = @('--root', $root, '--models', $models, '--suite', "$root/heldout",
            '--stock', "$p/stock-qpc", '--candidate', "$p/fyodor-qpc")
-python -B scripts/audit_parity.py @audit --out "$p/original.json"
+node scripts/audit_parity.mjs @audit --out "$p/original.json"
 ```
 
 For the observed contention, keep the original [selection file](E:/fyodor-run/parity/selection.json) and the replacement runs with the raw reports. The full audit also rehashes all four GGUFs and staged binaries, re-tokenizes the prompts with the stock vocabulary and checks the first retrieval answer. The audit exits with 1 on a baseline parity miss. The 30 tok/s result is recorded separately.
 
 ```powershell
-python -B scripts/run_parity.py @run --variant stock --trials 2 --out "$p/stock-extra"
-python -B scripts/run_parity.py @run --variant zen --trials 1 --out "$p/fyodor-extra"
-python -B scripts/audit_parity.py @audit --extra-stock "$p/stock-extra" --extra-candidate "$p/fyodor-extra" --selection "$p/selection.json" --out "$p/comparison.json" --original-out "$p/original.json" --desktop "$p/report.json"
-python -B -m unittest discover -s backend/tests -p 'test_*parity.py'
+node scripts/run_parity.mjs @run --variant stock --trials 2 --out "$p/stock-extra"
+node scripts/run_parity.mjs @run --variant zen --trials 1 --out "$p/fyodor-extra"
+node scripts/audit_parity.mjs @audit --extra-stock "$p/stock-extra" --extra-candidate "$p/fyodor-extra" --selection "$p/selection.json" --out "$p/comparison.json" --original-out "$p/original.json" --desktop "$p/report.json"
+node --test backend/tests/test_run_parity.mjs backend/tests/test_audit_parity.mjs
 ```

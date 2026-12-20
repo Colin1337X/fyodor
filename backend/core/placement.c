@@ -221,7 +221,7 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
     }
     h->reserve = reserve_bytes();
     if (p->gpu_layers) {
-        /* Match scripts/split_budget.py. These allowances already include
+        /* Match scripts/split_budget.mjs. These allowances already include
            scratch, metadata, staging and driver headroom for ubatch 512. */
         v->reserve = h->reserve > 2048*MIB ? h->reserve : 2048*MIB;
         if (h->reserve < 1536*MIB) h->reserve = 1536*MIB;

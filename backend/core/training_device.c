@@ -11,17 +11,19 @@ nya_train_device *nya_train_device_create(const char *backend, size_t capacity)
     const nya_train_device_interface *api = NULL;
     if (!backend || !capacity) return NULL;
 #ifdef NYA_ENABLE_CUDA
-    if (!strcmp(backend,"cuda")) api = nya_cuda_training_device();
+    if (!strcmp(backend,"cuda") || !strcmp(backend,"cuda-qlora")) api = nya_cuda_training_device();
 #endif
     if (!api) return NULL;
     nya_train_device *d = calloc(1,sizeof(*d));
     if (!d) return NULL;
-    d->api = api; d->context = api->create(capacity);
+    d->api = api; d->context = api->create(capacity,!strcmp(backend,"cuda-qlora"));
     if (!d->context) { free(d); return NULL; }
     return d;
 }
 void nya_train_device_free(nya_train_device *d)
 { if (d) { d->api->destroy(d->context); free(d); } }
+int nya_train_device_batch(nya_train_device *d, nya_train_batch_stage stage, size_t key)
+{ return d && d->api->batch ? d->api->batch(d->context,stage,key) : 0; }
 const char *nya_train_device_error(const nya_train_device *d)
 { return d ? d->api->error(d->context) : "training device unavailable"; }
 void nya_train_device_get_stats(const nya_train_device *d, nya_train_device_stats *s)
@@ -36,6 +38,11 @@ int nya_train_device_zero(nya_train_device *d, nya_train_buffer b)
 { return d ? d->api->zero(d->context,b) : -1; }
 int nya_train_device_finish(nya_train_device *d)
 { return d ? d->api->finish(d->context) : -1; }
+int nya_train_device_qlora(nya_train_device *d, size_t cache_bytes, size_t max_tokens)
+{ return d ? d->api->qlora(d->context,cache_bytes,max_tokens) : -1; }
+nya_train_buffer nya_train_device_frozen(nya_train_device *d, const void *host,
+    size_t bytes, int require_resident)
+{ return d ? d->api->frozen(d->context,host,bytes,require_resident) : 0; }
 nya_train_mark nya_train_device_mark(nya_train_device *d)
 { return d ? d->api->mark(d->context) : 0; }
 int nya_train_device_elapsed(nya_train_device *d,nya_train_mark begin,nya_train_mark end,double *seconds)
@@ -129,10 +136,17 @@ size_t nya_train_loss_state_bytes(size_t rows)
 { return rows && rows <= (SIZE_MAX-8)/32 ? rows*32+8 : 0; }
 int nya_train_device_loss(nya_train_device *d, nya_train_buffer y, nya_train_buffer state,
     nya_train_view logits, nya_train_buffer labels, nya_train_buffer mask, nya_train_loss_op operation)
-{ return d ? d->api->loss(d->context,y,state,logits,labels,mask,0,(unsigned)operation,0) : -1; }
+{ return d ? d->api->loss(d->context,y,state,logits,labels,mask,0,(unsigned)operation,0,0) : -1; }
 int nya_train_device_loss_backward(nya_train_device *d, nya_train_buffer dx, nya_train_buffer state,
     nya_train_view logits, nya_train_buffer labels, nya_train_buffer mask, nya_train_buffer dy)
-{ return d ? d->api->loss(d->context,dx,state,logits,labels,mask,dy,0,1) : -1; }
+{ return d ? d->api->loss(d->context,dx,state,logits,labels,mask,dy,0,1,0) : -1; }
+int nya_train_device_terminal_loss(nya_train_device *d,nya_train_buffer out,nya_train_buffer state,
+    nya_train_view logits,nya_train_buffer labels,nya_train_buffer mask,nya_train_buffer dy,
+    nya_train_loss_op operation,double cap)
+{
+    if (!d || !(cap>0) || (dy && out!=logits.buffer)) return -1;
+    return d->api->loss(d->context,out,state,logits,labels,mask,dy,(unsigned)operation,dy!=0,cap);
+}
 int nya_train_device_dpo(nya_train_device *d, nya_train_buffer y, nya_train_buffer state,
     nya_train_buffer chosen, nya_train_buffer rejected, double rc, double rr, float beta)
 { return d ? d->api->dpo(d->context,y,0,state,chosen,rejected,0,rc,rr,beta,0) : -1; }

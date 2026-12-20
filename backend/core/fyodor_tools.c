@@ -6,7 +6,9 @@
 #include <stdint.h>
 
 #include "fyodor_process.h"
-#include "train_provider.h"
+#ifndef FYODOR_NO_COMPANIONS
+#include "companion_node.h"
+#endif
 #define installed(path,name) sibling(path,name,1)
 enum tool_id { TUI, PLAN, BENCH, TRAIN, CHAT, SERVE, TOOL_COUNT };
 static const char *const tools[TOOL_COUNT]={
@@ -54,8 +56,10 @@ int fyodor_tools_run(int argc,char **argv)
 {
     if(argc<2) return -1;
     const char *cmd=argv[1];
-    if(!strcmp(cmd,"agent")) return python_companion(argc-1,argv+1,0,"companions/fyodor_agent.py");
-    if(!strcmp(cmd,"neutrino")) return python_companion(argc-1,argv+1,0,"companions/neutrino_fyodor.py");
+#ifndef FYODOR_NO_COMPANIONS
+    if(!strcmp(cmd,"agent")) return node_companion(argc-1,argv+1,"companions/fyodor_agent.mjs");
+    if(!strcmp(cmd,"neutrino")) return node_companion(argc-1,argv+1,"companions/neutrino_fyodor.mjs");
+#endif
     if(strcmp(cmd,"doctor") && strcmp(cmd,"chat") && strcmp(cmd,"tui") && strcmp(cmd,"inspect") &&
        strcmp(cmd,"monitor") && strcmp(cmd,"train") && strcmp(cmd,"bench") && strcmp(cmd,"plan") && strcmp(cmd,"serve")) return -1;
     if(argc==3 && !strcmp(argv[2],"--help")) {

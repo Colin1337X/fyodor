@@ -80,7 +80,7 @@ finding on exercised paths; that does not prove the upstream warning harmless.
   one success and one conflict, then a fresh process verifies revision 2.
 - That process sequence runs for ASCII and UTF-8 Korean/emoji filenames, inside
   a Unicode directory. It tests the C storage API's UTF-8 path behavior, not
-  Windows CLI argument conversion. Python is only the optional test driver.
+  Windows CLI argument conversion. Node.js runs the optional process tests.
 
 The recovery fixture terminates itself with `_Exit(23)`; it does not terminate
 unrelated processes. No GPU benchmark or process-environment modification was

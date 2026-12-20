@@ -1,4 +1,5 @@
-/* Private resident training storage and matrix dispatch; no host tensor cache. */
+/* Private training storage and matrix dispatch. Only explicitly configured
+   QLoRA sessions may keep frozen packed matrices in host RAM. */
 #include "training_device_backend.h"
 #include <stdatomic.h>
 #include <errno.h>
@@ -11,9 +12,35 @@ typedef struct nya_cuda_train_buffer {
     size_t index_count, index_rows, index_groups;
     size_t optimizer_count, optimizer_elements, optimizer_chunks;
     nya_train_buffer *optimizer_inputs;
+    int frozen, transient_optimizer;
+    unsigned char *host;
 } nya_cuda_train_buffer;
+enum { NYA_CT_RECORDS=16 };
+typedef struct nya_ct_record {
+    CUgraphExec executable;
+    size_t start, end, buffers;
+    uint64_t launches;
+} nya_ct_record;
+typedef struct nya_ct_batch_state {
+    int active, preparing, initialized, blas, capture, replay, graphs;
+    size_t zero_from, key;
+    uint64_t first_launch;
+    size_t captures, replays;
+    nya_ct_record records[NYA_CT_RECORDS][2], *record;
+} nya_ct_batch_state;
+typedef struct nya_ct_attention_blas {
+    CUdeviceptr scores;
+    size_t bytes;
+    CUfunction softmax;
+    nya_blas_status (CUDAAPI *batched)(nya_blas_handle, nya_blas_operation, nya_blas_operation,
+        int, int, int, const float *, const float *, int, long long, const float *, int,
+        long long, const float *, float *, int, long long, int);
+} nya_ct_attention_blas;
 typedef struct nya_cuda_train {
     nya_cuda_context *cuda;
+    struct nya_cuda_training_qlora *qlora;
+    nya_ct_batch_state batch;
+    nya_ct_attention_blas attention_blas;
     CUdeviceptr arena;
     CUfunction zero, forward[31], dx[31], dw, check_finite, unary, binary, rms, rms_dx, rms_dw, embedding, embedding_back, rope, attention, attention_prepare, attention_dq, attention_dkv;
     CUfunction loss_rows, loss_reduce, loss_back, dpo, dpo_back;
@@ -26,6 +53,8 @@ typedef struct nya_cuda_train {
     nya_cuda_train_buffer buffers[NYA_TRAIN_BUFFERS];
     nya_train_scope scope;
     size_t scope_bytes, scope_buffers;
+    size_t optimizer_reserve;
+    int qlora_device;
     uint64_t fail_after;
     char error[160];
 } nya_cuda_train;
@@ -49,7 +78,7 @@ static uint64_t nya_ct_id(nya_cuda_train *t)
 static int nya_ct_enter(nya_cuda_train *t)
 {
     if (t->stats.failed) return -1;
-    if (t->cuda->push(t->cuda->context) != CUDA_SUCCESS)
+    if (!t->batch.active && t->cuda->push(t->cuda->context) != CUDA_SUCCESS)
         return nya_ct_error(t,"training context activation failed",1);
     t->error[0] = 0;
     return 0;
@@ -57,7 +86,7 @@ static int nya_ct_enter(nya_cuda_train *t)
 static int nya_ct_leave(nya_cuda_train *t, int result)
 {
     CUcontext previous;
-    if (t->cuda->pop(&previous) != CUDA_SUCCESS)
+    if (!t->batch.active && t->cuda->pop(&previous) != CUDA_SUCCESS)
         return nya_ct_error(t,"training context restoration failed",1);
     return result;
 }
@@ -72,36 +101,67 @@ static int nya_ct_launch(nya_cuda_train *t, CUfunction f, unsigned gx, unsigned 
 {
     if (t->stats.kernel_launches >= t->fail_after)
         return nya_ct_error(t,"injected training launch failure",1);
-    if (t->cuda->launch(f,gx,gy,1,bx,by,1,0,t->cuda->stream,args,NULL) != CUDA_SUCCESS)
+    if (!t->batch.replay && t->cuda->launch(f,gx,gy,1,bx,by,1,0,t->cuda->stream,args,NULL) != CUDA_SUCCESS)
         return nya_ct_error(t,"training kernel launch failed",1);
     ++t->stats.kernel_launches;
     return 0;
 }
-static nya_cuda_train_buffer *nya_ct_find(nya_cuda_train *t, nya_train_buffer id)
+/* IDs increase even when a discarded scratch scope reuses its slots. Binary
+   search avoids scanning thousands of persistent adapter tensors per op. */
+static nya_cuda_train_buffer *nya_ct_lookup(nya_cuda_train *t, nya_train_buffer id)
 {
-    if (id) for (size_t i = 0; i < t->stats.buffers; ++i)
-        if (t->buffers[i].id == id && !t->buffers[i].index_count && !t->buffers[i].optimizer_count) return &t->buffers[i];
+    size_t first=0, end=t->stats.buffers;
+    while (id && first<end) {
+        size_t i=first+(end-first)/2;
+        if (t->buffers[i].id==id) return &t->buffers[i];
+        if (t->buffers[i].id<id) first=i+1;
+        else end=i;
+    }
     return NULL;
 }
+static nya_cuda_train_buffer *nya_ct_source(nya_cuda_train *t, nya_train_buffer id)
+{
+    nya_cuda_train_buffer *b=nya_ct_lookup(t,id);
+    return b && !b->index_count && !b->optimizer_count ? b : NULL;
+}
+static nya_cuda_train_buffer *nya_ct_find(nya_cuda_train *t, nya_train_buffer id)
+{
+    nya_cuda_train_buffer *b=nya_ct_source(t,id);
+    return b && !b->frozen ? b : NULL;
+}
+static void nya_ct_qlora_close(nya_cuda_train *t);
 static void nya_ct_destroy(void *context)
 {
     nya_cuda_train *t = context;
     if (!t) return;
+    if (t->batch.initialized && getenv("NYA_TRAIN_BATCH_TRACE"))
+        fprintf(stderr,"cuda_batch captures=%zu replays=%zu\n",t->batch.captures,t->batch.replays);
     if (t->cuda && t->arena && t->cuda->push(t->cuda->context) == CUDA_SUCCESS) {
         CUcontext previous;
         t->cuda->stream_sync(t->cuda->stream);
+        for (size_t r=0;r<NYA_CT_RECORDS;++r) for (unsigned p=0;p<2;++p) {
+            CUgraphExec exec=t->batch.records[r][p].executable;
+            if (exec) t->cuda->graph_exec_free(exec);
+        }
+        if (t->batch.initialized) nya_blas_close(t->cuda);
+        nya_ct_qlora_close(t);
         for (size_t i=0;i<8;++i) if(t->marks[i]) t->cuda->event_free(t->marks[i]);
         t->cuda->deallocate(t->arena);
         t->cuda->pop(&previous);
     }
     nya_cuda_free(t->cuda);
-    for (size_t i=0;i<t->stats.buffers;++i) free(t->buffers[i].optimizer_inputs);
+    for (size_t i=0;i<t->stats.buffers;++i) {
+        free(t->buffers[i].optimizer_inputs);
+        free(t->buffers[i].host);
+    }
+    free(t->qlora);
     free(t);
 }
-static void *nya_ct_create(size_t capacity)
+static void *nya_ct_create(size_t capacity, int flexible)
 {
     nya_cuda_train *t = calloc(1,sizeof(*t));
     if (!t) return NULL;
+    t->qlora_device=flexible;
     t->fail_after = UINT64_MAX;
     const char *fault = getenv("NYA_TRAIN_DEVICE_FAIL_LAUNCH_AFTER");
     if (fault) {
@@ -112,6 +172,9 @@ static void *nya_ct_create(size_t capacity)
         t->fail_after = value;
     }
     t->cuda = nya_cuda_create_for(1);
+    const size_t mib=1024u*1024u;
+    if (flexible && t->cuda && capacity>t->cuda->cache_limit)
+        capacity=(t->cuda->cache_limit/mib)*mib;
     if (!t->cuda || !capacity || capacity > t->cuda->cache_limit) goto fail;
     if (nya_ct_enter(t)) goto fail;
     int result = -1;
@@ -148,8 +211,13 @@ static void *nya_ct_create(size_t capacity)
         t->cuda->function_get(&t->attention_dq,t->cuda->module,"nya_train_attention_dq") != CUDA_SUCCESS ||
         t->cuda->function_get(&t->attention_dkv,t->cuda->module,"nya_train_attention_dkv") != CUDA_SUCCESS ||
         t->cuda->function_get(&t->rope,t->cuda->module,"nya_train_rope") != CUDA_SUCCESS ||
-        t->cuda->function_get(&t->dw,t->cuda->module,"nya_train_dw") != CUDA_SUCCESS ||
-        t->cuda->allocate(&t->arena,capacity) != CUDA_SUCCESS) goto done;
+        t->cuda->function_get(&t->dw,t->cuda->module,"nya_train_dw") != CUDA_SUCCESS) goto done;
+    for (;;) {
+        CUresult status=t->cuda->allocate(&t->arena,capacity);
+        if (status==CUDA_SUCCESS) break;
+        if (!flexible || status!=CUDA_ERROR_OUT_OF_MEMORY || capacity<=256*mib) goto done;
+        capacity-=256*mib;
+    }
     for (size_t i=0;i<8;++i) if(t->cuda->event_create(&t->marks[i],0)!=CUDA_SUCCESS) goto done;
     t->stats.capacity_bytes = capacity;
     result = 0;
@@ -168,9 +236,19 @@ static int nya_ct_zero_buffer(nya_cuda_train *t, nya_cuda_train_buffer *b)
 {
     unsigned long long bytes = b->bytes;
     void *args[] = {&b->memory,&bytes};
-    size_t blocks = b->bytes/256 + (b->bytes%256 != 0);
+    size_t blocks = b->bytes/4096 + (b->bytes%4096 != 0);
     if (blocks > (size_t)t->cuda->grid_limit) return nya_ct_error(t,"training zero grid too large",0);
     return nya_ct_launch(t,t->zero,(unsigned)blocks,1,256,1,args);
+}
+#include "training_batch.inc"
+/* Persistent QLoRA plans reserve space for the largest single AdamW update.
+   A graph may borrow that space until scratch_end. Persistent allocations
+   must always leave room for the F32 stage, including its alignment. */
+static size_t nya_ct_alloc_limit(const nya_cuda_train *t)
+{
+    if (t->scope || !t->optimizer_reserve) return t->stats.capacity_bytes;
+    if (t->optimizer_reserve>t->stats.capacity_bytes) return 0;
+    return (t->stats.capacity_bytes-t->optimizer_reserve)&~(size_t)3;
 }
 static nya_train_buffer nya_ct_alloc(void *context, size_t bytes)
 {
@@ -180,8 +258,8 @@ static nya_train_buffer nya_ct_alloc(void *context, size_t bytes)
     if (!bytes || used > SIZE_MAX-255 || t->stats.buffers == NYA_TRAIN_BUFFERS) {
         nya_ct_error(t,"invalid training allocation",0); return 0;
     }
-    size_t offset = (used+255)&~(size_t)255;
-    if (offset > t->stats.capacity_bytes || bytes > t->stats.capacity_bytes-offset ||
+    size_t offset = (used+255)&~(size_t)255, limit=nya_ct_alloc_limit(t);
+    if (offset > limit || bytes > limit-offset ||
         bytes/256+(bytes%256 != 0) > (size_t)t->cuda->grid_limit) {
         nya_ct_error(t,"training arena budget exceeded",0); return 0;
     }
@@ -189,7 +267,7 @@ static nya_train_buffer nya_ct_alloc(void *context, size_t bytes)
     if (!id) return 0;
     if (nya_ct_enter(t)) return 0;
     nya_cuda_train_buffer b = {.id=id,.memory=t->arena+offset,.bytes=bytes};
-    int result = nya_ct_zero_buffer(t,&b);
+    int result = t->batch.preparing ? 0 : nya_ct_zero_buffer(t,&b);
     if (nya_ct_leave(t,result)) return 0;
     t->buffers[t->stats.buffers++] = b;
     t->stats.used_bytes = offset+bytes;
@@ -233,7 +311,8 @@ static int nya_ct_transfer(void *context, nya_train_buffer id, size_t offset, vo
     if (!b || !host || !bytes || offset > b->bytes || bytes > b->bytes-offset)
         return nya_ct_error(t,"invalid training transfer",0);
     if (nya_ct_enter(t)) return -1;
-    int result = nya_ct_sync(t,t->cuda->stream);
+    int result = nya_ct_batch_flush(t);
+    if (!result) result=nya_ct_sync(t,t->cuda->stream);
     if (!result) {
         CUresult copied = upload ? t->cuda->upload(b->memory+offset,host,bytes) :
             t->cuda->download(host,b->memory+offset,bytes);
@@ -245,6 +324,8 @@ static int nya_ct_transfer(void *context, nya_train_buffer id, size_t offset, vo
     }
     return nya_ct_leave(t,result);
 }
+#include "training_qlora.inc"
+
 static nya_train_indices nya_ct_indices(void *context, const nya_train_index_pack *pack)
 {
     nya_cuda_train *t=context;
@@ -264,10 +345,9 @@ static int nya_ct_embedding(void *context, nya_train_buffer out, nya_train_buffe
 {
     nya_cuda_train *t=context;
     if (t->stats.failed) return -1;
-    nya_cuda_train_buffer *dst=nya_ct_find(t,out), *src=nya_ct_find(t,source), *map=NULL;
-    if (indices) for (size_t k=0;k<t->stats.buffers;++k)
-        if (t->buffers[k].id==indices && t->buffers[k].index_count) { map=&t->buffers[k]; break; }
-    if (!dst || !src || !map || out==source || !columns || (backward!=0 && backward!=1))
+    nya_cuda_train_buffer *dst=nya_ct_find(t,out), *map=nya_ct_lookup(t,indices);
+    nya_cuda_train_buffer *src=backward?nya_ct_find(t,source):nya_ct_source(t,source);
+    if (!dst || !src || !src->memory || !map || !map->index_count || out==source || !columns || (backward!=0 && backward!=1))
         return nya_ct_error(t,"invalid training embedding descriptor",0);
     size_t block=1, unit=4;
     switch (type) {
@@ -392,7 +472,11 @@ static int nya_ct_attention(void *context, nya_train_buffer out_q, nya_train_buf
     double scale=desc.scale;
     if (nya_ct_enter(t)) return -1;
     int result=0;
-    if (!backward) {
+    if (nya_ct_fast_attention(t,desc)) {
+        result=nya_ct_batched_attention(t,desc,q->memory,k->memory,v->memory,gp,saved->memory,
+            oq,outputs[1]?outputs[1]->memory:0,outputs[2]?outputs[2]->memory:0,
+            gradient?gradient->memory:0,backward);
+    } else if (!backward) {
         void *args[]={&q->memory,&k->memory,&v->memory,&gp,&oq,&saved->memory,&tokens,&heads,&kv_heads,&dimension,&window,&scale};
         result=nya_ct_launch(t,t->attention,(unsigned)(n*h),1,256,1,args);
     } else {
@@ -519,7 +603,8 @@ static int nya_ct_rms_norm(void *context, nya_train_buffer out, nya_train_buffer
     return nya_ct_leave(t,result);
 }
 static int nya_ct_loss(void *context, nya_train_buffer out, nya_train_buffer state, nya_train_view x,
-    nya_train_buffer labels, nya_train_buffer mask, nya_train_buffer dy, unsigned operation, int backward)
+    nya_train_buffer labels, nya_train_buffer mask, nya_train_buffer dy, unsigned operation, int backward,
+    double terminal_cap)
 {
     nya_cuda_train *t=context;
     if (t->stats.failed) return -1;
@@ -529,7 +614,8 @@ static int nya_ct_loss(void *context, nya_train_buffer out, nya_train_buffer sta
     if (!a || !s || !o || !l || !bytes || s->bytes<bytes || l->bytes/4<x.rows ||
         (mask && (!m || m->bytes<x.rows)) || operation>NYA_TRAIN_LOSS_LOGPROB ||
         (backward!=0 && backward!=1) || state==x.buffer || state==labels || state==mask || state==dy ||
-        out==state || out==x.buffer || out==labels || out==mask || out==dy ||
+        !isfinite(terminal_cap) || terminal_cap<0 ||
+        out==state || ((out==x.buffer)!=(backward && terminal_cap>0)) || out==labels || out==mask || out==dy ||
         o->bytes/4<(backward?count:1) || (backward ? (!g || g->bytes<4) : dy!=0))
         return nya_ct_error(t,"invalid training loss descriptor",0);
     if (x.rows>(size_t)t->cuda->grid_limit) return nya_ct_error(t,"training loss grid too large",0);
@@ -538,14 +624,14 @@ static int nya_ct_loss(void *context, nya_train_buffer out, nya_train_buffer sta
     if (nya_ct_enter(t)) return -1;
     int result;
     if (!backward) {
-        void *args[]={&a->memory,&l->memory,&mp,&s->memory,&columns};
+        void *args[]={&a->memory,&l->memory,&mp,&s->memory,&columns,&terminal_cap};
         result=nya_ct_launch(t,t->loss_rows,(unsigned)rows,1,256,1,args);
         if (!result) {
             void *reduce[]={&s->memory,&o->memory,&rows,&operation};
             result=nya_ct_launch(t,t->loss_reduce,1,1,1,1,reduce);
         }
     } else {
-        void *args[]={&a->memory,&l->memory,&s->memory,&g->memory,&o->memory,&rows,&columns};
+        void *args[]={&a->memory,&l->memory,&s->memory,&g->memory,&o->memory,&rows,&columns,&terminal_cap};
         result=nya_ct_launch(t,t->loss_back,(unsigned)rows,1,256,1,args);
     }
     return nya_ct_leave(t,result);
@@ -625,13 +711,20 @@ static nya_train_optimizer_plan nya_ct_adamw_plan(void *context, const nya_train
             start+=2048;
         }
     }
-    nya_train_buffer id=nya_ct_alloc(t,bytes);
+    /* The size helper already checked metadata + 3 * total floats. Scratch
+       plans retain private stages, as do all ordinary CUDA plans. */
+    size_t stage=t->qlora_device && !t->scope ? total*12 : 0;
+    size_t old_reserve=t->optimizer_reserve;
+    if (stage>old_reserve) t->optimizer_reserve=stage;
+    nya_train_buffer id=nya_ct_alloc(t,bytes-stage);
     if (!id || nya_ct_transfer(t,id,0,metadata,metadata_bytes,1)) {
+        t->optimizer_reserve=old_reserve;
         free(metadata); free(inputs); return 0;
     }
     free(metadata);
     nya_cuda_train_buffer *b=nya_ct_find(t,id);
     b->optimizer_count=count; b->optimizer_elements=total; b->optimizer_chunks=chunks; b->optimizer_inputs=inputs;
+    b->transient_optimizer=stage!=0;
     return id;
 }
 static int nya_ct_adamw(void *context, nya_train_optimizer_plan plan, nya_train_adamw_config config,
@@ -639,10 +732,8 @@ static int nya_ct_adamw(void *context, nya_train_optimizer_plan plan, nya_train_
 {
     nya_cuda_train *t=context;
     if (t->stats.failed) return -1;
-    nya_cuda_train_buffer *p=NULL,*s=nya_ct_find(t,step),*f=nya_ct_find(t,status),*n=nya_ct_find(t,norm);
-    if (plan) for (size_t i=0;i<t->stats.buffers;++i)
-        if (t->buffers[i].id==plan && t->buffers[i].optimizer_count) { p=&t->buffers[i]; break; }
-    if (!p || !s || s->bytes<8 || !f || f->bytes<4 || !n || n->bytes<8 || !tag ||
+    nya_cuda_train_buffer *p=nya_ct_lookup(t,plan),*s=nya_ct_find(t,step),*f=nya_ct_find(t,status),*n=nya_ct_find(t,norm);
+    if (!p || !p->optimizer_count || !s || s->bytes<8 || !f || f->bytes<4 || !n || n->bytes<8 || !tag ||
         step==status || step==norm || status==norm ||
         !isfinite(config.learning_rate) || config.learning_rate<=0 ||
         !isfinite(config.beta1) || config.beta1<0 || config.beta1>=1 ||
@@ -657,6 +748,19 @@ static int nya_ct_adamw(void *context, nya_train_optimizer_plan plan, nya_train_
     unsigned long long count=p->optimizer_count,chunks=p->optimizer_chunks,total=p->optimizer_elements;
     CUdeviceptr mapping=p->memory+count*48,partials=mapping+chunks*16;
     CUdeviceptr scalar=partials+chunks*8,next=scalar+32;
+    size_t stage_peak=0;
+    if (p->transient_optimizer) {
+        /* One stream orders prior graph reads, stage, conditional commit and
+           later graph writes. On success every staged element is overwritten;
+           on rejection commit reads none. No allocation, zeroing or fence.
+           Reject a direct device call if live scratch occupies the tail. */
+        size_t bytes=p->optimizer_elements*12, used=t->stats.used_bytes;
+        if (bytes>t->stats.capacity_bytes || used>((t->stats.capacity_bytes-bytes)&~(size_t)3))
+            return nya_ct_error(t,"live scratch overlaps QLoRA AdamW staging",0);
+        size_t offset=(used+3)&~(size_t)3;
+        next=t->arena+offset;
+        stage_peak=offset+bytes;
+    }
     double lr=config.learning_rate,b1=config.beta1,b2=config.beta2,eps=config.epsilon,wd=config.weight_decay,limit=config.max_grad_norm;
     if (nya_ct_enter(t)) return -1;
     void *norm_args[]={&p->memory,&mapping,&partials,&f->memory,&tag};
@@ -668,6 +772,7 @@ static int nya_ct_adamw(void *context, nya_train_optimizer_plan plan, nya_train_
     if (!result) {
         void *args[]={&p->memory,&mapping,&scalar,&next,&f->memory,&total,&lr,&b1,&b2,&eps,&wd,&tag};
         result=nya_ct_launch(t,t->adamw_stage,(unsigned)chunks,1,256,1,args);
+        if (!result && stage_peak>t->stats.peak_bytes) t->stats.peak_bytes=stage_peak;
     }
     if (!result) {
         void *args[]={&p->memory,&mapping,&next,&f->memory,&total};
@@ -684,7 +789,8 @@ static int nya_ct_matrix(void *context, nya_train_buffer destination, nya_train_
 {
     nya_cuda_train *t = context;
     if (t->stats.failed) return -1;
-    nya_cuda_train_buffer *dst = nya_ct_find(t,destination), *aa = nya_ct_find(t,a), *bb = nya_ct_find(t,b);
+    nya_cuda_train_buffer *dst = nya_ct_find(t,destination), *bb = nya_ct_find(t,b);
+    nya_cuda_train_buffer *aa = operation == 2 ? nya_ct_find(t,a) : nya_ct_source(t,a);
     if (!dst || !aa || !bb || destination == a || destination == b || !outputs || !inputs || !tokens ||
         outputs > UINT_MAX-63u || inputs > UINT_MAX-63u || tokens > UINT_MAX-63u || operation > 2)
         return nya_ct_error(t,"invalid training matrix descriptor",0);
@@ -708,6 +814,17 @@ static int nya_ct_matrix(void *context, nya_train_buffer destination, nya_train_
     size_t need_a = operation == 2 ? xbytes : wbytes, need_b = operation == 0 ? xbytes : ybytes;
     if (dst->bytes < need_dst || aa->bytes < need_a || bb->bytes < need_b)
         return nya_ct_error(t,"training matrix buffer too small",0);
+    if ((t->qlora && (aa->frozen || type==0)) ||
+        (t->batch.blas && !type && inputs<=INT_MAX && outputs<=INT_MAX && tokens<=INT_MAX)) {
+        if (t->qlora && (inputs>INT_MAX || outputs>INT_MAX || tokens>t->qlora->max_tokens ||
+            (aa->frozen && aa->bytes!=wbytes)))
+            return nya_ct_error(t,"invalid QLoRA matrix geometry",0);
+        if (nya_ct_enter(t)) return -1;
+        int result=aa->frozen ?
+            nya_ct_frozen_gemm(t,dst->memory,aa,bb->memory,type,row_bytes,outputs,inputs,tokens,operation) :
+            nya_ct_fp32_gemm(t,dst->memory,aa->memory,bb->memory,(int)outputs,(int)inputs,(int)tokens,operation);
+        return nya_ct_leave(t,result);
+    }
     unsigned tile = 32;
     size_t gx = ((operation == 0 ? outputs : inputs)+tile-1)/tile;
     size_t gy = ((operation == 2 ? outputs : tokens)+tile-1)/tile;
@@ -780,6 +897,7 @@ const nya_train_device_interface *nya_cuda_training_device(void)
     static const nya_train_device_interface api = {nya_ct_create,nya_ct_destroy,nya_ct_get_error,nya_ct_stats,
         nya_ct_alloc,nya_ct_transfer,nya_ct_zero,nya_ct_finish,nya_ct_matrix,
         nya_ct_scratch_begin,nya_ct_scratch_end,nya_ct_check_finite,nya_ct_unary,nya_ct_binary,nya_ct_rms_norm,
-        nya_ct_indices,nya_ct_embedding,nya_ct_rope,nya_ct_attention,nya_ct_loss,nya_ct_dpo,nya_ct_adamw_plan,nya_ct_adamw,nya_ct_slice,nya_ct_mark,nya_ct_elapsed};
+        nya_ct_indices,nya_ct_embedding,nya_ct_rope,nya_ct_attention,nya_ct_loss,nya_ct_dpo,nya_ct_adamw_plan,nya_ct_adamw,nya_ct_slice,nya_ct_mark,nya_ct_elapsed,
+        nya_ct_qlora,nya_ct_frozen,nya_ct_batch};
     return &api;
 }

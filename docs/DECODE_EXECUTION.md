@@ -20,25 +20,27 @@ npm run desktop:dev
 
 ## Run the experiment
 
-From the repository root, the [bootstrap](../scripts/bootstrap_decode.py) builds the current native tree and pinned matched pair. To reuse the verified local builds skip bootstrap. New run directories have unique names under the selected root. Specify `--out` for a new, unused folder. Use `--suite` with either the prepared folder below or independently supplied UTF-8 bodies. The builder refuses to overwrite an existing suite.
+Use Node.js 22 or newer. The vocabulary adapter compiles on first use with `gcc` or the compiler named by `CC`. It reads the pinned stock headers and shared library. On Windows the process sampler also uses this compiler. The tools cache these executables under `.tools`.
+
+From the repository root, the [bootstrap](../scripts/bootstrap_decode.mjs) builds the current native tree and pinned matched pair. To reuse the verified local builds skip bootstrap. New run directories have unique names under the selected root. Specify `--out` for a new, unused folder. Use `--suite` with either the prepared folder below or independently supplied UTF-8 bodies. The builder refuses to overwrite an existing suite.
 
 ```powershell
 $root = 'E:/fyodor-run'
 $model = 'E:/models/Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf'
-python -B scripts/bootstrap_decode.py --root $root --cuda --jobs 3
-python -B scripts/qualify_decode.py fixture --root $root --model .tools/tinyllama-q4_k_m.gguf --threads 2 --page 32 --cuda --ffn-layers 4
+node scripts/bootstrap_decode.mjs --root $root --cuda --jobs 3
+node scripts/qualify_decode.mjs fixture --root $root --model .tools/tinyllama-q4_k_m.gguf --threads 2 --page 32 --cuda --ffn-layers 4
 # Run this once on a new checkout. The suite is already prepared on this machine.
-python -B scripts/prepare_decode_suite.py --root $root --model $model
-python -B scripts/qualify_decode.py hardware --root $root --model $model --suite E:/fyodor-run/heldout --threads 2 --page 32 --cuda
+node scripts/prepare_decode_suite.mjs --root $root --model $model
+node scripts/qualify_decode.mjs hardware --root $root --model $model --suite E:/fyodor-run/heldout --threads 2 --page 32 --cuda
 ```
 
 `results.json` contains hardware, plans, binary and input hashes, attempts and summaries. `manifest.json` freezes settings and input hashes before inference. Once trials start, `attempts.jsonl` records each attempt including errors and warmups. `RESULTS.md` and `report.json` are readable and desktop-sized summaries. Exit 0 means the requested trials were valid. Exit 1 indicates invalid trials. Exit 2 indicates a blocker. None of these process codes certifies a release pass.
 
-The [suite builder](../scripts/prepare_decode_suite.py) uses disjoint excerpts from the pinned stock Git objects. Technical prose comes from documentation, code from C++ source, and retrieval from separate tool and example documentation. Each retrieval case embeds a unique lookup at token 51, 16,384 or 58,982 respectively. These inputs were withheld from optimization. Their overlap with pretraining data is unknown. Two builds produced byte-identical bodies. [Nine input hashes](../backend/benchmarks/paged-decode/suite.json) matched across the three tokenizers. Only checksums, counts and lookup positions are retained in the repo.
+The [suite builder](../scripts/prepare_decode_suite.mjs) uses disjoint excerpts from the pinned stock Git objects. Technical prose comes from documentation, code from C++ source, and retrieval from separate tool and example documentation. Each retrieval case embeds a unique lookup at token 51, 16,384 or 58,982 respectively. These inputs were withheld from optimization. Their overlap with pretraining data is unknown. Two builds produced byte-identical bodies. [Nine input hashes](../backend/benchmarks/paged-decode/suite.json) matched across the three tokenizers. Only checksums, counts and lookup positions are retained in the repo.
 
 A custom suite uses `{prose,code,retrieval}-{512,32768,65536}.txt`. Each file contains only the user body. The runner wraps it with `<|turn>user\n` and `<turn|>\n<|turn>model\n`, then uses the pinned tokenizer with special tokens and BOS enabled. Every driver must reproduce the exact IDs. A diversity filter rejects obvious repeated filler. This check cannot establish provenance or task quality.
 
-The [runner](../scripts/qualify_decode.py) uses one active sequence and no prefix reuse. All engines consume the same IDs with greedy argmax and lowest-ID tie breaking. One warmup and five measured rounds per workload and configuration use 512 committed continuations after sampling the first token outside the timer. EOS is retained for the fixed-length trial. The driver checks logical depth, reserves another 32 positions, synchronizes after prefill and final decode, and counts wall time including sampling. It records prefill, first token, handoff, per-step gaps, peak process RSS, page faults and selected device allocations. These process counters include soft faults and do not establish swap-free operation. Desktop delivery gaps are measured separately. Same-precision output hashes must match stock or the native F32 control. An invalid attempt stays in the report. The runner can report FAIL on invalid trials or a primary FP16 median below 30. Even a high median stays UNVERIFIED pending independent quality and stable-fit verification. Fixture mode uses three tiny public prompts, six timed steps and one round. It cannot certify a release.
+The [runner](../scripts/qualify_decode.mjs) uses one active sequence and no prefix reuse. All engines consume the same IDs with greedy argmax and lowest-ID tie breaking. One warmup and five measured rounds per workload and configuration use 512 committed continuations after sampling the first token outside the timer. EOS is retained for the fixed-length trial. The driver checks logical depth, reserves another 32 positions, synchronizes after prefill and final decode, and counts wall time including sampling. It records prefill, first token, handoff, per-step gaps, peak process RSS, page faults and selected device allocations. These process counters include soft faults and do not establish swap-free operation. Desktop delivery gaps are measured separately. Same-precision output hashes must match stock or the native F32 control. An invalid attempt stays in the report. The runner can report FAIL on invalid trials or a primary FP16 median below 30. Even a high median stays UNVERIFIED pending independent quality and stable-fit verification. Fixture mode uses three tiny public prompts, six timed steps and one round. It cannot certify a release.
 
 ## Revision and architecture map
 
@@ -105,11 +107,11 @@ cmake -S . -B build-qualification-c23 -G "MinGW Makefiles" -DNYA_C_STANDARD=23 -
 cmake --build build-qualification-c23 --parallel 3
 ctest --test-dir build-qualification-c23 --output-on-failure
 cmake --build build-qualification-c23 --target verify-without-cuda verify-without-cutlass
-python -B backend/tests/test_qualify_decode.py
-python -B integration/llama/test_pair.py --root E:/fyodor-run
+node backend/tests/test_qualify_decode.mjs
+node integration/llama/test_pair.mjs --root E:/fyodor-run
 $env:FYODOR_LLAMA_LIBRARY = 'E:\fyodor-run\fork\bin\libllama.dll'
 $env:FYODOR_LLAMA_PAGE_SIZE = '32'
-python -B backend/tests/stream_http.py E:/fyodor-run/c23/fyodor-backend.exe .tools/tinyllama-q4_k_m.gguf llama-fyodor
+node backend/tests/stream_http.mjs E:/fyodor-run/c23/fyodor-backend.exe .tools/tinyllama-q4_k_m.gguf llama-fyodor
 $env:FYODOR_QA_PREFLIGHT = 'E:/fyodor-run/hardware-final/report.json'
 $env:FYODOR_QA_MATCHED = 'E:/fyodor-run/thread-2/report.json'
 node frontend/tests/native-browser.mjs E:/fyodor-run/packaging/unpacked-final/backend/fyodor-backend.exe .tools/tinyllama-q4_k_m.gguf

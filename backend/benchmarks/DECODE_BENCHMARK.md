@@ -1,6 +1,6 @@
 # Normal-speed Gemma decode comparison
 
-`scripts/decode_benchmark.py` measures the Gemma 4 12B Moon prompt with 25 and
+`scripts/decode_benchmark.mjs` measures the Gemma 4 12B Moon prompt with 25 and
 8,205 input tokens. Each case requests 32 greedy outputs. The decode interval
 includes the first token selected from prefill logits and excludes model load
 and prefill. The 32-output generation comparison has a different workload from
@@ -8,15 +8,17 @@ the fixed-forward decode scorecard.
 
 ## Run from the repository root
 
-Use Python 3.11 or newer, Windows QPC and PDH, the pinned Gemma target and MTP
+Use Node.js 22 or newer for both `run` and `report`. Capturing a new run also
+requires Windows QPC and PDH, `nvidia-smi`, the pinned Gemma target and MTP
 draft under `E:/models`, and the existing CUDA generation executables. The
+telemetry helper builds on demand with MinGW GCC from `PATH` or `CC`. The
 reference uses the pinned llama.cpp b10809 C harness and CUDA libraries under
 `.tools/llama-b10809-cuda`, F32 KV, flash attention off, batch 512, and six CPU
 threads. Its verified build manifest and CPU tokenizer parity evidence live
 under `backend/benchmarks/aligned-prefix-runtime-20261114`.
 
 ```powershell
-python -B scripts/decode_benchmark.py run `
+node scripts/decode_benchmark.mjs run `
   --fyodor build-cuda/model-attention-query-cache-v2-20261115/generation-c17.exe `
   --fyodor-build backend/benchmarks/model-attention-query-cache-20261115/build.json `
   --settings C:/Users/Colin/fyodor/saved-results/normal-benchmark-20261115132519/results.json
@@ -54,9 +56,9 @@ report records `accepted_benchmark: false` because fixed-forward scorecard
 acceptance uses its own evidence and workload.
 
 ```powershell
-python -B scripts/decode_benchmark.py report C:/path/to/saved-results/decode-RUN
-python -B scripts/decode_benchmark.py report C:/Users/Colin/fyodor/saved-results/normal-benchmark-20261115132519/results.json
-python -B -m unittest discover -s backend/tests -p test_decode_benchmark.py
+node scripts/decode_benchmark.mjs report C:/path/to/saved-results/decode-RUN
+node scripts/decode_benchmark.mjs report saved-results/normal-benchmark-20261115132519/results.json
+node --test backend/tests/test_decode_benchmark.mjs scripts/tests/decode_monitor.test.mjs
 ```
 
 The archive report recomputes historical native rates from the saved cases.

@@ -10,14 +10,14 @@ Fyodor builds its own `nya` runtime without llama.cpp. The opt-in experiment com
 
 ## Build and verify
 
-Run from the Fyodor root with Git, Python 3.11+, GCC and G++, and CMake 3.25+. The local Windows build uses w64devkit GCC 16.2. First use needs network access to GitHub for source. Reuse the same root on subsequent runs. If the default control location is occupied by another revision, supply a new `--control` path under the local worktrees directory.
+Run from the Fyodor root with Git, Node.js 22+, GCC and G++, and CMake 3.25+. The local Windows build uses w64devkit GCC 16.2. First use needs network access to GitHub for source. Reuse the same root on subsequent runs. If the default control location is occupied by another revision, supply a new `--control` path under the local worktrees directory.
 
 ```powershell
 $root = 'E:/fyodor-run'
-python -B scripts/bootstrap_decode.py --root $root --jobs 3
-python -B scripts/bootstrap_decode.py --root $root --check
-python -B integration/llama/test_pair.py --root $root
-python -B scripts/qualify_decode.py fixture --root $root --model .tools/tinyllama-q4_k_m.gguf --threads 2
+node scripts/bootstrap_decode.mjs --root $root --jobs 3
+node scripts/bootstrap_decode.mjs --root $root --check
+node integration/llama/test_pair.mjs --root $root
+node scripts/qualify_decode.mjs fixture --root $root --model .tools/tinyllama-q4_k_m.gguf --threads 2
 ```
 
 The first command prepares the source pair and writes `integration.json` with C source hashes, compiler and flags. `--check` verifies existing trees without applying the patch. The pair tests run upstream quantization, RoPE and GGUF tests against the two release libraries. The fixture invokes both libraries through the same C driver and checks the active kernel. Supply a local TinyLlama Q4_K_M file. It is never fetched by the scripts.

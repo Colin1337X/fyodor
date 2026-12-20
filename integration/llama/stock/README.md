@@ -6,12 +6,12 @@ The stock and fork trees must have the same unmodified GGML subtree. The tree ID
 
 ## Reproduce the control
 
-Use PowerShell 7, Python 3.11+, Visual Studio 2022 Community with MSVC 14.44.35207 and Windows SDK 10.0.18362.0. Prepare the [source pair](../README.md) and [matching CUDA backend](../CUDA-WINDOWS.md) first. `integration.json` at the root provides the control and fork paths. The build expects Ninja under `cuda-fork-build/tools` and the shared import libraries and DLLs under `cuda-fork-build/build`. Local CMake is at `.tools/cmake/cmake/data/bin/cmake.exe`.
+Use PowerShell 7, Node.js 22+, Visual Studio 2022 Community with MSVC 14.44.35207 and Windows SDK 10.0.18362.0. Prepare the [source pair](../README.md) and [matching CUDA backend](../CUDA-WINDOWS.md) first. `integration.json` at the root provides the control and fork paths. The build expects Ninja under `cuda-fork-build/tools` and the shared import libraries and DLLs under `cuda-fork-build/build`. Local CMake is at `.tools/cmake/cmake/data/bin/cmake.exe`.
 
 ```powershell
 $root = 'E:/fyodor-run'
 pwsh -NoProfile -File integration/llama/stock/build.ps1 -Root $root -WithCommon
-python -B integration/llama/build_parity.py --root $root stock
+node integration/llama/build_parity.mjs --root $root stock
 ```
 
 The first command requires a fresh output directory. The default output is `$root/cuda-stock-build`, which already exists on this PC. Use `-Output E:/fyodor-run/cuda-stock-rebuild` for an independent verification. The parity builder uses the default path. Use `-WithCommon` to build the optional common utility DLL as well.
@@ -20,10 +20,10 @@ The repository script consolidates the staged configure, build, dependency copy 
 
 ## ABI and binary identity
 
-The [PE verifier](verify.py) checks all local imports against exported names, verifies the shared dependency hashes, and rejects Fyodor symbols in the stock DLL. It needs `dumpbin.exe` on the compiler path. Run it through the build script or from a Visual Studio developer PowerShell.
+The [PE verifier](verify.mjs) checks all local imports against exported names, verifies the shared dependency hashes, and rejects Fyodor symbols in the stock DLL. It needs `dumpbin.exe` on the compiler path. Run it through the build script or from a Visual Studio developer PowerShell.
 
 ```powershell
-python -B integration/llama/stock/verify.py --root E:/fyodor-run --output E:/fyodor-run/cuda-stock-build
+node integration/llama/stock/verify.mjs --root E:/fyodor-run --output E:/fyodor-run/cuda-stock-build
 ```
 
 The [recorded verification](verified.json) accounted for 832 local imports across the nine runtime DLLs and 218 more from the optional common DLL. The stock llama library exported 278 symbols. The fork exported all 278 plus the four Fyodor-specific symbols. Stock `mtmd.dll` imports 59 symbols from llama and 212 from GGML. This check does not load models or measure inference.

@@ -91,6 +91,18 @@ shader, not Flash-Decoding++. Existing double-oracle tests pass at 2e-6 and the
 TinyLlama full inference test passes. The current Vulkan adapter uploads host
 KV for each call; resident KV and performance optimization remain pending.
 
+## Verify the Vulkan shader
+
+Ordinary C builds use the checked-in `portable_spv.h`. To compare it with
+`portable_f32.comp`, run the following command from the Fyodor root with
+Node.js 22+ and a local glslang executable.
+
+```powershell
+node optcpp/attention/generate_spirv.mjs .tools/glslang/bin/glslang.exe --check
+```
+
+Omit `--check` to regenerate the header after editing the shader.
+
 ## 512-wide compatibility path (2026-10-29)
 
 The original FlashAttention-style tiled online-softmax path now handles widths

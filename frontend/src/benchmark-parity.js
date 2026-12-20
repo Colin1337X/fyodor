@@ -2,7 +2,7 @@ import {escapeHtml as esc} from './message.js';
 
 const cases = [['prose','Prose'],['code','Code'],['retrieval','Retrieval']];
 const roles = [['target','Target'],['mtp','MTP assistant'],['projector','Image projector'],['embedding','Text embeddings']];
-const valid = ok => { if (!ok) throw Error('Invalid four-model comparison. Choose an audit_parity.py comparison JSON file.'); };
+const valid = ok => { if (!ok) throw Error('Invalid four-model comparison. Choose an audit_parity.mjs comparison JSON file.'); };
 const positive = n => Number.isFinite(n) && n>0;
 const count = (n,max) => Number.isSafeInteger(n) && n>=0 && n<=max;
 const hash = s => typeof s==='string' && /^[a-f0-9]{64}$/.test(s);

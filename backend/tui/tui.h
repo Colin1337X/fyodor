@@ -9,12 +9,12 @@
 #define TUI_COMMAND_HISTORY 16
 #define TUI_WIDTH 240
 #define TUI_HEIGHT 80
-enum tui_backend { TUI_NATIVE, TUI_PYTORCH, TUI_TENSORFLOW };
 typedef struct tui_sample {
     uint64_t step;
     double loss, rate, validation, gradient, used, peak, capacity, learning_rate;
     unsigned optional;
-    enum tui_backend backend;
+    /* Retained only to separate old CSV histories. Never a trainer selection. */
+    char legacy_source[16];
     char compute[24];
 } tui_sample;
 typedef struct tui_state {

@@ -1,56 +1,54 @@
-# RTX 5060 Ti training benchmark
+# Native training on the RTX 5060 Ti
 
-All 21 jobs ran 25 CUDA updates, for 525 optimizer steps in total. Each row compares the same workload across three trainers on one GPU.
+These are single-run training measurements from the same 16,311 MiB RTX 5060 Ti and Windows driver 617.42. Fyodor executed all new runs with its own C/CUDA engine. The PyTorch numbers come from archived results on this machine. The removed providers are not required to run Fyodor or to compare the saved JSON reports.
 
-| Objective | Native Fyodor | PyTorch | TensorFlow | Timed input tokens per run |
-|---|---:|---:|---:|---:|
-| Pretraining | 10,879 | 21,935 | 6,125 | 2,560 |
-| CPT | 11,751 | 33,918 | 6,099 | 2,560 |
-| CPT + LoRA | 6,443 | 26,635 | 4,348 | 2,560 |
-| SFT | 6,073 | 17,644 | 2,756 | 1,225 |
-| SFT + LoRA | 3,327 | 12,606 | 2,028 | 1,225 |
-| DPO | 5,474 | 15,501 | 3,705 | 2,215 |
-| DPO + LoRA | 3,000 | 12,960 | 2,910 | 2,215 |
+## Gemma 4 31B QLoRA
 
-Rates are **training input tokens per second**. The numerator counts all processed inputs including SFT prompts and both DPO branches. Masked labels contribute no loss. The first five updates warm up each run. The reported rate divides summed input tokens by summed wall time for the remaining 20 updates, including backpropagation and AdamW. The results exclude startup, reference scoring, validation and export. Training throughput and autoregressive output speed measure different work.
+The frozen base was `Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf`, SHA-256 `71667f9e601a4b914a98425c59150b731f6e15d260d661dbd1f1ee07469fc7db`. Both trainers used the same input files, rank 4, seed 42, learning rate 0.00003, one example per update, a 12 GiB host cache cap and the GPU cache requests shown below. DPO used beta 0.1. The validation prefix was one separate synthetic example. For each objective, seven updates ran with two warm-ups and five timed steps. Resume was a separate cold process and one extra update.
 
-## Model and runtime
+| Objective | Window | Recompute | GPU cache | Input tokens | Fyodor tok/s | PyTorch tok/s | Relative speed | Final held-out loss, Fyodor / PyTorch |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SFT | 96 | Off | 9 GiB | 216 | 19.40 | 14.44 | 1.34× | 0.572414 / 0.588807 |
+| CPT | 96 | Off | 7 GiB | 480 | 35.79 | 25.93 | 1.38× | 2.330093 / 2.330952 |
+| DPO | 96 | Off | 7 GiB | 430 | 18.44 | 11.96 | 1.54× | 0.001095 / 0.001893 |
+| SFT resume | 96 | Off | 9 GiB | 42 | 19.41 | 3.36 | 5.78× | 0.488650 / 0.489141 |
+| CPT | 96 | On | 7 GiB | 480 | 27.44 | 19.07 | 1.44× | 2.330093 / 2.330952 |
+| CPT | 256 | On | 9 GiB | 1136 | 53.26 | 40.46 | 1.32× | 0.818174 / 0.824455 |
 
-- NVIDIA GeForce RTX 5060 Ti, 617.42, 16311 MiB. Windows host with a Ryzen 5 9600X. One active training job at a time, two CPU threads requested, 1,024 MiB training allocator limit. The display remained active and desktop compilation overlapped parts of the test. This was a single run per configuration.
-- A synthetic 259-token byte vocabulary, two dense LLaMA blocks, 128 hidden dimensions, 256 feed-forward dimensions, four query heads, two KV heads, 128 positions. Full training updates 361,856 parameters and rank-4 LoRA updates 17,932. Every adaptation run starts from the same native pretraining export. These measurements do not predict 31B performance.
-- Seed 37, float32, learning rate 0.0005, DPO beta 0.1, one window or pair per optimizer step. Each job writes a checkpoint, CSV and GGUF. Validation runs before the first update and after the last update on two held-out records.
-- Native C/CUDA and PyTorch 2.9.1+cu128 used Windows. TensorFlow 2.21.0 ran in Ubuntu 26.04 through WSL2. Total time from starting the trainer to returning the GGUF ranged from 0.56–1.33 seconds for native, 2.85–17.64 for PyTorch, and 80.70–109.30 for TensorFlow. WSL import, graph tracing and CUDA kernel compilation are significant on this installation.
+At 96 tokens, enabling block recomputation reduced peak CPT arena usage from 11.43 to 7.98 GiB. The SFT and DPO adapters also matched byte for byte across the two settings. Resume produced the same update-8 adapter in both configurations.
 
-## Numerical checks
+The throughput numerator counts processed input tokens, including prompts and both sides of a preference pair. SFT timed 96 supervised labels and DPO timed five pairs. The denominator sums complete step times including preparation, forward, backward, synchronization and AdamW. Reading the base, validating the data, scoring the reference policy, evaluation, and saving outputs are outside the timed steps. End-to-end wall times and peak device memory are in [the native 31B results](native-31b.json). Wall times include cold starts and disk activity. Some model loads shared the drive with verification or the desktop build. For example, SFT took 266.9 seconds end to end versus 236.5 in the archive, even though the timed steps were faster. The one-step resume result has no warm-up and should be used to check continuity. The [archived 31B measurements](qlora-31b.json) used PyTorch 2.9.1 with CUDA 12.8.
 
-All exported models loaded in the native CPU trainer and were evaluated again on a common text corpus. Across both frameworks the maximum absolute per-update training loss difference from native CUDA was 1.553e-6. The largest held-out loss difference was 1.550e-6. The maximum gradient norm difference was 4.688e-5. Small floating-point differences remain between implementations.
+Each native checkpoint contains 30,607,360 trainable values. The verifier compared all 820 exported factors against checkpoint weights, checked nonzero updates in all 410 B matrices and validated finite gradients and optimizer state. The SFT checkpoint resumed at update 8 and continued from the previous validation loss. At 96 tokens the CPT adapter was byte-identical with and without recomputation.
 
-| Objective | Native final loss | PyTorch final loss | TensorFlow final loss |
-|---|---:|---:|---:|
-| Pretraining | 3.0686188 | 3.0686183 | 3.0686188 |
-| CPT | 2.1015854 | 2.1015863 | 2.1015868 |
-| CPT + LoRA | 2.8542502 | 2.8542504 | 2.8542504 |
-| SFT | 1.9908271 | 1.9908274 | 1.9908286 |
-| SFT + LoRA | 2.8423924 | 2.8423924 | 2.8423924 |
-| DPO | 0.0001486 | 0.0001486 | 0.0001486 |
-| DPO + LoRA | 0.3863174 | 0.3863177 | 0.3863172 |
+The mixed-precision kernels and whole-tensor placement can differ between runtimes. The absolute loss differences on this fixture quantify the measured agreement. Two repeated synthetic field reports and a held-out third report cannot establish general model quality or convergence on other data. These are training rates and do not measure inference or long-context generation. See [the reproduction commands](QLORA.md).
 
-Both GPU DPO adapter checkpoints resumed on both Python CPU backends. The first continued step matched within 0.0001 for loss, held-out loss and gradient norm. The native checkpoint format remains separate.
+## Small dense decoder
 
-## Separate Gemma 4 CPU check
+| Task | Trainable weights | Timed input tokens | Fyodor tok/s | PyTorch tok/s | Relative speed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pretraining | Full | 2560 | 60672.56 | 21934.63 | 2.77× |
+| CPT | Full | 2560 | 62571.49 | 33917.75 | 1.84× |
+| CPT | LoRA rank 4 | 2560 | 47305.87 | 26634.71 | 1.78× |
+| SFT | Full | 1225 | 31802.73 | 17644.18 | 1.80× |
+| SFT | LoRA rank 4 | 1225 | 27256.32 | 12606.02 | 2.16× |
+| DPO | Full | 2215 | 38490.88 | 15500.52 | 2.48× |
+| DPO | LoRA rank 4 | 2215 | 26616.42 | 12960.26 | 2.05× |
 
-The [Gemma 4 regression](../tests/training_gemma_parity.py) ran 18 CPU jobs on the tied-head fixture. It covers per-layer embeddings, shared key/value projections and a tokenizer merge spanning the prompt boundary. The largest loss difference was 0.000000712. One final-layer output scale in full TensorFlow DPO differed by 0.000181, exceeding the original 0.0001 per-weight threshold. The test now checks that scale separately against 0.0005. The largest difference among the other weights was 0.00000253 and the largest overall RMS difference was 0.00000339. These checks establish numerical agreement within those tolerances.
+The two-layer model used width 128, FFN width 256, four query heads, two KV heads, context 128 and a 259-token vocabulary. Each case used five warm-ups and twenty measured AdamW steps. Pretraining started at seed 37. All six fine-tuning cases used the same archived pretraining export, SHA-256 `eddec4985b728dfeb2747b7a12911076299b2e8a35ad6b0271f1dd8e67eacd3e`. Regular LoRA imports use the original adapter initializer with seed 42. The maximum absolute difference in final training loss versus archived PyTorch was below 0.000001. All seven GGUF exports reloaded on CPU.
 
-See [measured results](rtx-5060-ti.json) for device names, peak allocator bytes, first-step gradient norms, GGUF hashes, timings and numerical differences. The [local evidence folder](E:/fyodor-run/workbench/verification/training-cuda) includes all training inputs, commands, logs and per-update metrics.
+CUDA Graph replay is enabled for repeated records with a fixed layout and accumulation of one. Short, repeated sequences benefit especially from reduced launch overhead. The regression suite compares eager and replayed losses, gradients, models and optimizer checkpoints. Results on larger models, distinct examples and other GPUs can differ.
 
-## Reproduce
+### Repeat the small benchmark
 
-Run these commands from the source root with [all three runtimes configured](README.md). Use a new output directory.
+From the repository root, select a fresh output folder. The optional `--base` pins fine-tuning to the archived file. Omit it for a self-contained run with the new pretraining export. The comparison checks the common base hash before reporting a matched result.
 
 ```powershell
-$trainer = 'E:/fyodor-run/workbench/backend/fyodor-train.exe'
-$run = 'E:/fyodor-run/new-training-run'
-python -B scripts/benchmark_training.py $trainer $run
-python -B backend/tests/training_benchmark_parity.py $trainer $run --out "$run/results.json"
-python -B backend/tests/training_checkpoint_transfer.py $trainer $run
+$trainer = 'E:\fyodor-run\workbench\backend\fyodor-train.exe'
+$base = 'E:\fyodor-run\training-cuda\native-pretrain-0\model.gguf'
+node scripts/benchmark_training.mjs $trainer small --compute cuda --base $base
+node backend/tests/training_benchmark_parity.mjs $trainer small --out small/results.json
+node backend/tests/training_benchmark_parity.mjs --compare small/results.json backend/training/rtx-5060-ti.json --out small/comparison.json
 ```
+
+See [native measurements](native-5060-ti.json) and [the historical comparison data](rtx-5060-ti.json). The training implementation covers these decoder workflows. This comparison does not establish parity across the wider PyTorch API.

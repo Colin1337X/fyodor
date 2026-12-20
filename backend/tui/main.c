@@ -69,6 +69,8 @@ int fyodor_monitor_run(int argc,char **argv)
         if(!strcmp(argv[i],"--help")) {
             puts("fyodor monitor [--model PATH] [--metrics CSV]\n"
                  "fyodor-tui --monitor [--model PATH] [--metrics CSV]\n"
+                 "  Read-only monitor. Run Native Fyodor training in a separate terminal.\n"
+                 "  Check training devices with fyodor train --capabilities\n"
                  "  --view overview|model|training\n"
                  "  --chart loss|rate|gradient|memory|validation|learning\n"
                  "  --snapshot [--size COLSxROWS]    Plain text, default 100x28\n"

@@ -4,7 +4,7 @@
 #include "pretraining.h"
 #include "llm_internal.h"
 
-/* Internal layout shared by the native decoder and its training bridge.
+/* Internal layout shared by the native decoder and its training runner.
    The public decoder API and ownership of the source mapping stay unchanged. */
 typedef struct nya_decoder_weight {
     char name[128];
@@ -19,12 +19,20 @@ struct nya_train_decoder {
     nya_decoder_weight *weights;
     size_t weight_count, parameter_count, parameter_bytes, rank;
     float lora_scale;
+    int packed, recompute, reference;
     nya_train_parameter **parameters;
     const nya_llm_context *source;
     uint64_t random;
     float *frequencies;
     size_t frequency_stride;
 };
+
+/* QLoRA uses the explicit run seed and checks whole-matrix placement before
+   creating a device session. Public decoder imports keep their default seed. */
+nya_train_decoder *nya_train_decoder_from_model_seeded(struct nya_model *model, size_t rank,
+    float alpha, size_t memory_limit, uint64_t seed, char *error, size_t capacity);
+int nya_train_decoder_qlora_preflight(const nya_train_decoder *model,
+    size_t gpu_bytes, size_t cpu_bytes, char *error, size_t capacity);
 
 /* Write a standalone GGUF adapter, leaving the original base mapped and
    unchanged. Requires a positive-rank decoder and detached host parameters. */

@@ -30,7 +30,7 @@ The selected file is `Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf`, 
 
 The PC has a Ryzen 5 9600X, 32 GB of RAM and a 16 GB GeForce RTX 5060 Ti. This is an interactive Windows machine. The runner records live memory, driver information and 15-second resource samples. Free VRAM is system-wide. Sample extrema cannot capture every transient allocation.
 
-Each input has exactly 65,536 IDs including the chat template and special tokens. [Workload construction](../scripts/prepare_decode_suite.py) uses distinct technical prose, source code and a retrieval task with a key near 90% of the prompt. They were held out from the implementation fixtures. Pretraining overlap is unknown. The driver checks the token sequence against the suite manifest plus the stock, fork and native tokenizers before measuring.
+Each input has exactly 65,536 IDs including the chat template and special tokens. [Workload construction](../scripts/prepare_decode_suite.mjs) uses distinct technical prose, source code and a retrieval task with a key near 90% of the prompt. They were held out from the implementation fixtures. Pretraining overlap is unknown. The driver checks the token sequence against the suite manifest plus the stock, fork and native tokenizers before measuring.
 
 ## What runs
 
@@ -54,7 +54,7 @@ With split execution enabled the desktop allows up to 60 seconds for backend sta
 |---|---|
 | C17 compatibility | 85 tests passed and four unavailable ROCm or MLX hardware checks skipped |
 | C23 regression set | 14 focused tests passed |
-| Python checks | Seven memory planner tests including the real GGUF, six split driver and recovery tests and three qualification tests passed |
+| Node.js checks | The test suite covers the memory planner, the real GGUF when configured, interrupted split runs and decode qualification |
 | Frontend | 106 tests passed. The [live browser check](E:/fyodor-run/split/final-verified.log) exercised TinyLlama generation, cancellation, measured CUDA execution, report import and 10 palettes |
 | App presentation | [Snow leopard chat](E:/fyodor-run/split/ui-verified/native-leopard-chat.png), [memory inspector](E:/fyodor-run/split/ui-verified/native-companion.png) and [31B report in Benchmarks](E:/fyodor-run/split/ui-verified/native-import-hardware.png) |
 
@@ -78,17 +78,17 @@ Start in the Fyodor checkout in PowerShell. Build the [pinned source pair](../in
 ```powershell
 $root = 'E:/fyodor-run'
 $model = 'E:/models/Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf'
-python -B scripts/bootstrap_decode.py --root $root --cuda --jobs 2
+node scripts/bootstrap_decode.mjs --root $root --cuda --jobs 2
 # Build the CUDA DLLs using integration/llama/CUDA-WINDOWS.md.
-python -B integration/llama/build_split.py --root $root --engine fork
+node integration/llama/build_split.mjs --root $root --engine fork
 # Only if the suite is absent
-python -B scripts/prepare_decode_suite.py --root $root --model $model
+node scripts/prepare_decode_suite.mjs --root $root --model $model
 ```
 
 To run all three workloads with the existing build and suite, close other model servers and leave the GPU free.
 
 ```powershell
-python -B scripts/run_split.py --root $root --model $model --suite "$root/heldout" --engine fork --split host-ffn
+node scripts/run_split.mjs --root $root --model $model --suite "$root/heldout" --engine fork --split host-ffn
 ```
 
 Use `--case prose --diagnostic` for one cold attempt. Use `--split 29` for the layer split. The older Windows CUDA binaries require a separate `--engine b10809` driver built with their own headers. The pinned control requires a separate `--engine stock` build. Each invocation writes a fresh evidence directory. The runner checks the model hash, matching driver source and runtime DLL hashes, reserves host and device memory independently, and rejects unconfirmed placement or a changed model.
@@ -104,5 +104,5 @@ Add `--resume "$root/split/primary"` to the same hardware command, leaving the o
 To audit this run, use the local driver records and suite. This checks timing arithmetic, resets, the count of committed tokens, the order of trials and the retrieval output. It reloads the vocabulary and hashes the model without generating new tokens.
 
 ```powershell
-python -B scripts/audit_split.py --root $root --model $model --suite "$root/heldout" --run "$root/split/continued"
+node scripts/audit_split.mjs --root $root --model $model --suite "$root/heldout" --run "$root/split/continued"
 ```

@@ -103,8 +103,12 @@ extern "C" __global__ void nya_train_adamw_finish(const double *scalar, unsigned
 /* Stable hard-label log softmax: double reductions, O(rows) saved state.
    Inspired by the row/block reduction organization studied in PyTorch's
    SoftMax.cu; original implementation, preserving Fyodor masking/precision. */
+__device__ __forceinline__ float nya_train_capped_logit(float x, double cap)
+{
+    return cap>0 ? (float)(cap*tanh((double)x/cap)) : x;
+}
 extern "C" __global__ void nya_train_loss_rows(const float *x, const unsigned *labels,
-    const unsigned char *mask, double *state, unsigned long long columns)
+    const unsigned char *mask, double *state, unsigned long long columns, double cap)
 {
     unsigned lane=threadIdx.x;
     unsigned long long row=blockIdx.x, base=row*columns;
@@ -132,9 +136,11 @@ extern "C" __global__ void nya_train_loss_rows(const float *x, const unsigned *l
         if (lane<stride) values[lane]=fmax(values[lane],values[lane+stride]);
         __syncthreads();
     }
-    maximum=values[0]; __syncthreads();
+    /* Softcapping is monotone. Transform only the maximum in this pass. */
+    maximum=nya_train_capped_logit((float)values[0],cap); __syncthreads();
     double mass=0;
-    for (unsigned long long j=lane;j<columns;j+=256) mass+=exp((double)x[base+j]-maximum);
+    for (unsigned long long j=lane;j<columns;j+=256)
+        mass+=exp((double)nya_train_capped_logit(x[base+j],cap)-maximum);
     values[lane]=mass; __syncthreads();
     for (unsigned stride=128;stride;stride>>=1) {
         if (lane<stride) values[lane]+=values[lane+stride];
@@ -142,7 +148,7 @@ extern "C" __global__ void nya_train_loss_rows(const float *x, const unsigned *l
     }
     if (!lane) {
         saved[0]=maximum; saved[1]=values[0];
-        saved[2]=((double)x[base+labels[row]]-maximum)-log(values[0]); saved[3]=1;
+        saved[2]=((double)nya_train_capped_logit(x[base+labels[row]],cap)-maximum)-log(values[0]); saved[3]=1;
     }
 }
 extern "C" __global__ void nya_train_loss_reduce(double *state, float *y,
@@ -156,15 +162,22 @@ extern "C" __global__ void nya_train_loss_reduce(double *state, float *y,
     state[rows*4]=coefficient; *y=(float)(total*coefficient);
 }
 extern "C" __global__ void nya_train_loss_back(const float *x, const unsigned *labels,
-    const double *state, const float *dy, float *dx, unsigned long long rows, unsigned long long columns)
+    const double *state, const float *dy, float *dx, unsigned long long rows, unsigned long long columns, double cap)
 {
     unsigned long long row=blockIdx.x,base=row*columns;
-    if (state[row*4+3]==0) return;
+    if (state[row*4+3]==0) {
+        if (cap>0) for (unsigned long long j=threadIdx.x;j<columns;j+=256) dx[base+j]=0;
+        return;
+    }
     double maximum=state[row*4],mass=state[row*4+1],scale=(double)*dy*state[rows*4];
     for (unsigned long long j=threadIdx.x;j<columns;j+=256) {
-        double p=exp((double)x[base+j]-maximum)/mass;
+        float raw=x[base+j];
+        double z=cap>0 ? tanh((double)raw/cap) : 0;
+        float logit=cap>0 ? (float)(cap*z) : raw;
+        double p=exp((double)logit-maximum)/mass;
         float contribution=(float)(scale*((j==labels[row]?1.0:0.0)-p));
-        dx[base+j]=__fadd_rn(dx[base+j],contribution);
+        if (cap>0) dx[base+j]=(float)((double)contribution*(1.0-z*z));
+        else dx[base+j]=__fadd_rn(dx[base+j],contribution);
     }
 }
 extern "C" __global__ void nya_train_dpo(const float *chosen, const float *rejected,
@@ -185,8 +198,11 @@ extern "C" __global__ void nya_train_dpo_back(const double *state, const float *
 }
 extern "C" __global__ void nya_train_zero(unsigned char *data, unsigned long long bytes)
 {
+    /* Arena buffers start on a 256-byte boundary. A vectorized store covers
+       a full warp cache line without launching one thread per byte. */
     unsigned long long i = (unsigned long long)blockIdx.x*256+threadIdx.x;
-    if (i < bytes) data[i] = 0;
+    if (i < bytes/16) ((uint4 *)data)[i]=make_uint4(0,0,0,0);
+    else if (i == bytes/16) for (unsigned long long j=i*16;j<bytes;++j) data[j]=0;
 }
 /* Classify F32 storage bits so subnormals and signed zero remain finite, while
    both signs and every payload of infinity/NaN are rejected. All threads join
@@ -339,6 +355,20 @@ extern "C" __global__ void nya_train_binary(const float *a, const float *b, cons
     unsigned operation, int backward)
 {
     unsigned long long i = (unsigned long long)blockIdx.x*256+threadIdx.x;
+    /* Residual adds, LoRA sums, gates and frozen scalar scales dominate the
+       training graph. These shapes need no division or broadcast reduction. */
+    bool same=ar==br && ac==bc;
+    if (same || (br==1 && bc==1 && !out_b)) {
+        if (i>=rows*cols) return;
+        if (!backward) {
+            float v=b[same?i:0];
+            out_a[i]=operation==0?a[i]+v:a[i]*v;
+        } else {
+            if (out_a) out_a[i]+=operation==0?dy[i]:dy[i]*b[same?i:0];
+            if (out_b) out_b[i]+=operation==0?dy[i]:dy[i]*a[i];
+        }
+        return;
+    }
     if (!backward) {
         if (i >= rows*cols) return;
         float x = a[nya_train_broadcast_index(i/cols,i%cols,ar,ac)];
@@ -352,6 +382,63 @@ extern "C" __global__ void nya_train_binary(const float *a, const float *b, cons
             out_b[i] = nya_train_binary_gradient(a,b,dy,out_b[i],i,ar,ac,br,bc,rows,cols,operation,1,0);
     }
 }
+/* QLoRA projects frozen weights with BF16 inputs and F32 accumulation. One
+   warp unpacks adjacent lanes of complete GGML groups. K-block offsets match
+   nya_weight in matvec.cu, but each thread shares its bytes across 2/4 values. */
+__device__ __forceinline__ unsigned short nya_train_bf16(float x)
+{
+#if __CUDA_ARCH__ >= 800
+    unsigned short result;
+    asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(result) : "f"(x));
+    return result;
+#else
+    unsigned bits=__float_as_uint(x);
+    if ((bits & 0x7fffffffU)>0x7f800000U) return 0x7fc0U;
+    return (unsigned short)((bits+0x7fffU+((bits>>16)&1U))>>16);
+#endif
+}
+extern "C" __global__ void nya_train_unpack_bf16(const unsigned char *packed, unsigned short *expanded,
+    unsigned workers, unsigned type)
+{
+    unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=workers) return;
+    unsigned lane=i%32;
+    if (type==12) {
+        const unsigned char *b=packed+(i/128)*144, *s=b+4;
+        const unsigned q=b[16+i%128];
+        const float d=nya_half(b), dmin=nya_half(b+2);
+        #pragma unroll
+        for (unsigned j=0;j<2;++j) {
+            unsigned g=(i/32)%4*2+j;
+            unsigned scale=g<4?s[g]&63U:(s[g+4]&15U)|((s[g-4]>>6)<<4);
+            unsigned minimum=g<4?s[g+4]&63U:(s[g+4]>>4)|((s[g]>>6)<<4);
+            expanded[(i/32)*64+lane+j*32]=nya_train_bf16(d*scale*((q>>(j*4))&15U)-dmin*minimum);
+        }
+    } else if (type==14) {
+        const unsigned char *b=packed+(i/64)*210;
+        unsigned h=(i/32)%2, high=b[128+h*32+lane];
+        float d=nya_half(b+208);
+        #pragma unroll
+        for (unsigned j=0;j<4;++j) {
+            unsigned lo=b[h*64+(j%2)*32+lane]>>((j/2)*4);
+            int q=(int)((lo&15U)|(((high>>(j*2))&3U)<<4))-32;
+            int scale=((const signed char *)(b+192))[h*8+j*2+lane/16];
+            expanded[(i/32)*128+lane+j*32]=nya_train_bf16(d*scale*q);
+        }
+    } else expanded[i]=nya_train_bf16(nya_weight(packed,i,type));
+}
+/* For dX, each projection tile consumes only its own columns of dY. This
+   bounds conversion scratch even for a 262144-token tied output head. */
+extern "C" __global__ void nya_train_activation_bf16(const float *x, unsigned short *out,
+    unsigned elements, unsigned columns, unsigned stride)
+{
+    unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i<elements) {
+        unsigned long long offset=columns==stride?i:(unsigned long long)(i/columns)*stride+i%columns;
+        out[i]=nya_train_bf16(x[offset]);
+    }
+}
+
 /* Match CPU training forward semantics: dense F32 uses ordered double dots;
    mapped lower-precision formats use ordered F32 products/additions, including
    Q4_0's interleaved nibble order. Inference retains its separate faster kernels.
@@ -535,6 +622,75 @@ __device__ __forceinline__ bool nya_train_attn_visible(unsigned long long row, u
 {
     if (window && row>=window && col<row-window+1) return false;
     return col<=row || (window && groups && groups[row] && groups[row]==groups[col]);
+}
+/* QLoRA short-context attention. Strided batched SGEMM owns the dense dots.
+   One block masks and normalizes a complete row, or recomputes probabilities
+   and applies the softmax Jacobian using the saved max and mass. */
+template<bool MAXIMUM>
+__device__ __forceinline__ float nya_train_attn_reduce(float value,float *partials)
+{
+    unsigned lane=threadIdx.x%32;
+    #pragma unroll
+    for (unsigned offset=16;offset;offset>>=1) {
+        float other=__shfl_down_sync(0xffffffffu,value,offset);
+        value=MAXIMUM?fmaxf(value,other):value+other;
+    }
+    if (!lane) partials[threadIdx.x/32]=value;
+    __syncthreads();
+    value=lane<8?partials[lane]:(MAXIMUM?-__int_as_float(0x7f800000):0.f);
+    __syncthreads();
+    #pragma unroll
+    for (unsigned offset=4;offset;offset>>=1) {
+        float other=__shfl_down_sync(0xffffffffu,value,offset);
+        value=MAXIMUM?fmaxf(value,other):value+other;
+    }
+    return __shfl_sync(0xffffffffu,value,0);
+}
+extern "C" __global__ void nya_train_qlora_softmax(float *p,float *ds,const unsigned *groups,
+    double *state,unsigned n,unsigned heads,unsigned long long window,float scale,int backward)
+{
+    __shared__ float partials[8];
+    unsigned row=blockIdx.x/heads, head=blockIdx.x%heads, base=(head*n+row)*n;
+    float v[2], maximum=-__int_as_float(0x7f800000), mass=0;
+    #pragma unroll
+    for (unsigned i=0;i<2;++i) {
+        unsigned col=threadIdx.x+i*256;
+        v[i]=col<n && nya_train_attn_visible(row,col,window,groups)?p[base+col]:-__int_as_float(0x7f800000);
+        maximum=fmaxf(maximum,v[i]);
+    }
+    if (backward) maximum=(float)state[blockIdx.x*2];
+    else maximum=nya_train_attn_reduce<true>(maximum,partials);
+    #pragma unroll
+    for (unsigned i=0;i<2;++i) {
+        v[i]=expf(v[i]-maximum);
+        mass+=v[i];
+    }
+    if (backward) mass=(float)state[blockIdx.x*2+1];
+    else {
+        mass=nya_train_attn_reduce<false>(mass,partials);
+        if (!threadIdx.x) {
+            state[blockIdx.x*2]=maximum;
+            state[blockIdx.x*2+1]=mass;
+        }
+    }
+    float average=0;
+    #pragma unroll
+    for (unsigned i=0;i<2;++i) {
+        unsigned col=threadIdx.x+i*256;
+        if (col<n) {
+            v[i]/=mass;
+            p[base+col]=v[i];
+            if (ds && v[i]!=0.f) average+=ds[base+col]*v[i];
+        }
+    }
+    if (ds) {
+        average=nya_train_attn_reduce<false>(average,partials);
+        #pragma unroll
+        for (unsigned i=0;i<2;++i) {
+            unsigned col=threadIdx.x+i*256;
+            if (col<n) ds[base+col]=v[i]==0.f?0.f:v[i]*(ds[base+col]-average)*scale;
+        }
+    }
 }
 __device__ __forceinline__ float nya_train_attn_score(const float *q,const float *k,
     unsigned long long row,unsigned long long head,unsigned long long col,

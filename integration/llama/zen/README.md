@@ -1,15 +1,15 @@
 # Optional four-column CPU kernel
 
-The Fyodor acceleration build swaps just `ggml-cpu.dll`. It uses the same CUDA, GGML base, projector and runtime libraries as the paired stock and fork builds. Stock llama.cpp remains untouched. [The implementation](fyodor-four.inc) and [dispatch hook](hook.inc) are applied to an isolated copy of the pinned GGML tree. Revert by selecting the ordinary `fork` variant in the [driver builder](../build_parity.py).
+The Fyodor acceleration build swaps just `ggml-cpu.dll`. It uses the same CUDA, GGML base, projector and runtime libraries as the paired stock and fork builds. Stock llama.cpp remains untouched. [The implementation](fyodor-four.inc) and [dispatch hook](hook.inc) are applied to an isolated copy of the pinned GGML tree. Revert by selecting the ordinary `fork` variant in the [driver builder](../build_parity.mjs).
 
 ## Build on the test PC
 
-Use PowerShell 7, Python 3.11+, Visual Studio 2022 Community with MSVC 14.44.35207, the Windows SDK 10.0.18362.0, and the Ninja and CMake locations from the [CUDA build](../CUDA-WINDOWS.md). The Fyodor source-pair bootstrap creates `integration.json` in the build root. Build the [control libraries](../stock/README.md) before testing this kernel.
+Use PowerShell 7, Node.js 22+, Visual Studio 2022 Community with MSVC 14.44.35207, the Windows SDK 10.0.18362.0, and the Ninja and CMake locations from the [CUDA build](../CUDA-WINDOWS.md). The Fyodor source-pair bootstrap creates `integration.json` in the build root. Build the [control libraries](../stock/README.md) before testing this kernel.
 
 ```powershell
 $root = 'E:/fyodor-run'
 pwsh -NoProfile -File integration/llama/zen/build.ps1 -Root $root -Test
-python -B integration/llama/build_parity.py --root $root zen
+node integration/llama/build_parity.mjs --root $root zen
 ```
 
 The first command requires a new output directory and defaults to `$root/cuda-zen-build`. This PC already has that build. For an independent test repeat, supply `-Output E:/fyodor-run/cuda-zen-rebuild`. The parity builder looks for the default path. Omit `-Test` to compile without running synthetic work. Only the CPU DLL from `build/bin` is needed for the candidate.
@@ -28,7 +28,7 @@ Release C flags included `/O2 /Ob2 /DNDEBUG -std:c11 -MD /arch:AVX2 /utf-8 -open
 
 ## Paired synthetic test on 18 December 2026
 
-The [C probe](probe.c) constructs real GGML matrix multiplications with deterministic synthetic activations and 64 distinct weight rows repeated in memory. It tests 213 output rows at widths one through five, then both Gemma 4 31B feed-forward shapes at widths one and four. It uses four threads and one untimed compute per case. The [test runner](test.py) compares four complete output files and verifies exactly 130 candidate matrix dispatches per invocation.
+The [C probe](probe.c) constructs real GGML matrix multiplications with deterministic synthetic activations and 64 distinct weight rows repeated in memory. It tests 213 output rows at widths one through five, then both Gemma 4 31B feed-forward shapes at widths one and four. It uses four threads and one untimed compute per case. The [test runner](test.mjs) compares four complete output files and verifies exactly 130 candidate matrix dispatches per invocation.
 
 The [paired timings](paired.json) use two 31-trial blocks per variant, in stock, candidate, candidate, stock order. Raw medians are wall times for a GGML graph computation, including activation conversion. The first run overlapped another task and showed substantial timing variation even on the unchanged one-column path. Its [raw timings](paired-contested.json) are retained separately. The table uses the repeat after that task exited, at 13:53:12–13:53:15 KST. No target model or GPU inference took place in this probe.
 

@@ -1,4 +1,4 @@
-import {copyFile,mkdir,stat,readFile,readdir,unlink} from 'node:fs/promises';
+import {copyFile,mkdir,stat,readFile,readdir,unlink,rmdir} from 'node:fs/promises';
 import {resolve,dirname,basename} from 'node:path';
 import process from 'node:process';
 const root=resolve(import.meta.dirname,'../..'),ext=process.platform==='win32'?'.exe':'';
@@ -14,22 +14,32 @@ for(const [stem,env] of [['fyodor-backend','FYODOR_BACKEND_BIN'],['fyodor-train'
   for(const file of candidates)if(await exists(file)){source=file;break;}
   if(!source)throw new Error(`Build ${stem} or set ${env} to a valid native executable.`);
   await copyFile(source,resolve(destination,stem+ext));
-  if(stem==='fyodor-train'){
-    const bridge='fyodor-train-bridge'+ext;
-    await copyFile(resolve(dirname(source),bridge),resolve(destination,bridge));
-  }
   nativeSources.push(source);
   console.log(`Prepared ${stem} from ${source}`);
 }
-// The executable resolves its optional Python adapters relative to itself.
-// Only package scripts. Framework installations and caches stay separate.
-const training=resolve(destination,'training');
-await mkdir(training,{recursive:true});
-for(const name of ['runner.py','torch_backend.py','tensorflow_backend.py','qlora.py','qlora_cuda.py'])
-  await copyFile(resolve(root,'backend/training',name),resolve(training,name));
+// Tauri recursively bundles resources. Remove only the obsolete generated
+// trainer files on an incremental build, preserving unrelated local files.
+for(const entry of await readdir(destination,{withFileTypes:true})){
+  if(entry.isFile() && ['fyodor-train-bridge','fyodor-train-bridge.exe'].includes(entry.name))
+    await unlink(resolve(destination,entry.name));
+  if(entry.name!=='training' || !entry.isDirectory())continue;
+  const training=resolve(destination,entry.name);
+  if((await readdir(training)).some(name=>['venv','cuda-torch','tensorflow-wsl.json'].includes(name)))
+    throw new Error('Move the previous training runtime out of the generated sidecar directory before packaging.');
+  const obsolete=['runner.py','torch_backend.py','tensorflow_backend.py','qlora.py','qlora_cuda.py'];
+  for(const item of await readdir(training,{withFileTypes:true}))
+    if(item.isFile() && obsolete.includes(item.name))await unlink(resolve(training,item.name));
+  if(!(await readdir(training)).length)await rmdir(training);
+}
+// The separate Companion tools still ship alongside the native executables.
 const companions=resolve(destination,'companions');
 await mkdir(companions,{recursive:true});
-for(const name of ['fyodor_agent.py','fyodor_desktop_tools.py','Fyodor-Companion.ps1','neutrino_fyodor.py'])
+for(const file of await readdir(companions,{withFileTypes:true})){
+  if(/^(?:venv|\.venv|__pycache__|node(?:\.exe)?)$/i.test(file.name))
+    throw Error('Move the previous companion runtime out of the generated sidecar directory before packaging.');
+  if(file.isFile() && ['fyodor_agent.py','fyodor_desktop_tools.py','neutrino_fyodor.py'].includes(file.name))await unlink(resolve(companions,file.name));
+}
+for(const name of ['fyodor_agent.mjs','fyodor_desktop_tools.mjs','fyodor_desktop_win32.cs', 'Fyodor-Companion.ps1','neutrino_fyodor.mjs'])
   await copyFile(resolve(root,'scripts',name),resolve(companions,name));
 // Only remove known generated CUDA compiler resources in this exact bundle
 // directory. This prevents an old compiler surviving a subsequent CPU package.

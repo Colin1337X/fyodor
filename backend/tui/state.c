@@ -257,11 +257,12 @@ static int parse_sample(char *line,const int *indexes,size_t count,tui_sample *s
         if (number(parts[indexes[9]],&sample->learning_rate) || sample->learning_rate<0) return -1;
         sample->optional|=32U;
     }
-    if (indexes[10]>=0) {
-        const char *backend=parts[indexes[10]];
-        if(!strcmp(backend,"pytorch")) sample->backend=TUI_PYTORCH;
-        else if(!strcmp(backend,"tensorflow")) sample->backend=TUI_TENSORFLOW;
-        else if(*backend && strcmp(backend,"native")) return -1;
+    if (indexes[10]>=0 && *parts[indexes[10]] && strcmp(parts[indexes[10]],"native")) {
+        /* Historical metrics are read-only. Reject arbitrary labels rather
+           than displaying CSV-supplied terminal controls. */
+        const char *source=parts[indexes[10]];
+        if (strcmp(source,"pytorch") && strcmp(source,"tensorflow")) return -1;
+        memcpy(sample->legacy_source,source,strlen(source)+1);
     }
     return 0;
 }
@@ -294,10 +295,10 @@ int tui_metrics(tui_state *s)
         }
         line[strcspn(line,"\r\n")]=0;tui_sample sample;
         if (parse_sample(line,indexes,n,&sample)) {++s->malformed;continue;}
-        /* A restarted run or a new trainer must not inherit an older run's
+        /* A restarted run or a change of source must not inherit an older run's
            rolling rate, graph or last validation score. */
         if(s->samples && (sample.step<=s->history[s->samples-1].step ||
-                          sample.backend!=s->history[s->samples-1].backend)) s->samples=0;
+                          strcmp(sample.legacy_source,s->history[s->samples-1].legacy_source))) s->samples=0;
         if (s->samples==TUI_HISTORY) {memmove(s->history,s->history+1,(TUI_HISTORY-1)*sizeof(sample));--s->samples;}
         s->history[s->samples++]=sample;
     }

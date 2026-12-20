@@ -44,7 +44,6 @@ Set-Location -LiteralPath $root
 $env:TMP = "$root\tmp"
 $env:TEMP = $env:TMP
 $env:CUDA_CACHE_PATH = $env:TMP
-$env:PYTHON_MANAGER_AUTOMATIC_INSTALL = 'false'
 
 robocopy.exe "$tools\cuda-toolkit" "$root\toolkit" /E /R:1 /W:1 /XJ /MT:2 /NFL /NDL /NP "/LOG:$root\copy.log"
 if ($LASTEXITCODE -ge 8) { throw 'CUDA toolkit copy failed' }

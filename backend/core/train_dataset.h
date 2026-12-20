@@ -1,9 +1,8 @@
 #ifndef NYA_TRAIN_DATASET_H
 #define NYA_TRAIN_DATASET_H
 
-/* Both native and Python training go through these options, tokenizer, masks
-   and record validation. Python scores its own DPO reference before resume. */
-#include "pretraining.h"
+/* Native training options, tokenizer, response masks and record validation. */
+#include "pretraining_private.h"
 #include "model.h"
 #include "training_session.h"
 #include "file.h"
@@ -31,6 +30,8 @@ typedef struct train_options {
     nya_train_executor *executor;
     nya_train_session *session;
     size_t device_memory;
+    size_t qlora_gpu_memory, qlora_cpu_memory;
+    int qlora, qlora_recompute;
     float rate, beta;
     int rate_explicit;
     nya_train_decoder_config config;
@@ -56,16 +57,33 @@ static int real(const char *text, float *value)
 
 static int options(int argc, char **argv, train_options *o)
 {
+    const size_t mib = 1024U*1024U;
     memset(o,0,sizeof(*o)); nya_train_decoder_defaults(&o->config);
-    o->compute = "cpu"; o->device_memory = 1024U*1024U*1024U;
-    o->mode = "pretrain"; o->steps = 100; o->rank = 8; o->rate = 0.001f;
-    o->beta = 0.1f; o->memory = 256U*1024U*1024U; o->accumulate = 1; o->eval_every = 10;
-    int evaluation_options = 0;
-    for (int i = 1; i < argc; i += 2) {
+    o->compute = "cpu"; o->mode = "pretrain"; o->steps = 100;
+    o->beta = 0.1f; o->accumulate = 1; o->eval_every = 10;
+    o->qlora_gpu_memory = o->qlora_cpu_memory = SIZE_MAX;
+    o->qlora_recompute = -1;
+    int evaluation_options = 0, rank_set = 0, context_set = 0, backend_set = 0;
+    for (int i = 1; i < argc; ++i) {
         const char *key = argv[i];
+        if (!strcmp(key,"--qlora")) {
+            if (o->qlora) return -1;
+            o->qlora = 1;
+            continue;
+        }
         if (i+1 >= argc) return -1;
-        const char *value = argv[i+1]; size_t n;
-        if (strcmp(key,"--mode") == 0) o->mode = value;
+        const char *value = argv[++i]; size_t n;
+        if (!strcmp(key,"--backend")) {
+            if (backend_set || strcmp(value,"native")) return -1;
+            backend_set = 1;
+        }
+        else if (!strcmp(key,"--qlora-recompute")) {
+            if (o->qlora_recompute >= 0) return -1;
+            if (!strcmp(value,"on")) o->qlora_recompute = 1;
+            else if (!strcmp(value,"off")) o->qlora_recompute = 0;
+            else return -1;
+        }
+        else if (strcmp(key,"--mode") == 0) o->mode = value;
         else if (strcmp(key,"--compute") == 0) o->compute = value;
         else if (strcmp(key,"--data") == 0) o->data = value;
         else if (strcmp(key,"--output") == 0) o->output = value;
@@ -84,18 +102,26 @@ static int options(int argc, char **argv, train_options *o)
             else if (strcmp(key,"--threads") == 0) o->threads = n;
             else if (strcmp(key,"--eval-every") == 0) { if (!n) return -1; o->eval_every = n; evaluation_options = 1; }
             else if (strcmp(key,"--eval-records") == 0) { o->eval_records = n; evaluation_options = 1; }
-            else if (strcmp(key,"--rank") == 0) o->rank = n;
+            else if (strcmp(key,"--rank") == 0) { o->rank = n; rank_set = 1; }
             else if (strcmp(key,"--seed") == 0) o->config.seed = n;
+            else if (!strcmp(key,"--qlora-gpu-mib")) {
+                if (n > SIZE_MAX/mib || o->qlora_gpu_memory != SIZE_MAX) return -1;
+                o->qlora_gpu_memory = n*mib;
+            }
+            else if (!strcmp(key,"--qlora-cpu-mib")) {
+                if (n > SIZE_MAX/mib || n > 1048576 || o->qlora_cpu_memory != SIZE_MAX) return -1;
+                o->qlora_cpu_memory = n*mib;
+            }
             else if (strcmp(key,"--device-memory-mib") == 0) {
-                if (!n || n > SIZE_MAX/(1024U*1024U)) return -1;
-                o->device_memory = n*1024U*1024U;
+                if (!n || n > SIZE_MAX/mib) return -1;
+                o->device_memory = n*mib;
             }
             else if (strcmp(key,"--memory-mib") == 0) {
-                if (n == 0 || n > SIZE_MAX/(1024U*1024U)) return -1;
-                o->memory = n*1024U*1024U;
+                if (n == 0 || n > SIZE_MAX/mib) return -1;
+                o->memory = n*mib;
             } else {
                 if (n == 0 || n > UINT32_MAX) return -1;
-                if (strcmp(key,"--context") == 0) o->config.context_length = (uint32_t)n;
+                if (strcmp(key,"--context") == 0) { o->config.context_length = (uint32_t)n; context_set = 1; }
                 else if (strcmp(key,"--dimension") == 0) o->config.embedding_length = (uint32_t)n;
                 else if (strcmp(key,"--ff") == 0) o->config.feed_forward_length = (uint32_t)n;
                 else if (strcmp(key,"--layers") == 0) o->config.block_count = (uint32_t)n;
@@ -108,6 +134,21 @@ static int options(int argc, char **argv, train_options *o)
     if (strcmp(o->compute,"cpu") && strcmp(o->compute,"cuda")) return -1;
     int pretrain = strcmp(o->mode,"pretrain") == 0;
     if (!pretrain && strcmp(o->mode,"cpt") != 0 && strcmp(o->mode,"sft") != 0 && strcmp(o->mode,"dpo") != 0) return -1;
+    if (!rank_set) o->rank = o->qlora ? 4 : 8;
+    if (!o->rate_explicit) o->rate = o->qlora ? 3e-5f : 0.001f;
+    if (o->qlora && (pretrain || strcmp(o->compute,"cuda") || !o->rank || SIZE_MAX/mib < 12288)) return -1;
+    if (!o->device_memory) o->device_memory = (o->qlora ? 12288U : 1024U)*mib;
+    if (!o->memory) o->memory = (o->qlora ? 4096U : 256U)*mib;
+    if (o->qlora) {
+        if (!context_set) o->config.context_length = 96;
+        if (o->qlora_gpu_memory == SIZE_MAX) {
+            size_t cap = (o->device_memory/mib)*3/4;
+            o->qlora_gpu_memory = (cap < 7168 ? cap : 7168)*mib;
+        }
+        if (o->qlora_cpu_memory == SIZE_MAX) o->qlora_cpu_memory = 12288*mib;
+        if (!o->qlora_gpu_memory || o->qlora_gpu_memory >= o->device_memory) return -1;
+    } else if (o->qlora_recompute >= 0 || o->qlora_gpu_memory != SIZE_MAX ||
+               o->qlora_cpu_memory != SIZE_MAX) return -1;
     if (o->data == NULL || o->output == NULL || o->steps == 0 || o->rank > 256 ||
         o->accumulate == 0 || o->accumulate > 1024 || o->control_stdin > 1 || o->threads > 64 ||
         (evaluation_options && o->eval_data == NULL) ||
@@ -163,9 +204,7 @@ static int encode_record(nya_train_decoder *model, const char *prompt, const cha
 static nya_train_tensor *sequence_loss(nya_train_decoder *model, nya_train_graph *graph,
     const train_sequence *s, int logprob)
 {
-    nya_train_tensor *logits = nya_train_decoder_forward(model,graph,s->tokens,s->count-1);
-    return logprob ? nya_train_logprob(logits,s->tokens+1,s->mask,s->count-1) :
-        nya_train_cross_entropy(logits,s->tokens+1,s->mask,s->count-1);
+    return nya_train_decoder_sequence_loss(model,graph,s->tokens,s->mask,s->count-1,logprob);
 }
 
 typedef struct train_dataset {
@@ -183,8 +222,8 @@ static void dataset_free(train_dataset *dataset)
     free(dataset->records); sequence_free(&dataset->corpus); memset(dataset,0,sizeof(*dataset));
 }
 
-/* Parse both datasets identically. DPO reference scores are cached before a
-   resumed policy is loaded; evaluation cannot redefine the reference policy. */
+/* CPU reference scores are cached before a resumed policy is loaded. Native
+   QLoRA defers scoring until the frozen model is ready on the CUDA session. */
 static int dataset_parse(nya_train_decoder *model, char *text, size_t bytes,
     size_t context, const train_options *o, train_dataset *dataset, int score_reference,
     char *error, size_t capacity)
@@ -235,8 +274,17 @@ bad_record:
 static nya_train_decoder *train_decoder(const train_options *o, const nya_model *base,
     size_t *context, char *error, size_t capacity)
 {
-    nya_train_decoder *m = base == NULL ? nya_train_decoder_create(&o->config,error,capacity) :
-        nya_train_decoder_from_model((nya_model *)base,o->rank,(float)(o->rank == 0 ? 1 : o->rank*2),o->memory,error,capacity);
+    nya_train_decoder *m;
+    if (o->qlora) {
+        m = nya_train_decoder_from_model_seeded((nya_model *)base,o->rank,(float)(o->rank*2),
+                                                o->memory,o->config.seed,error,capacity);
+        if (m && nya_train_decoder_qlora_preflight(m,o->qlora_gpu_memory,o->qlora_cpu_memory,error,capacity)) {
+            nya_train_decoder_free(m); return NULL;
+        }
+    } else {
+        m = base == NULL ? nya_train_decoder_create(&o->config,error,capacity) :
+            nya_train_decoder_from_model((nya_model *)base,o->rank,(float)(o->rank == 0 ? 1 : o->rank*2),o->memory,error,capacity);
+    }
     if (m != NULL) {
         *context = o->config.context_length;
         size_t limit = nya_train_decoder_configuration(m)->context_length;

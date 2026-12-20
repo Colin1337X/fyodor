@@ -24,11 +24,10 @@ import{backend}from"./api.js";
 import {formatConversation, normalizeChat, generationOptions} from "./session.js";
 import {workspaceMarkup, apiMarkup, engineControl} from "./workspace.js";
 import{chooseCheckpoint,chooseDataset,chooseMetrics,chooseModel,chooseOutput,getBackendConnection,invokeDesktop}from"./platform.js";
-import {trainers, normalizeTraining, switchTrainer, hasTrainer, trainingArgs} from './training-backends.js';
+import {savedTraining, normalizeTraining, setQLoRA, supportsQLoRA, trainingArgs} from './training-backends.js';
 import {LLAMA,endpointRequest,restoreProviders,savedProviders,selectedModels} from './providers.js';
 import {connectionSettings,llamaOptions} from './provider-controls.js';
 
-const trainingDrafts = new Map();
 // Accumulation processes one sequence (or DPO pair) at a time; validation
 // uses a fixed prefix at configured intervals and never updates weights.
 // Storage and imported chats are untrusted. A corrupt value must not blank the app.
@@ -42,7 +41,7 @@ for(const entry of Array.isArray(persisted.chats)?persisted.chats.slice(0,300):[
 }
 persisted.chats=restored;
 const defaults={temperature:.8,top_p:.95,top_k:40,max_tokens:256,seed:"",system:"",frequency_penalty:0,presence_penalty:0,stop:"",localStop:"",draft_model_id:"",speculative_tokens:4};
-const trainingDefaults={backend:'native',mode:"pretrain",data:"",output:"",base:"",checkpoint:"",resume:"",metrics:"",steps:100,accumulate:1,threads:0,evalData:"",evalEvery:10,evalRecords:0,learningRate:.001,rank:0,beta:.1,context:256,dimension:64,feedForward:128,layers:2,heads:4,kvHeads:2,seed:42,memoryMib:256,compute:"cpu",deviceMemoryMib:1024,qlora:false,qloraRecompute:'off',qloraGpuMib:7168,qloraCpuMib:12288};
+const trainingDefaults={backend:'native',mode:"pretrain",data:"",output:"",base:"",checkpoint:"",resume:"",metrics:"",steps:100,accumulate:1,threads:0,evalData:"",evalEvery:10,evalRecords:0,learningRate:.001,rank:0,beta:.1,context:256,dimension:64,feedForward:128,layers:2,heads:4,kvHeads:2,seed:42,memoryMib:256,compute:"cpu",deviceMemoryMib:1024,qlora:false,qloraRecompute:'auto',qloraGpuMib:7168,qloraCpuMib:12288};
 // Restore only known primitive settings. Imported storage cannot introduce
 // arbitrary attribute strings where a numeric control is expected.
 function restoreSettings(defaults, value){
@@ -63,15 +62,9 @@ const s={
   recents:recentModels(persisted.recents),hideHistory:persisted.hideHistory===true,
   chats:persisted.chats||[],active:persisted.active||null,params:restoreSettings(defaults,persisted.params),
   provider:activeProvider,
-  agent:restoreSettings({enabled:false,maxTurns:6},persisted.agent),training:restoreSettings(trainingDefaults,persisted.training),
+  agent:restoreSettings({enabled:false,maxTurns:6},persisted.agent),training:normalizeTraining(restoreSettings(trainingDefaults,savedTraining(persisted))),
   trainStatus:{running:false,exitCode:null},logs:[],appLogs:[],busy:false,query:"",lastPrompt:"",labAnswer:null,
 };
-normalizeTraining(s.training);
-for(const name of Object.keys(trainers)){
-  const draft=persisted.trainingDrafts?.[name];
-  if(name!==s.training.backend&&draft?.backend===name)
-    trainingDrafts.set(name,normalizeTraining(restoreSettings(trainingDefaults,draft)));
-}
 s.agent.maxTurns=Math.max(1,Math.min(24,Math.trunc(s.agent.maxTurns)));
 // Window-only state never enters session storage or backend payloads.
 const ui={benchmarks:[],logPaused:false,error:'',messageLimit:80,trainingDevices:null,trainingDevicesPending:false,trainingDevicesChecked:false,trainingDevicesError:''};
@@ -81,7 +74,7 @@ const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+"";
 const mid=m=>m.id??m.model_id;
 const mname=m=>m.name||m.path?.split(/[\\/]/).pop()||`model ${mid(m)}`;
 const root=document.querySelector("#app");
-function save(){try{localStorage.setItem("fyodor-state",JSON.stringify({view:s.view,recents:s.recents,hideHistory:s.hideHistory,selected:s.selected,chats:s.chats,active:s.active,params:s.params,...savedProviders(s.provider,profiles),agent:s.agent,training:s.training,trainingDrafts:Object.fromEntries([...trainingDrafts].filter(([name])=>name!==s.training.backend))}))}catch{toast("Session storage is full; export chats to keep a copy.","error")}}
+function save(){try{localStorage.setItem("fyodor-state",JSON.stringify({view:s.view,recents:s.recents,hideHistory:s.hideHistory,selected:s.selected,chats:s.chats,active:s.active,params:s.params,...savedProviders(s.provider,profiles),agent:s.agent,training:s.training}))}catch{toast("Session storage is full; export chats to keep a copy.","error")}}
 const sanitize=text=>redact(text,[profiles.openai.apiKey,profiles[LLAMA].apiKey,ui.localToken]);
 function log(message,source="ui"){message=sanitize(message);s.appLogs.push(`[${new Date().toLocaleTimeString()}] [${source}] ${message}`);if(s.appLogs.length>400)s.appLogs.shift()}
 function toast(text,kind=""){const node=document.querySelector("#toast");if(!node)return;node.textContent=text;node.className="show "+kind;clearTimeout(toast.timer);toast.timer=setTimeout(()=>node.className="",2600)}
@@ -239,8 +232,7 @@ function trainingInput(id,label){
     <button type="button" data-pick="${id}" aria-label="Browse for ${label}">Browse</button></div></div>`;
 }
 function trainingView(){
-  const {backend:trainer,mode,compute,qlora}=s.training, native=trainer==='native';
-  const suffix=native?'.ckpt':'.npz';
+  const {mode,compute,qlora}=s.training;
   const about=qlora?'Train a separate LoRA adapter while keeping the quantized base in VRAM and system memory.':
     mode==='pretrain'?'Train a new model from UTF-8 text and export a GGUF file.':
     'Continue from a GGUF model. Use rank 0 for full training or a positive rank for LoRA.';
@@ -249,12 +241,10 @@ function trainingView(){
   viewRoot.innerHTML=`<div class="training-view"><section class="training-head"><div><label>TRAINING</label><h1>Training workspace</h1>
     <p>${about}</p></div><span class="train-state ${s.trainStatus.running?"running":""}">${s.trainStatus.running?(s.trainStatus.stopping?"SAVING / STOPPING":"RUNNING"):s.trainStatus.exitCode==null?"IDLE":"EXIT "+s.trainStatus.exitCode}</span></section>
     <form id="training-form">
-      <section class="panel training-engine" aria-label="Training backend">
-        <label class="field">Training backend<select id="train-backend" aria-describedby="training-backend-note">
-          ${Object.entries(trainers).map(([id,title])=>`<option value="${id}" ${id===trainer?'selected':''}>${title}</option>`).join('')}
-        </select></label>
+      <section class="panel training-engine" aria-label="Training engine">
+        <strong>Native Fyodor</strong>
         <p class="muted" id="training-backend-note" role="status"></p>
-        <button type="button" id="refresh-training">Check availability</button>
+        <button type="button" id="refresh-training">Check devices</button>
       </section>
       <section class="panel training-files"><header><div><label>RUN</label><h2>Inputs</h2></div></header>
         <label class="field">Training mode<select id="train-mode" data-train="mode">
@@ -267,24 +257,26 @@ function trainingView(){
         ${trainingInput("evalData","Validation dataset (optional)")}
         ${mode!=='pretrain'?trainingInput("base","Base model"):""}
         ${trainingInput("output",qlora?"Output adapter · .gguf":"Output model · .gguf")}
-        ${trainingInput("checkpoint",`Save checkpoint · ${suffix} (optional)`)}
-        ${trainingInput("resume",native?'Resume native checkpoint (.ckpt, optional)':'Resume Python checkpoint (.npz, optional)')}
-        ${qlora?'<p class="fine-print">Load the adapter with the original base. Resume training with that base and its QLoRA checkpoint.</p>':native?'':'<p class="fine-print">PyTorch and TensorFlow can resume each other’s .npz checkpoints. Use new paths for saved files.</p>'}
+        ${trainingInput("checkpoint","Save new checkpoint · .ckpt (optional)")}
+        ${trainingInput("resume","Resume native checkpoint · .ckpt (optional)")}
+        ${qlora?'<p class="fine-print">Use the adapter with the original base. Resume with that base and its QLoRA checkpoint.</p>':''}
         ${trainingInput("metrics","Metrics CSV (optional)")}
         <div class="run-actions"><button class="blue-action" id="start-training" type="submit">Start training</button><button class="danger-action" id="stop-training" type="button" ${s.trainStatus.running&&!s.trainStatus.stopping?"":"disabled"}>Stop &amp; save</button></div>
-        <p class="fine-print">Stop finishes the current update and saves the output model and optional checkpoint. Closing the app waits for saving.</p>
+        <p class="fine-print">Choose a new path for each saved file. Stop finishes the current update and saves the ${qlora?'adapter':'model'} and optional checkpoint. Closing the app waits for saving.</p>
       </section>
       <section class="panel training-config"><header><div><label>CONFIGURATION</label><h2>Optimizer and model</h2></div></header>
         <div class="config-grid">
           <label class="field">Training device<select id="train-compute" data-train="compute"><option value="cpu">CPU</option><option value="cuda">CUDA</option></select></label>
           <p id="training-device-note" class="fine-print"></p>
-          ${trainer==='pytorch' && mode!=='pretrain'?`<label class="field">Base weights<select id="train-qlora">
+          ${mode!=='pretrain'?`<label class="field">Base weights<select id="train-qlora">
             <option value="dense">Full precision</option><option value="packed" ${qlora?'selected':''}>QLoRA · quantized GGUF</option>
-          </select></label><p class="fine-print">${qlora?'The frozen GPU cache counts toward the total GPU budget. Remaining blocks stay in RAM.':'Choose QLoRA to train a quantized base with CUDA and CPU offload.'}</p>`:''}
+          </select></label><p class="fine-print">${qlora?'The frozen GPU cache counts toward the total GPU budget. Remaining blocks stay in RAM.':'QLoRA uses CUDA to train an adapter on a frozen quantized GGUF.'}</p>`:''}
           ${compute==="cuda"?trainingNumber("deviceMemoryMib","GPU training budget (MiB)",1):""}
-          ${qlora?trainingNumber('qloraGpuMib','Frozen weights in VRAM (MiB)',0)+trainingNumber('qloraCpuMib','Frozen weights in RAM (MiB)',0):''}
-          ${qlora?`<label class="field">Gemma 4 activations<select id="train-recompute" data-train="qloraRecompute">
-            <option value="off">Keep for backward</option><option value="on" ${s.training.qloraRecompute==='on'?'selected':''}>Recompute to save VRAM</option>
+          ${qlora?trainingNumber('qloraGpuMib','Frozen weights in VRAM (MiB)',1)+trainingNumber('qloraCpuMib','Frozen weights in RAM (MiB)',0):''}
+          ${qlora?`<label class="field">Activations<select id="train-recompute" data-train="qloraRecompute">
+            <option value="auto">Auto · use model default</option>
+            <option value="off" ${s.training.qloraRecompute==='off'?'selected':''}>Keep for backward</option>
+            <option value="on" ${s.training.qloraRecompute==='on'?'selected':''}>Recompute · Gemma 4 only</option>
           </select></label>`:''}
           ${trainingNumber("steps","Optimizer updates",1)}
           ${trainingNumber("learningRate","Learning rate",.000001,'step="any"')}
@@ -292,7 +284,7 @@ function trainingView(){
           ${trainingNumber("evalRecords","Validation records (0 = all)",0)}
           ${trainingNumber("threads","CPU threads (0 = auto)",0,'max="64" step="1"')}
           ${trainingNumber("accumulate","Sequences per update",1,'max="1024" step="1"')}
-          ${mode!=='pretrain'?trainingNumber("rank","LoRA rank",0,'max="256"'):''}
+          ${mode!=='pretrain'?trainingNumber("rank","LoRA rank",qlora?1:0,'max="256"'):''}
           ${mode==='dpo'?trainingNumber("beta","DPO beta",.0001,'step="any"'):''}
           ${trainingNumber("context","Context",1)}${trainingNumber("memoryMib","Memory budget (MiB)",1)}
           ${mode==='pretrain'?`${trainingNumber("dimension","Dimension",1)}${trainingNumber("feedForward","Feed-forward",1)}
@@ -304,33 +296,15 @@ function trainingView(){
     </form>
     <section class="panel training-live" id="training-live" aria-label="Training telemetry"></section>
   </div>`;
-  const selector=viewRoot.querySelector('#train-backend');
-  selector.onchange=()=>{
-    if (s.trainStatus.running || !hasTrainer(selector.value,ui.trainingBackends)) {selector.value=trainer;return;}
-    collectTraining();
-    s.training=switchTrainer(s.training,selector.value,trainingDrafts);
-    save();
-    trainingView();
-    viewRoot.querySelector('#train-backend').focus();
-  };
   viewRoot.querySelector('#refresh-training').onclick=refreshTrainingDevices;
   document.querySelector("#train-mode").value=mode;
   document.querySelector("#train-compute").value=compute;
   const packed=viewRoot.querySelector('#train-qlora');
   if(packed) packed.onchange=()=>{
     collectTraining();
-    const t=s.training;
-    t.qlora=packed.value==='packed';
-    t.resume=''; t.checkpoint=''; t.output='';
-    if(t.qlora){
-      t.compute='cuda';
-      if(!t.rank)t.rank=4;
-      if(t.deviceMemoryMib===1024)t.deviceMemoryMib=12288;
-      if(t.memoryMib===256)t.memoryMib=4096;
-      if(t.context===256)t.context=96;
-      if(t.learningRate===.001)t.learningRate=.00003;
-    }
+    setQLoRA(s.training,packed.value==='packed');
     save();trainingView();
+    viewRoot.querySelector('#train-qlora').focus();
   };
   updateTrainingDevices();
   if(window.__TAURI_INTERNALS__&&!ui.trainingDevicesChecked)refreshTrainingDevices();
@@ -564,46 +538,42 @@ async function generate(prompt,source="chat"){
 }
 
 function updateTrainingDevices(){
-  const desktop=!!window.__TAURI_INTERNALS__, trainer=s.training.backend;
-  const selector=document.querySelector('#train-backend');
-  if(!selector)return;
-  const pending=ui.trainingDevicesPending, canUse=hasTrainer(trainer,ui.trainingBackends);
-  selector.disabled=s.trainStatus.running || ui.launchingTraining;
-  for(const opt of selector.options){
-    opt.disabled=!hasTrainer(opt.value,ui.trainingBackends);
-    opt.textContent=trainers[opt.value]+(opt.disabled?(pending?' · checking…':' · unavailable'):'');
-  }
-  const missing=['pytorch','tensorflow'].filter(t=>!hasTrainer(t,ui.trainingBackends)).map(t=>trainers[t]);
-  const backendNote=document.querySelector('#training-backend-note');
-  const support=!desktop?'Open Fyodor Desktop to check installed backends and start training.':
-    pending?'Checking the bundled trainer and optional Python frameworks…':
-    ui.trainingBackendsError?'Could not check the Python frameworks. Update the bundled trainer, then check again.':
-    !canUse?`${trainers[trainer]} is unavailable. Choose another backend or install it and check again.`:
-    missing.length?`Unavailable in the trainer environment · ${missing.join(' and ')}. Check again after installing.`:
-    'Native Fyodor, PyTorch and TensorFlow are available.';
-  if(backendNote.textContent!==support)backendNote.textContent=support;
-  document.querySelector('#refresh-training').disabled=!desktop || pending || s.trainStatus.running || ui.launchingTraining;
-  const cuda=document.querySelector('#train-compute option[value="cuda"]');
-  cuda.disabled=trainer==='native'?ui.trainingDevices?.cuda!==true:!canUse;
-  cuda.textContent=cuda.disabled?(pending?'CUDA (checking…)':'CUDA (unavailable)'):'CUDA';
-  const deviceNote=document.querySelector('#training-device-note');
-  deviceNote.textContent=trainer!=='native'?
-    `${trainers[trainer]} checks CUDA when you start a GPU run. If CUDA is unavailable, the run stops without switching to CPU.`:ui.trainingDevicesError||
-    (!desktop?'Device selection is available in the desktop app.':pending?'Checking the bundled trainer…':
-      ui.trainingDevices?.cuda?'CUDA is available. Training stays on your selected device.':'The bundled trainer currently supports CPU training.');
-  document.querySelector('#start-training').disabled=!desktop || !canUse || !!ui.launchingTraining || s.trainStatus.running ||
-    (trainer!=='native' && pending) || (s.training.compute==='cuda' && cuda.disabled);
+  const note=document.querySelector('#training-backend-note');
+  if(!note)return;
+  const desktop=!!window.__TAURI_INTERNALS__, pending=ui.trainingDevicesPending;
+  const busy=s.trainStatus.running || ui.launchingTraining;
+  const cuda=ui.trainingDevices?.cuda===true && !pending;
+  const qloraReady=!pending && supportsQLoRA(ui.trainingDevices);
+  note.textContent=!desktop?'Open Fyodor Desktop to start training.':
+    pending?'Checking available devices…':ui.trainingDevicesError ||
+    (cuda?'CPU and CUDA available.':'CPU available. CUDA requires a compatible GPU and trainer build.');
+  document.querySelector('#refresh-training').disabled=!desktop || pending || busy;
+  const option=document.querySelector('#train-compute option[value="cuda"]');
+  option.disabled=!cuda;
+  option.textContent=cuda?'CUDA':pending?'CUDA (checking…)':'CUDA (unavailable)';
+  const packed=document.querySelector('#train-qlora option[value="packed"]');
+  if(packed)packed.disabled=!qloraReady;
+  document.querySelector('#training-device-note').textContent=packed && cuda && !qloraReady ?
+    'QLoRA requires an SM 80 or newer CUDA GPU and cuBLAS. Full precision is available.' :
+    s.training.compute==='cuda' ?
+    (cuda?'The run stays on CUDA.':'Check CUDA availability or select CPU to continue without QLoRA.') :
+    'Set CPU threads to 0 to use the available host cores.';
+  document.querySelector('#start-training').disabled=!desktop || pending || busy ||
+    ui.trainingDevices?.[s.training.compute]!==true || (s.training.qlora && !qloraReady);
 }
 async function refreshTrainingDevices(){
   if(ui.trainingDevicesPending || !window.__TAURI_INTERNALS__)return;
   ui.trainingDevicesPending=true;ui.trainingDevicesChecked=true;updateTrainingDevices();
-  const [devices,backends]=await Promise.allSettled([invokeDesktop('training_capabilities'),invokeDesktop('training_backends')]);
-  for(const [field,probe] of [['trainingDevices',devices],['trainingBackends',backends]]){
-    ui[field]=probe.status==='fulfilled'?probe.value:null;
-    ui[field+'Error']=probe.status==='rejected'?sanitize(probe.reason?.message||probe.reason):'';
-    if (ui[field+'Error'])log(ui[field+'Error'],'trainer');
+  try {
+    ui.trainingDevices=await invokeDesktop('training_capabilities');
+    ui.trainingDevicesError='';
+  } catch(error){
+    ui.trainingDevices=null;
+    ui.trainingDevicesError=sanitize(error?.message||error||'Cannot check the native trainer. Check devices again.');
+    log(ui.trainingDevicesError,'trainer');
+  } finally {
+    ui.trainingDevicesPending=false;updateTrainingDevices();
   }
-  ui.trainingDevicesPending=false;updateTrainingDevices();
 }
 async function refreshTraining(){
   if(!window.__TAURI_INTERNALS__)return;
@@ -699,7 +669,7 @@ document.addEventListener("click",async event=>{
     if(pick==="data"||pick==="evalData")path=await chooseDataset();
     else if(pick==="output")path=await chooseOutput();
     else if(pick==="metrics")path=await chooseMetrics();
-    else if(pick==="checkpoint"||pick==="resume")path=await chooseCheckpoint(pick==="checkpoint",s.training.backend==='native'?'ckpt':'npz');
+    else if(pick==="checkpoint"||pick==="resume")path=await chooseCheckpoint(pick==="checkpoint");
     else path=await chooseModel();
     if(path){s.training[pick]=path;save();trainingView()}
   }
@@ -717,7 +687,7 @@ document.addEventListener("input",event=>{
       document.querySelector('#train-resume').value='';
     collectTraining();
     if(s.training.qlora && (s.training.mode==='pretrain' || s.training.compute!=='cuda')){
-      s.training.qlora=false; s.training.output=''; s.training.resume=''; s.training.checkpoint=''; save();
+      setQLoRA(s.training,false); save();
     }
     if(["train-mode","train-compute"].includes(event.target.id))trainingView()
   }
@@ -760,9 +730,9 @@ document.addEventListener("submit",async event=>{
     if(document.querySelector('#start-training').disabled)return;
     collectTraining();ui.launchingTraining=true;updateTrainingDevices();
     try {
-      const args=trainingArgs(s.training,ui.trainingBackends,ui.trainingDevices);
+      const args=trainingArgs(s.training,ui.trainingDevices);
       await invokeDesktop('start_training',{args});
-      log(trainers[args.backend]+' training started','trainer');toast('Training started','success');
+      log('Native Fyodor training started','trainer');toast('Training started','success');
       await refreshTraining();
     } catch(error){
       const message=sanitize(error.message||error);

@@ -240,10 +240,59 @@ static int unicode_files(void)
     return 0;
 }
 
+static int qlora_preflight(void)
+{
+    /* No device or GGUF payload is needed to bind LoRA factors and test the
+       cache plan. Embeddings appear after the projections in file order. */
+    nya_llm_tensor tensors[] = {
+        {.name="blk.0.attn_q.weight",.dimensions={32,4},.dimension_count=2,.type=NYA_LLM_TENSOR_Q4_0,.data_size=72},
+        {.name="blk.0.attn_k.weight",.dimensions={32,2},.dimension_count=2,.type=NYA_LLM_TENSOR_Q4_0,.data_size=36},
+        {.name="token_embd.weight",.dimensions={32,8},.dimension_count=2,.type=NYA_LLM_TENSOR_Q4_0,.data_size=144},
+        {.name="per_layer_token_embd.weight",.dimensions={32,1},.dimension_count=2,.type=NYA_LLM_TENSOR_Q4_0,.data_size=18}
+    };
+    nya_llm_layer layer = {.head_dimension=2,.query=tensors,.key=tensors+1};
+    nya_llm_context source = {.is_gemma=1,.block_count=1,.layers=&layer,.context_length=128,
+        .rope_frequency_base=10000,.tensors=tensors,.tensor_count=4,
+        .token_embedding=tensors+2,.output=tensors+2,.ple_embedding=tensors+3};
+    nya_model base = {.generation_context=&source,.generation_supported=1};
+    train_options o = {.qlora=1,.rank=2,.memory=65536,.qlora_gpu_memory=216,.qlora_cpu_memory=54};
+    nya_train_decoder_defaults(&o.config);
+    char error[160]; size_t context;
+    /* 270 total bytes would fit if divisible. Only 54 GPU bytes remain
+       after the two embeddings, forcing the complete 72-byte matrix to RAM. */
+    REQUIRE(!train_decoder(&o,&base,&context,error,sizeof(error)) && strstr(error,"CPU budget"));
+    o.qlora_cpu_memory=72;
+    nya_train_decoder *m=train_decoder(&o,&base,&context,error,sizeof(error));
+    REQUIRE(m && context==128 && m->parameter_count==4);
+    REQUIRE(nya_train_decoder_qlora_preflight(m,161,270,error,sizeof(error)) && strstr(error,"embedding"));
+    REQUIRE(!nya_train_decoder_qlora_preflight(m,162,108,error,sizeof(error)));
+    REQUIRE(!nya_train_decoder_qlora_preflight(m,270,0,error,sizeof(error)));
+    nya_train_decoder *legacy=nya_train_decoder_from_model(&base,2,4,o.memory,error,sizeof(error));
+    o.config.seed=43;
+    nya_train_decoder *other=train_decoder(&o,&base,&context,error,sizeof(error));
+    REQUIRE(legacy && other);
+    const float *a=nya_train_parameter_data(m->parameters[0]);
+    REQUIRE(!memcmp(a,nya_train_parameter_data(legacy->parameters[0]),64*sizeof(float)));
+    REQUIRE(memcmp(a,nya_train_parameter_data(other->parameters[0]),64*sizeof(float)));
+    nya_train_decoder_free(other); nya_train_decoder_free(legacy); nya_train_decoder_free(m);
+    return 0;
+}
+
 int main(void)
 {
+    /* A map may contain holes, untrained tensors and out-of-order entries.
+       The streaming checkpoint identity must include every byte exactly once. */
+    unsigned char content[]="header|a|unused|b|alignment|trailer";
+    nya_llm_mapping map={.data=content,.size=sizeof(content)};
+    run_base_digest digest={&map,0,65537};
+    nya_llm_tensor a={.data=content+7,.data_size=1}, b={.data=content+16,.data_size=1};
+    run_digest_through(&digest,&b);
+    run_digest_through(&digest,&a);
+    REQUIRE(digest.position==17 && digest.hash==run_hash_bytes(65537,content,17));
+    run_digest_through(&digest,NULL);
+    REQUIRE(digest.position==sizeof(content) && digest.hash==run_hash_bytes(65537,content,sizeof(content)));
     REQUIRE(batch_start(UINT64_MAX,1024,9) == 6);
     REQUIRE(batch_start(SIZE_MAX-1,1024,SIZE_MAX) == SIZE_MAX-1024);
     REQUIRE(batch_start(0,1024,1) == 0);
-    return unicode_files() || control_pipe() || objective(0) || objective(1);
+    return qlora_preflight() || unicode_files() || control_pipe() || objective(0) || objective(1);
 }

@@ -8,6 +8,6 @@ pushd "%~dp0backend" || exit /b 1
 set "PATH=%CD%;%PATH%"
 fyodor.exe help
 echo.
-echo Use fyodor train --backends to check training providers. Type exit to close this shell.
+echo Use fyodor train --capabilities to check native training devices. Type exit to close this shell.
 "%ComSpec%" /d /k
 popd

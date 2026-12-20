@@ -76,4 +76,6 @@ int nya_train_session_parameter(nya_train_session *session, const nya_train_para
 nya_train_buffer nya_train_session_register(nya_train_session *session, const void *key,
     const void *data, size_t bytes);
 nya_train_buffer nya_train_session_lookup(nya_train_session *session, const void *key, size_t bytes);
+nya_train_buffer nya_train_session_frozen(nya_train_session *session, const void *key,
+    const void *data, size_t bytes, int embedding);
 #endif

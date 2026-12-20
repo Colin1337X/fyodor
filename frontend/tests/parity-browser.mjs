@@ -1,6 +1,6 @@
 // Optional desktop controls smoke test. The existing harness supplies a private
 // browser profile. The local HTTP fixture and simulated Tauri commands exercise
-// the UI without starting GPU inference, Python training or paid API requests.
+// the UI without starting GPU inference, training or paid API requests.
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
 import {readFile,writeFile} from 'node:fs/promises';
@@ -157,10 +157,9 @@ export async function parityBrowser({evaluate,reload,call,sessionId,output,file}
   // Only the disposable browser uses this command fixture. Native lifecycle
   // tests exercise the actual Rust supervisor and trainer separately.
   await evaluate(`(()=>{
-    window.qa={running:false};
+    window.qa={running:false,cuda:true};
     window.__TAURI_INTERNALS__={invoke:async (cmd,payload)=>{
-      if(cmd==='training_capabilities')return {cpu:true,cuda:true};
-      if(cmd==='training_backends')return {native:true,pytorch:true,tensorflow:false};
+      if(cmd==='training_capabilities')return {cpu:true,cuda:qa.cuda,...('qlora' in qa?{qlora:qa.qlora}:{})};
       if(cmd==='start_training'){qa.running=true;qa.args=payload.args;return;}
       if(cmd==='training_status')return {running:qa.running,stopping:false,exitCode:qa.stopped?0:null};
       if(cmd==='stop_training'){qa.running=false;qa.stopped=true;return;}
@@ -186,43 +185,62 @@ export async function parityBrowser({evaluate,reload,call,sessionId,output,file}
   }else await click('#companion-cancel');
   await call('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false},sessionId);
   await click('.rail [data-view=training]');
-  await waitFor('document.querySelector("#train-backend option[value=pytorch]")?.disabled===false');
-  assert.ok(await evaluate('document.querySelector("#train-backend option[value=tensorflow]").disabled'));
-  await set('train-backend','pytorch','change');
+  await waitFor('document.querySelector("#train-compute option[value=cuda]")?.disabled===false');
+  assert.ok(await evaluate('!document.querySelector("#train-backend") && document.querySelector(".training-engine").textContent.includes("Native Fyodor")'));
+  assert.ok(await evaluate('!document.querySelector("#train-qlora")'));
   await set('train-mode','dpo');
-  await set('train-compute','cuda');
   await set('train-qlora','packed','change');
-  await set('train-recompute','on');
+  assert.equal(await evaluate('document.querySelector("#train-recompute").value'),'auto');
+  assert.equal(await evaluate('document.querySelector("#train-compute").value'),'cuda');
+  await set('train-recompute','off');
   await set('train-base','original.gguf');
   await set('train-data','training.tsv');
   await evaluate(`(()=>{ const rank=document.querySelector('[data-train="rank"]');
     rank.value='8';rank.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   await set('train-output','weights.gguf');
-  await set('train-checkpoint','progress.npz');
+  await set('train-checkpoint','progress.ckpt');
+  await set('train-resume','previous.ckpt');
   await set('train-metrics','metrics.csv');
-  await capture('training-backends');
-  await capture('training-backends-mobile',390);
+  await capture('training-native');
+  await capture('training-native-mobile',390);
   await click('#start-training');
   await waitFor('window.qa.running && !document.querySelector("#stop-training").disabled');
   const args=await evaluate('window.qa.args');
-  assert.equal(args.backend,'pytorch');
+  assert.equal(args.backend,'native');
+  assert.equal(args.checkpoint,'progress.ckpt');
+  assert.equal(args.resume,'previous.ckpt');
   assert.equal(args.metrics,'metrics.csv');
   assert.equal(args.compute,'cuda');
   assert.equal(args.mode,'dpo');
   assert.equal(args.rank,8);
   assert.equal(args.qlora,true);
   assert.equal(args.qloraGpuMib,7168);
-  assert.equal(args.qloraRecompute,'on');
+  assert.equal(args.qloraRecompute,'off');
   assert.equal(args.context,96);
   assert.equal(args.qloraCpuMib,12288);
   assert.equal(args.deviceMemoryMib,12288);
   assert.equal(args.base,'original.gguf');
   await click('#stop-training');
-  await waitFor('window.qa.stopped && !document.querySelector("#train-backend").disabled');
-  await set('train-backend','native','change');
+  await waitFor('window.qa.stopped && !document.querySelector("#start-training").disabled');
+  await evaluate('window.qa.qlora=false');
+  await click('#refresh-training');
+  await waitFor('document.querySelector("#train-qlora option[value=packed]").disabled && document.querySelector("#training-device-note").textContent.includes("cuBLAS")');
+  assert.ok(await evaluate('!document.querySelector("#train-compute option[value=cuda]").disabled && document.querySelector("#start-training").disabled'));
+  await evaluate('window.qa.qlora=true');
+  await click('#refresh-training');
+  await waitFor('!document.querySelector("#train-qlora option[value=packed]").disabled && !document.querySelector("#start-training").disabled');
+  assert.equal(await evaluate('document.querySelector("#train-recompute").value'),'off');
+  await evaluate('window.qa.cuda=false');
+  await click('#refresh-training');
+  await waitFor('document.querySelector("#train-compute option[value=cuda]").disabled && document.querySelector("#start-training").disabled');
+  await set('train-compute','cpu');
+  assert.ok(await evaluate('document.querySelector("#train-qlora option[value=packed]").disabled'));
   assert.equal(await evaluate('document.querySelector("#train-checkpoint").value'),'');
+  assert.equal(await evaluate('document.querySelector("#train-resume").value'),'');
+  await set('train-checkpoint','new.ckpt');
   await reload();
-  await waitFor('!!document.querySelector("#train-backend")');
-  assert.equal(await evaluate('JSON.parse(localStorage.getItem("fyodor-state")).trainingDrafts.pytorch.checkpoint'),'progress.npz');
+  await waitFor('!!document.querySelector("#train-checkpoint")');
+  assert.equal(await evaluate('document.querySelector("#train-checkpoint").value'),'new.ckpt');
+  assert.ok(await evaluate('!JSON.parse(localStorage.getItem("fyodor-state")).trainingDrafts'));
   console.log('Local HTTP fixture, Stop, comparison import, responsive layout and training UI command fixture passed.');
 }

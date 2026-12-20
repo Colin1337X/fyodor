@@ -14,8 +14,8 @@ Prefill performance and new training optimizations follow the decode milestone.
 The product remains C17/C23. General optional C++ belongs in root `optcpp/`;
 dedicated CUDA components stay in `CUDA/`, with ROCm, MLX and Vulkan independently
 detachable. This root location follows the user's later instruction, superseding
-the original brief's `backend/optcpp` location. Benchmark tooling may use Python;
-the deployed runtime does not acquire a Python or foreign framework dependency.
+the original brief's `backend/optcpp` location. Benchmark tools use Node.js and small C helpers.
+The deployed inference and training engines remain native.
 
 ## Existing boundaries to preserve
 

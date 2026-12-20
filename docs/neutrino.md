@@ -11,9 +11,11 @@ In the packaged workbench, start a model with `fyodor serve` in one terminal.
 In the CLI launcher, use `fyodor neutrino doctor`, then `fyodor neutrino start`.
 Open the URL it prints. Run `fyodor neutrino status` or `fyodor neutrino stop`
 to manage the session. Every example below also works with `fyodor neutrino`
-in place of `python scripts/neutrino_fyodor.py`.
+in place of `node scripts/neutrino_fyodor.mjs`.
 
-Use Python 3.10 or newer and a separate Neutrino installation. The launcher
+Use Node.js 22 or newer and a separate Neutrino installation. Set
+`FYODOR_COMPANION_NODE` to the full path of Node if it is outside `PATH`.
+The launcher
 looks in a sibling Neutrino checkout, the Windows checkout at
 `E:\proj\neutrino` and `PATH`. The packaged Windows build under
 `dist\unified-windows\Neutrino` includes its required libcurl DLL.
@@ -28,8 +30,8 @@ or command arguments. In PowerShell, from the Fyodor checkout, run
 ```powershell
 $env:FYODOR_API_BASE = 'http://127.0.0.1:PORT/v1'   # Replace PORT
 $env:FYODOR_API_KEY = [Net.NetworkCredential]::new('', (Read-Host 'Fyodor token' -AsSecureString)).Password
-python scripts/neutrino_fyodor.py doctor
-python scripts/neutrino_fyodor.py start
+node scripts/neutrino_fyodor.mjs doctor
+node scripts/neutrino_fyodor.mjs start
 ```
 
 Open the printed Tau URL, normally [http://127.0.0.1:7000/tau/](http://127.0.0.1:7000/tau/).
@@ -50,7 +52,7 @@ are accepted. The launcher restricts the provider to local HTTP.
 With the web session running and its roleplay story idle, try
 
 ```powershell
-python scripts/neutrino_fyodor.py sim
+node scripts/neutrino_fyodor.mjs sim
 ```
 
 This runs Neutrino's analytical tank-drain example on the CPU. The ten-second
@@ -104,7 +106,7 @@ outside services when used.
 
 ## Integration check
 
-Run `python -B backend/tests/neutrino_fyodor.py` with Neutrino installed.
+Run `node backend/tests/neutrino_fyodor.mjs` with Neutrino installed.
 This starts a disposable local HTTP model double, an actual Neutrino gateway
 and a temporary Tau workspace. It verifies authenticated streaming, roleplay,
 simulation, workspace persistence and shutdown without loading a GPU model.
@@ -114,5 +116,5 @@ The test trains a tiny byte model, starts an isolated CPU server, loads the
 exported GGUF and checks that the roleplay receives an assistant reply.
 
 ```powershell
-python -B backend/tests/neutrino_fyodor.py --backend build/fyodor-backend.exe --trainer build/fyodor-train.exe
+node backend/tests/neutrino_fyodor.mjs --backend build/fyodor-backend.exe --trainer build/fyodor-train.exe
 ```

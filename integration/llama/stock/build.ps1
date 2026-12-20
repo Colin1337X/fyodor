@@ -11,6 +11,9 @@ param(
     [switch] $WithCommon
 )
 $ErrorActionPreference = 'Stop'
+$node = Get-Command -Name node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
+& $node -e 'if (parseInt(process.versions.node, 10) < 22) process.exit(1)'
+if ($LASTEXITCODE) { throw 'Stock verification requires Node.js 22 or newer' }
 $Root = (Resolve-Path -LiteralPath $Root).Path
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\..").Path
 $source = (Get-Content "$Root\integration.json" -Raw | ConvertFrom-Json).control
@@ -44,7 +47,6 @@ $env:Path = "$tools;$(Split-Path $cmake);$vc\bin\HostX64\x64;$Sdk\bin\$SdkVersio
 $env:INCLUDE = "$vc\include;$Sdk\Include\$SdkVersion\ucrt;$Sdk\Include\$SdkVersion\shared;$Sdk\Include\$SdkVersion\um;$Sdk\Include\$SdkVersion\winrt"
 $env:LIB = "$vc\lib\x64;$Sdk\Lib\$SdkVersion\ucrt\x64;$Sdk\Lib\$SdkVersion\um\x64"
 $env:CL = '/MP1'
-$env:PYTHON_MANAGER_AUTOMATIC_INSTALL = 'false'
 
 # Use the exact same unmodified GGML and NVIDIA runtime binaries as the
 # fork. No patched llama library or Fyodor interface enters the control.
@@ -75,5 +77,5 @@ if ($WithCommon) {
 foreach ($name in 'ggml','ggml-base','ggml-cpu','ggml-cuda','cublas64_13','cublasLt64_13','cudart64_13') {
     Copy-Item -LiteralPath "$cache\build\bin\$name.dll" -Destination $bin
 }
-python -B "$PSScriptRoot\verify.py" --root $Root --output $Output
+& $node "$PSScriptRoot\verify.mjs" --root $Root --output $Output
 if ($LASTEXITCODE) {throw 'Import or export verification failed'}

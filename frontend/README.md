@@ -172,35 +172,45 @@ the sampling controls. Jobs in the footer opens current generation,
 benchmark and training activity. Ctrl/Cmd+K also finds Jobs, Memory inspector
 and Choose a local model. Stop & save remains in Training.
 
-### Select a training backend
+### Train with Native Fyodor
 
-Open **Create → Training**. **Native Fyodor · C** is the default. **Check availability**
-queries the bundled `fyodor-train --backends` and `--capabilities`. Native
-training offers CUDA when the trainer reports support. The CPU threads
-setting accepts 0 for automatic selection or 1–64 for an explicit limit.
-The native thread count reports configured capacity. It can change on resume.
+Open **Create → Training**. **Check devices** asks the bundled native
+`fyodor-train --capabilities` which devices are available. Choose CPU or CUDA.
+The CPU threads setting accepts 0 for automatic selection or 1–64 for an
+explicit limit. You can change the thread count on resume.
 See the [execution and correctness report](../backend/benchmarks/TRAINING_EXECUTION_20260925.md).
 
-**PyTorch** and **TensorFlow** support pretraining from UTF-8 text, continued
-pretraining (CPT), supervised fine-tuning (SFT) and preference tuning (DPO).
-For CPT, SFT and DPO, choose a base GGUF and set rank 0 for full training
-or a positive rank for LoRA. Each provider checks CUDA when a GPU run starts.
-If its runtime cannot use CUDA, the job stops. Choose CPU to run on the host.
-Set `FYODOR_TRAIN_PYTHON` to the absolute interpreter path before launching
-the desktop, or provide the trainer's adjacent `training/venv`. The interpreter
-needs NumPy and the selected framework. The availability check looks for the
-modules. A broken installation can still fail on import. The sidecar packaging
-step includes the three Python adapter scripts. Install frameworks separately.
+For a new model, select **Pretrain** and choose a UTF-8 text file. For continued
+pretraining (CPT), supervised fine-tuning (SFT) and preference tuning (DPO),
+choose a base GGUF. Use rank 0 for full training or a positive rank for LoRA.
+SFT accepts tab-separated prompts and responses. DPO takes a prompt, chosen
+response and rejected response on each tab-separated line.
 
-Use a new `.gguf` output path. PyTorch and TensorFlow share a Python
-checkpoint format. Either one can resume a `.npz` file saved by the other.
-Choose a new checkpoint path for the next save. Native checkpoints use `.ckpt`.
-The desktop saves a separate draft for each framework on this device,
-including checkpoint, output and metrics paths. The first time you switch
-providers, the desktop carries over the dataset, base model, mode, device and
-training settings and leaves output, resume, checkpoint and metrics paths empty.
-Each trainer accepts an optional metrics CSV path. **Stop & save** uses the
-trainer's control pipe and the status panel shows progress and exit status.
+For a frozen quantized base, select **Base weights → QLoRA**. This selects CUDA
+and trains a separate GGUF adapter for use with the original model. QLoRA needs
+a GPU with compute capability 8.0 or later and cuBLAS. **Check devices** queries
+the native trainer. Older trainers report only CPU and CUDA availability, so
+the desktop uses their CUDA status when the QLoRA flag is absent. Rank must
+be 1–256. The initial settings use rank 4, context 96 and learning rate 0.00003.
+The frozen GPU cache starts at 7,168 MiB within a 12,288 MiB total GPU budget.
+Set the cache to at least 1 MiB and below the total budget to leave room
+for activations and optimizer updates. The frozen CPU budget starts
+at 12,288 MiB and the training memory budget at 4,096 MiB.
+**Activations → Auto** leaves the choice to the trainer. It recomputes Gemma 4
+activations to save VRAM and keeps LLaMA activations for backward. Choose
+**Keep for backward** to disable recomputation or **Recompute** for Gemma 4.
+Changing the base weight mode
+clears save and resume paths to keep adapters and full models separate.
+
+Choose a new `.gguf` output path and, optionally, new paths for a native
+`.ckpt` checkpoint and metrics CSV. To resume, select the previous native
+checkpoint and use the same model, data, objective, optimizer settings and
+accumulation. The trainer validates checkpoint contents. Older framework
+checkpoints cannot be converted by changing the extension. When opening a
+workspace saved with another trainer, the desktop restores its native draft
+if available. Otherwise it retains shared inputs and clears the old run paths.
+**Stop & save** uses the trainer's control pipe. The status panel shows
+progress and exit status.
 
 An optional validation dataset enables held-out loss before training, at the
 selected optimizer-update interval and at the end. The record limit selects a
@@ -245,7 +255,8 @@ Set `FYODOR_QA_PARITY` to the full audit JSON to add a responsive import
 check, loopback model selection and streaming against a temporary HTTP
 fixture, and training controls against a simulated Tauri command bridge.
 The bridge exercises UI state and command payloads without launching a
-trainer. The Rust supervisor and Python trainers have separate tests.
+trainer. Set `FYODOR_TEST_TRAINER` to the native trainer executable to include
+process integration checks in the Rust supervisor tests.
 
 With `FYODOR_QA_PARITY` set, you can also set `FYODOR_QA_LLAMA` to an
 existing local server URL such as `http://127.0.0.1:8080/v1`. This adds

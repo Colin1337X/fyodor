@@ -6,6 +6,8 @@ On Windows, open **Agents → Open Companion** and browse to your working folder
 
 ## Local start
 
+Companion uses Node.js 22 or newer and the built-in Node modules. Install Node on `PATH` or set `FYODOR_COMPANION_NODE` to the absolute path of a trusted Node executable. A packaged copy at `backend\companions\node.exe` also works. Windows desktop control uses a local PowerShell process to load the Win32 helper.
+
 The packaged commands below run from the workbench folder. Start a model in one PowerShell window. In a second window, launch Companion and choose the folder you want to edit.
 
 ```powershell
@@ -49,9 +51,9 @@ Use a chat completions endpoint. Remote connections require HTTPS. Redirects are
 ## Verification
 
 ```powershell
-python -B backend/tests/agent_workflow.py
-python -B backend/tests/agent_workflow.py E:/fyodor-run/workbench/backend/fyodor.exe
-python -B backend/tests/desktop_tools.py
+node backend/tests/agent_workflow.mjs
+node backend/tests/agent_workflow.mjs build/fyodor.exe
+node backend/tests/desktop_tools.mjs
 powershell.exe -NoProfile -STA -File scripts/Fyodor-Companion.ps1 -CheckUI
 ```
 

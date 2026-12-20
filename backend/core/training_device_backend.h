@@ -2,8 +2,18 @@
 #define NYA_TRAINING_DEVICE_BACKEND_H
 #include "training_device.h"
 #include "training_indices.h"
+/* Private, single-threaded CLI batch. OPEN..READY constructs one scratch
+   graph (only allocations and metadata uploads). FORWARD and BACKWARD
+   enclose compute only, each followed by SUBMIT. CLOSE unwinds errors too.
+   A nonzero replay key identifies the very same immutable training example
+   and graph parameters for the lifetime of one session. */
+typedef enum nya_train_batch_stage {
+    NYA_BATCH_OPEN, NYA_BATCH_READY, NYA_BATCH_FORWARD, NYA_BATCH_BACKWARD,
+    NYA_BATCH_SUBMIT, NYA_BATCH_CLOSE
+} nya_train_batch_stage;
+int nya_train_device_batch(nya_train_device *device, nya_train_batch_stage stage, size_t key);
 typedef struct nya_train_device_interface {
-    void *(*create)(size_t capacity);
+    void *(*create)(size_t capacity, int flexible);
     void (*destroy)(void *context);
     const char *(*error)(const void *context);
     void (*stats)(const void *context, nya_train_device_stats *stats);
@@ -30,7 +40,7 @@ typedef struct nya_train_device_interface {
     int (*attention)(void *context, nya_train_buffer out_q, nya_train_buffer out_k, nya_train_buffer out_v,
         nya_train_buffer state, nya_train_buffer dy, nya_train_buffer workspace, nya_train_attention_desc descriptor, int backward);
     int (*loss)(void *context, nya_train_buffer out, nya_train_buffer state, nya_train_view logits,
-        nya_train_buffer labels, nya_train_buffer mask, nya_train_buffer dy, unsigned operation, int backward);
+        nya_train_buffer labels, nya_train_buffer mask, nya_train_buffer dy, unsigned operation, int backward, double terminal_cap);
     int (*dpo)(void *context, nya_train_buffer out_a, nya_train_buffer out_b, nya_train_buffer state,
         nya_train_buffer chosen, nya_train_buffer rejected, nya_train_buffer dy,
         double reference_chosen, double reference_rejected, float beta, int backward);
@@ -41,5 +51,8 @@ typedef struct nya_train_device_interface {
         size_t rows, size_t columns, size_t first, size_t count, int backward);
     nya_train_mark (*mark)(void *context);
     int (*elapsed)(void *context, nya_train_mark begin, nya_train_mark end, double *seconds);
+    int (*qlora)(void *context, size_t cache_bytes, size_t max_tokens);
+    nya_train_buffer (*frozen)(void *context, const void *host, size_t bytes, int require_resident);
+    int (*batch)(void *context, nya_train_batch_stage stage, size_t key);
 } nya_train_device_interface;
 #endif

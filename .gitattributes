@@ -1,5 +1,4 @@
 # Preserve the exact bytes of measured results and diagnostic transcripts.
-backend/training/tensorflow-wsl.sh text eol=lf
 # The integration manifest and benchmark records pin these exact bytes.
 integration/llama/fyodor.patch -text whitespace=-blank-at-eol
 integration/llama/parity_driver.cpp -text whitespace=cr-at-eol,-blank-at-eof

@@ -31,6 +31,13 @@ enum nya_train_op { TR_INPUT, TR_LEAF, TR_ADD, TR_MUL, TR_SCALE, TR_LINEAR,
     TR_GELU, TR_SILU, TR_RMS, TR_EMBED, TR_LOGP, TR_DPO, TR_RESHAPE, TR_ROPE, TR_ATTENTION, TR_MAPPED_LINEAR,
     TR_SOFTCAP, TR_SLICE };
 
+typedef struct tr_block_buffer {
+    struct tr_block_buffer *next;
+    nya_train_buffer buffer;
+    size_t count;
+    int gradient, busy;
+} tr_block_buffer;
+
 struct nya_train_tensor {
     nya_train_graph *graph;
     struct nya_train_tensor *previous, *a, *b, *c;
@@ -49,6 +56,12 @@ struct nya_train_tensor {
     struct nya_train_tensor *next;
     nya_train_buffer device_data, device_gradient, state, metadata, extra, workspace;
     double reference_chosen, reference_rejected;
+    /* Only intermediate nodes in a packed decoder block defer allocation. */
+    int local, needs_gradient, save_value;
+    nya_train_tensor *final_reader, *first_writer, *replay;
+    nya_train_buffer alternate_residual;
+    double terminal_cap;
+    tr_block_buffer *data_slot, *gradient_slot;
 };
 
 enum { TR_MATRIX_PROFILE_CAPACITY = 64 };
@@ -76,6 +89,10 @@ struct nya_train_graph {
     nya_train_scope scope;
     nya_train_buffer seed;
     nya_train_tensor *first, *executed;
+    nya_train_tensor *block_input;
+    tr_block_buffer *pool;
+    nya_train_buffer attention_scratch;
+    size_t attention_bytes;
     struct tr_matrix_profile *matrix_profile;
 };
 
@@ -102,7 +119,7 @@ static void tr_profile_matrix(nya_train_tensor *t, int backward, double seconds)
     g->matrix_profile[i].seconds[backward]+=seconds;
 }
 
-static int tr_gradient(const nya_train_tensor *t) { return t && (t->gradient || t->device_gradient); }
+static int tr_gradient(const nya_train_tensor *t) { return t && (t->gradient || t->device_gradient || t->needs_gradient); }
 static int tr_gpu_backward(nya_train_tensor *loss);
 static const float *tr_gpu_data(nya_train_tensor *t);
 static nya_train_tensor *tr_gpu_prepare(nya_train_tensor *t);
@@ -178,6 +195,11 @@ static nya_train_tensor *tr_node(nya_train_graph *g, size_t rows, size_t columns
     g->last = t; t->borrowed = borrowed;
     if (!borrowed) {
         if (g->device) {
+            if (g->block_input) {
+                t->local=1;
+                t->needs_gradient=gradient;
+                return t;
+            }
             t->device_data=tr_gpu_alloc(g,t->count,4);
             if (gradient) t->device_gradient=tr_gpu_alloc(g,t->count,4);
             return t->device_data && (!gradient || t->device_gradient) ? t : NULL;
@@ -294,6 +316,7 @@ void nya_train_graph_free(nya_train_graph *g)
         if (g->error[0] || (!g->evaluation && !g->backward)) nya_train_session_graph_fail(g->session);
         nya_train_session_graph_end(g->session,g->scope);
     }
+    while (g->pool) { tr_block_buffer *next=g->pool->next; free(g->pool); g->pool=next; }
     free(g->matrix_profile); free(g->mapped_scratch); free(g);
 }
 
@@ -526,7 +549,7 @@ static void tr_mapped_forward(void *argument, size_t worker, size_t workers)
     for (; n < tokens; ++n) nya_llm_matvec(NULL,output+n*rows+begin,&tail,input+n*columns,columns,end-begin);
 }
 
-nya_train_tensor *nya_train_linear_mapped(nya_train_tensor *x, const nya_llm_tensor *w)
+static nya_train_tensor *tr_linear_mapped(nya_train_tensor *x, const nya_llm_tensor *w, int terminal)
 {
     if (x == NULL) return NULL;
     if (w == NULL || w->data == NULL || w->dimension_count != 2 || w->dimensions[0] != x->columns ||
@@ -551,8 +574,9 @@ nya_train_tensor *nya_train_linear_mapped(nya_train_tensor *x, const nya_llm_ten
         rows * (x->columns / block * block_bytes) != w->data_size) {
         tr_error(x->graph, "frozen matrix extent or block alignment is invalid"); return NULL;
     }
-    nya_train_tensor *t = tr_node(x->graph, x->rows, rows, tr_gradient(x), 0);
+    nya_train_tensor *t = tr_node(x->graph, x->rows, rows, !terminal && tr_gradient(x), 0);
     if (t == NULL) return NULL;
+    if (terminal && tr_gradient(x)) t->device_gradient=t->device_data;
     t->a = x; t->mapped = w; t->operation = TR_MAPPED_LINEAR;
     if (t->graph->device) return tr_gpu_prepare(t);
     if (tr_gradient(x) && x->columns > x->graph->mapped_columns) x->graph->mapped_columns = x->columns;
@@ -563,6 +587,9 @@ nya_train_tensor *nya_train_linear_mapped(nya_train_tensor *x, const nya_llm_ten
     if (t->graph->profile) t->graph->forward_mapped += tr_seconds()-start;
     return tr_finite(t);
 }
+
+nya_train_tensor *nya_train_linear_mapped(nya_train_tensor *x, const nya_llm_tensor *w)
+{ return tr_linear_mapped(x,w,0); }
 
 nya_train_tensor *nya_train_embedding_mapped(nya_train_graph *g, const nya_llm_tensor *w, const uint32_t *ids, size_t count)
 {
@@ -808,6 +835,20 @@ nya_train_tensor *nya_train_cross_entropy(nya_train_tensor *x, const uint32_t *l
 { return tr_logprob(x, labels, mask, count, 1); }
 nya_train_tensor *nya_train_logprob(nya_train_tensor *x, const uint32_t *labels, const unsigned char *mask, size_t count)
 { return tr_logprob(x, labels, mask, count, 0); }
+
+/* This private head has exactly one consumer. The loss replaces raw logits
+   with their derivative after the reductions. A frozen matmul needs only
+   that derivative and its weights for backward. Public logits never alias. */
+nya_train_tensor *nya_train_terminal_loss(nya_train_tensor *input,const nya_llm_tensor *w,
+    double cap,const uint32_t *labels,const unsigned char *mask,size_t count,int logprob)
+{
+    if (!input || !input->graph->device || input->graph->block_input || !(cap>0) || !isfinite(cap))
+        return NULL;
+    nya_train_tensor *raw=tr_linear_mapped(input,w,1);
+    nya_train_tensor *loss=tr_logprob(raw,labels,mask,count,!logprob);
+    if (loss) loss->terminal_cap=cap;
+    return loss;
+}
 
 nya_train_tensor *nya_train_dpo(nya_train_tensor *chosen, nya_train_tensor *rejected,
     double ref_chosen, double ref_rejected, float beta)
@@ -1142,7 +1183,11 @@ fail:
 static int tr_checkpoint_bytes(FILE *file, int writing, unsigned char *bytes, size_t count, uint64_t *hash)
 {
     if ((writing ? fwrite(bytes, 1, count, file) : fread(bytes, 1, count, file)) != count) return -1;
-    if (hash != NULL) for (size_t i = 0; i < count; ++i) { *hash ^= bytes[i]; *hash *= UINT64_C(1099511628211); }
+    if (hash != NULL) {
+        uint64_t h = *hash;
+        for (size_t i = 0; i < count; ++i) { h ^= bytes[i]; h *= UINT64_C(1099511628211); }
+        *hash = h;
+    }
     return 0;
 }
 
@@ -1158,21 +1203,34 @@ static int tr_checkpoint_u64(FILE *file, int writing, uint64_t *value, uint64_t 
     return 0;
 }
 
-static int tr_checkpoint_float(FILE *file, int writing, float *value, uint64_t *hash)
+/* Keep the v1 little-endian representation, including signed zeros. Batch
+   conversions and I/O so no per-float file calls or tensor-sized buffers
+   are needed. Reads target temporary state until the whole file validates. */
+static int tr_checkpoint_floats(FILE *file, int writing, float *values, size_t count,
+    int nonnegative, uint64_t *hash)
 {
-    uint32_t bits;
-    unsigned char bytes[4];
-    if (writing) {
-        memcpy(&bits, value, 4);
-        for (size_t i = 0; i < 4; ++i) bytes[i] = (unsigned char)(bits >> (8 * i));
+    unsigned char bytes[16384];
+    while (count) {
+        size_t n = count < sizeof(bytes)/4 ? count : sizeof(bytes)/4;
+        if (!writing && tr_checkpoint_bytes(file,0,bytes,n*4,hash)) return -1;
+        for (size_t i = 0; i < n; ++i) {
+            unsigned char *p = bytes+4*i;
+            if (writing) {
+                uint32_t bits;
+                memcpy(&bits,values+i,4);
+                for (size_t j = 0; j < 4; ++j) p[j] = (unsigned char)(bits >> (8*j));
+            } else {
+                uint32_t bits = 0;
+                for (size_t j = 0; j < 4; ++j) bits |= (uint32_t)p[j] << (8*j);
+                memcpy(values+i,&bits,4);
+            }
+            if (!isfinite(values[i]) || (nonnegative && values[i] < 0)) return -1;
+        }
+        if (writing && tr_checkpoint_bytes(file,1,bytes,n*4,hash)) return -1;
+        values += n;
+        count -= n;
     }
-    if (tr_checkpoint_bytes(file, writing, bytes, 4, hash) != 0) return -1;
-    if (!writing) {
-        bits = 0;
-        for (size_t i = 0; i < 4; ++i) bits |= (uint32_t)bytes[i] << (8 * i);
-        memcpy(value, &bits, 4);
-    }
-    return isfinite(*value) ? 0 : -1;
+    return 0;
 }
 
 static int tr_optimizer_valid(const nya_train_adamw *o)
@@ -1214,7 +1272,7 @@ static int tr_checkpoint(FILE *file, int writing, nya_train_adamw *optimizer,
         tr_checkpoint_u64(file, writing, &temporary.step, &hash) != 0) goto cleanup;
     float *settings[] = {&temporary.learning_rate, &temporary.beta1, &temporary.beta2,
         &temporary.epsilon, &temporary.weight_decay, &temporary.max_grad_norm};
-    for (size_t i = 0; i < 6; ++i) if (tr_checkpoint_float(file, writing, settings[i], &hash) != 0) goto cleanup;
+    for (size_t i = 0; i < 6; ++i) if (tr_checkpoint_floats(file,writing,settings[i],1,0,&hash)) goto cleanup;
     if (!tr_optimizer_valid(&temporary)) goto cleanup;
     for (size_t p = 0; p < count; ++p) {
         nya_train_parameter *w = parameters[p];
@@ -1222,12 +1280,11 @@ static int tr_checkpoint(FILE *file, int writing, nya_train_adamw *optimizer,
         if (tr_checkpoint_u64(file, writing, &rows, &hash) != 0 || tr_checkpoint_u64(file, writing, &columns, &hash) != 0 ||
             rows != w->rows || columns != w->columns) goto cleanup;
         float *arrays[] = {w->data, w->gradient, w->moment, w->variance};
-        for (size_t state = 0; state < 4; ++state) for (size_t i = 0; i < w->count; ++i) {
-            float value = writing ? arrays[state][i] : 0.0f;
-            if (tr_checkpoint_float(file, writing, &value, &hash) != 0 || (state == 3 && value < 0)) goto cleanup;
-            if (!writing) staging[(offset + i) * 4 + state] = value;
+        for (size_t state = 0; state < 4; ++state) {
+            float *values = writing ? arrays[state] : staging+offset;
+            if (tr_checkpoint_floats(file,writing,values,w->count,state == 3,&hash)) goto cleanup;
+            offset += w->count;
         }
-        offset += w->count;
     }
     checksum = hash;
     if (tr_checkpoint_u64(file, writing, &checksum, NULL) != 0 || checksum != hash) goto cleanup;
@@ -1238,9 +1295,10 @@ static int tr_checkpoint(FILE *file, int writing, nya_train_adamw *optimizer,
         for (size_t p = 0; p < count; ++p) {
             nya_train_parameter *w = parameters[p];
             float *arrays[] = {w->data, w->gradient, w->moment, w->variance};
-            for (size_t state = 0; state < 4; ++state) for (size_t i = 0; i < w->count; ++i)
-                arrays[state][i] = staging[(offset + i) * 4 + state];
-            offset += w->count;
+            for (size_t state = 0; state < 4; ++state) {
+                memcpy(arrays[state],staging+offset,w->count*sizeof(float));
+                offset += w->count;
+            }
         }
         *optimizer = temporary;
     }
@@ -1307,7 +1365,17 @@ static nya_train_tensor *tr_gpu_prepare(nya_train_tensor *t)
             tr_error(g,"resident attention requires distinct query/key/value gradients"); return NULL;
         }
         t->state=tr_gpu_alloc(g,t->rows*t->dimensions[0],16);
-        if (t->device_gradient) t->workspace=tr_gpu_alloc(g,nya_train_attention_workspace_bytes(t->rows,t->dimensions[0]),1);
+        if (tr_gradient(t)) {
+            size_t bytes=nya_train_attention_workspace_bytes(t->rows,t->dimensions[0]);
+            if (!g->block_input) t->workspace=tr_gpu_alloc(g,bytes,1);
+            else {
+                if (!bytes || bytes>g->attention_bytes) {
+                    g->attention_scratch=tr_gpu_alloc(g,bytes,1);
+                    g->attention_bytes=bytes;
+                }
+                t->workspace=g->attention_scratch;
+            }
+        }
         break;
     }
     case TR_LOGP:
@@ -1321,11 +1389,111 @@ static nya_train_tensor *tr_gpu_prepare(nya_train_tensor *t)
     return g->error[0]?NULL:t;
 }
 
-int nya_train_graph_forward_resident(nya_train_graph *g)
+/* Block-local data and adjoints have disjoint pools. A data slot can be
+   reused after its last forward reader unless its value is used in backward.
+   An adjoint slot is cleared at its first writer and reused after the node
+   consuming that adjoint. Both schedules run on the same ordered stream. */
+static tr_block_buffer *tr_block_slot(nya_train_graph *g,size_t count,int gradient)
 {
-    if (!g || !g->device || g->error[0]) return -1;
+    for (tr_block_buffer *s=g->pool;s;s=s->next) {
+        if (!s->busy && s->count==count && s->gradient==gradient) { s->busy=1; return s; }
+    }
+    tr_block_buffer *s=tr_alloc(g,1,sizeof(*s));
+    if (!s) return NULL;
+    s->count=count; s->gradient=gradient; s->busy=1;
+    s->next=g->pool; g->pool=s;
+    s->buffer=tr_gpu_alloc(g,count,4);
+    return s->buffer?s:NULL;
+}
+
+void nya_train_block_begin(nya_train_graph *g)
+{
+    if (!g || !g->device || !g->last || g->block_input || g->backward) {
+        tr_error(g,"invalid packed decoder block boundary"); return;
+    }
+    g->block_input=g->last;
+}
+
+static int tr_block_escapes(nya_train_tensor *t,nya_train_tensor *output,
+                            nya_train_tensor *key,nya_train_tensor *value)
+{ return t==output || t==key || t==value; }
+
+int nya_train_block_end(nya_train_graph *g,nya_train_tensor *output,nya_train_tensor *key,
+                        nya_train_tensor *value,int recompute)
+{
+    if (!g || g->error[0] || !g->block_input || !output || output!=g->last) {
+        tr_error(g,"incomplete packed decoder block"); return -1;
+    }
+    nya_train_tensor *before=g->block_input, *first=before->next;
+    g->block_input=NULL;
+    if (!first) { tr_error(g,"empty packed decoder block"); return -1; }
+    if (recompute && !g->evaluation) output->replay=first;
+    for (nya_train_tensor *t=first;t;t=t->next) {
+        nya_train_tensor *inputs[]={t->a,t->b,t->c};
+        for (size_t i=0;i<3;++i) {
+            nya_train_tensor *p=inputs[i];
+            if (!p || !p->local) continue;
+            p->final_reader=t;
+            if (!tr_gradient(t)) continue;
+            switch (t->operation) {
+            case TR_LINEAR: case TR_MUL: case TR_RMS: case TR_GELU:
+            case TR_SILU: case TR_SOFTCAP: case TR_ATTENTION:
+                p->save_value=1;
+                break;
+            default: break;
+            }
+        }
+    }
+    for (nya_train_tensor *t=first;t;t=t->next) {
+        if (!t->local) continue;
+        int escape=tr_block_escapes(t,output,key,value);
+        if (escape || (t->save_value && !recompute)) {
+            t->device_data=tr_gpu_alloc(g,t->count,4);
+        } else {
+            t->data_slot=tr_block_slot(g,t->count,0);
+            if (!t->data_slot) return -1;
+            t->device_data=t->data_slot->buffer;
+        }
+        if (escape && t->needs_gradient) {
+            /* A chain of decoder blocks only needs its incoming and outgoing
+               residual adjoints. A new sequence starts a fresh pair. Shared
+               keys and values still have independent accumulation buffers. */
+            if (t==output && before->count==t->count && before->needs_gradient) {
+                t->alternate_residual=before->device_gradient;
+                t->device_gradient=before->alternate_residual;
+            }
+            if (!t->device_gradient) t->device_gradient=tr_gpu_alloc(g,t->count,4);
+        }
+        if (g->error[0]) return -1;
+        nya_train_tensor *inputs[]={t->a,t->b,t->c};
+        for (size_t i=0;i<3;++i) {
+            nya_train_tensor *p=inputs[i];
+            if (p && p->local && p->data_slot && !p->save_value && p->final_reader==t) p->data_slot->busy=0;
+        }
+    }
+    for (nya_train_tensor *t=output;t!=before;t=t->previous) {
+        if (!t->needs_gradient) continue;
+        nya_train_tensor *inputs[]={t->a,t->b,t->c};
+        for (size_t i=0;i<3;++i) {
+            nya_train_tensor *p=inputs[i];
+            if (p==before && output->alternate_residual && !p->first_writer) p->first_writer=t;
+            if (!p || !p->local || !p->needs_gradient || p->device_gradient) continue;
+            p->gradient_slot=tr_block_slot(g,p->count,1);
+            if (!p->gradient_slot) return -1;
+            p->device_gradient=p->gradient_slot->buffer;
+            p->first_writer=t;
+        }
+        if (t->gradient_slot) t->gradient_slot->busy=0;
+    }
+    for (nya_train_tensor *t=first;t;t=t->next) t->local=0;
+    for (tr_block_buffer *s=g->pool;s;s=s->next) s->busy=0;
+    return 0;
+}
+
+static int tr_gpu_forward_range(nya_train_graph *g,nya_train_tensor *first,nya_train_tensor *stop,int replay)
+{
     nya_train_device *d=g->device;
-    for (nya_train_tensor *t=g->executed?g->executed->next:g->first;t;t=t->next) {
+    for (nya_train_tensor *t=first;t!=stop;t=t->next) {
         /* Opt-in diagnostics deliberately serialize operations. Drain earlier
            uploads/allocations before starting; include dispatch, finite checks
            and completion in the sample. Never interpret this as kernel time. */
@@ -1358,8 +1526,11 @@ int nya_train_graph_forward_resident(nya_train_graph *g)
         case TR_ATTENTION:
             result=nya_train_device_attention(d,t->device_data,t->state,tr_gpu_attention(t)); break;
         case TR_LOGP:
-            result=nya_train_device_loss(d,t->device_data,t->state,tr_gpu_view(a),t->metadata,t->extra,
-                t->dimensions[0]?NYA_TRAIN_LOSS_CE:NYA_TRAIN_LOSS_LOGPROB); break;
+            if (t->terminal_cap) result=nya_train_device_terminal_loss(d,t->device_data,t->state,tr_gpu_view(a),
+                t->metadata,t->extra,0,t->dimensions[0]?NYA_TRAIN_LOSS_CE:NYA_TRAIN_LOSS_LOGPROB,t->terminal_cap);
+            else result=nya_train_device_loss(d,t->device_data,t->state,tr_gpu_view(a),t->metadata,t->extra,
+                t->dimensions[0]?NYA_TRAIN_LOSS_CE:NYA_TRAIN_LOSS_LOGPROB);
+            break;
         case TR_DPO:
             result=nya_train_device_dpo(d,t->device_data,t->state,a->device_data,b->device_data,t->reference_chosen,t->reference_rejected,(float)t->scalar); break;
         }
@@ -1373,9 +1544,14 @@ int nya_train_graph_forward_resident(nya_train_graph *g)
             ++g->resident_forward_calls[t->operation];
             tr_profile_matrix(t,0,seconds);
         }
-        g->executed=t;
+        if (!replay) g->executed=t;
     }
     return 0;
+}
+int nya_train_graph_forward_resident(nya_train_graph *g)
+{
+    if (!g || !g->device || g->error[0] || g->block_input) return -1;
+    return tr_gpu_forward_range(g,g->executed?g->executed->next:g->first,NULL,0);
 }
 static const float *tr_gpu_data(nya_train_tensor *t)
 {
@@ -1408,6 +1584,14 @@ static int tr_gpu_backward(nya_train_tensor *loss)
     }
     for (nya_train_tensor *t=g->last;t;t=t->previous) {
         if (!t->device_gradient) continue;
+        if (t->replay && tr_gpu_forward_range(g,t->replay,t->next,1)) return -1;
+        nya_train_tensor *inputs[]={t->a,t->b,t->c};
+        for (size_t i=0;i<3;++i) {
+            nya_train_tensor *p=inputs[i];
+            if (p && p->first_writer==t && nya_train_device_zero(d,p->device_gradient)) {
+                tr_error(g,nya_train_device_error(d)); return -1;
+            }
+        }
         if (g->profile && nya_train_device_finish(d)) { tr_error(g,nya_train_device_error(d)); return -1; }
         double profile_start=g->profile?tr_seconds():0;
         nya_train_tensor *a=t->a,*b=t->b;
@@ -1446,7 +1630,11 @@ static int tr_gpu_backward(nya_train_tensor *loss)
         case TR_ATTENTION:
             result=nya_train_device_attention_backward(d,a->device_gradient,b->device_gradient,t->c->device_gradient,t->state,t->device_gradient,t->workspace,tr_gpu_attention(t)); break;
         case TR_LOGP:
-            if (a->device_gradient) result=nya_train_device_loss_backward(d,a->device_gradient,t->state,tr_gpu_view(a),t->metadata,t->extra,t->device_gradient);
+            if (a->device_gradient && t->terminal_cap)
+                result=nya_train_device_terminal_loss(d,a->device_gradient,t->state,tr_gpu_view(a),
+                    t->metadata,t->extra,t->device_gradient,
+                    t->dimensions[0]?NYA_TRAIN_LOSS_CE:NYA_TRAIN_LOSS_LOGPROB,t->terminal_cap);
+            else if (a->device_gradient) result=nya_train_device_loss_backward(d,a->device_gradient,t->state,tr_gpu_view(a),t->metadata,t->extra,t->device_gradient);
             break;
         case TR_DPO:
             result=nya_train_device_dpo_backward(d,a->device_gradient,b->device_gradient,t->state,t->device_gradient); break;

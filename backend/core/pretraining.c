@@ -132,7 +132,8 @@ static nya_train_decoder *decoder_gemma_create(const nya_train_decoder_config *c
     }
     nya_train_decoder *m = (nya_train_decoder *)calloc(1,sizeof(*m));
     if (m == NULL) { decoder_error(error,capacity,"Gemma training allocation failed"); return NULL; }
-    m->config = *config; m->source = source; m->rank = rank; m->random = config->seed;
+    m->config = *config; m->source = source; m->rank = rank;
+    m->random = config->seed ? config->seed : UINT64_C(0x9E3779B97F4A7C15);
     m->lora_scale = rank == 0 ? 0 : alpha/(float)rank;
     m->weight_count = source->tensor_count;
     m->weights = (nya_decoder_weight *)calloc(m->weight_count,sizeof(*m->weights));
@@ -184,13 +185,21 @@ failure:
 nya_train_decoder *nya_train_decoder_from_model(nya_model *model, size_t rank, float alpha,
     size_t memory_limit, char *error, size_t capacity)
 {
+    nya_train_decoder_config defaults;
+    nya_train_decoder_defaults(&defaults);
+    return nya_train_decoder_from_model_seeded(model,rank,alpha,memory_limit,defaults.seed,error,capacity);
+}
+
+nya_train_decoder *nya_train_decoder_from_model_seeded(nya_model *model, size_t rank, float alpha,
+    size_t memory_limit, uint64_t seed, char *error, size_t capacity)
+{
     const nya_llm_context *source = model == NULL ? NULL : (const nya_llm_context *)model->generation_context;
     if (source == NULL || !model->generation_supported || source->is_assistant || source->expert_count != 0 ||
         (!source->is_gemma && source->output == source->token_embedding)) {
         decoder_error(error,capacity,"training requires a native dense Gemma 4 or an untied dense LLaMA; MoE/MTP training is not implemented"); return NULL;
     }
     nya_train_decoder_config c;
-    nya_train_decoder_defaults(&c);
+    nya_train_decoder_defaults(&c); c.seed = seed;
     c.vocabulary_size = source->tokenizer.vocabulary_size; c.embedding_length = source->embedding_length;
     c.feed_forward_length = source->feed_forward_length; c.block_count = source->block_count;
     c.head_count = source->head_count; c.kv_head_count = source->key_value_head_count; c.context_length = source->context_length;
@@ -217,7 +226,8 @@ const nya_train_decoder_config *nya_train_decoder_configuration(const nya_train_
     return m == NULL ? NULL : &m->config;
 }
 
-int nya_train_decoder_prepare_resident(nya_train_decoder *m,nya_train_session *session,char *error,size_t capacity)
+static int decoder_prepare_resident(nya_train_decoder *m,nya_train_session *session,
+    nya_train_frozen_visitor visit,void *user,char *error,size_t capacity)
 {
     if (!m || !session) { decoder_error(error,capacity,"missing resident decoder or session"); return -1; }
     for (size_t i=0;i<m->parameter_count;++i) {
@@ -231,6 +241,7 @@ int nya_train_decoder_prepare_resident(nya_train_decoder *m,nya_train_session *s
         const nya_llm_tensor *frozen=weight->frozen;
         if (weight->weight || !frozen) continue;
         if (m->source && m->source->is_gemma && !decoder_gemma_used(m->source,frozen)) continue;
+        if (visit) visit(user,frozen);
         nya_train_buffer buffer=0;
         if (frozen->dimension_count==1) {
             size_t count=(size_t)frozen->dimensions[0];
@@ -244,7 +255,8 @@ int nya_train_decoder_prepare_resident(nya_train_decoder *m,nya_train_session *s
             free(values);
             if (!valid) { decoder_error(error,capacity,"non-finite resident model vector"); return -1; }
         } else if (frozen->dimension_count==2) {
-            buffer=nya_train_session_register(session,frozen,frozen->data,frozen->data_size);
+            buffer=m->packed ? nya_train_session_frozen(session,frozen,frozen->data,frozen->data_size,0) :
+                               nya_train_session_register(session,frozen,frozen->data,frozen->data_size);
         } else {
             /* Imported Gemma can contain non-training tensors. Only model
                vectors/matrices enter the current supported decoder graph. */
@@ -253,6 +265,81 @@ int nya_train_decoder_prepare_resident(nya_train_decoder *m,nya_train_session *s
         if (!buffer) { decoder_error(error,capacity,nya_train_session_error(session)); return -1; }
     }
     if (error && capacity) error[0]='\0';
+    return 0;
+}
+
+int nya_train_decoder_prepare_resident(nya_train_decoder *m,nya_train_session *session,char *error,size_t capacity)
+{ return decoder_prepare_resident(m,session,NULL,NULL,error,capacity); }
+
+int nya_train_decoder_reference(nya_train_decoder *m,int enabled)
+{
+    if (!m || !m->rank || (enabled!=0 && enabled!=1)) return -1;
+    m->reference=enabled;
+    return 0;
+}
+
+int nya_train_decoder_qlora_preflight(const nya_train_decoder *m,size_t gpu_bytes,
+    size_t cpu_bytes,char *error,size_t capacity)
+{
+    if (!m || !m->rank || !m->source || !m->source->token_embedding) {
+        decoder_error(error,capacity,"invalid native QLoRA decoder or rank"); return -1;
+    }
+    /* CUDA reserves embeddings first, then admits each complete matrix in
+       decoder order. Leftover device bytes may be too small for any matrix. */
+    const nya_llm_context *src=m->source;
+    const nya_llm_tensor *embeddings[]={src->token_embedding,src->ple_embedding};
+    for (size_t i=0;i<2;++i) {
+        const nya_llm_tensor *w=embeddings[i];
+        if (!w || (i && w==embeddings[0])) continue;
+        if (w->data_size>gpu_bytes) {
+            decoder_error(error,capacity,"QLoRA GPU cache cannot fit the embedding tables"); return -1;
+        }
+        gpu_bytes-=w->data_size;
+    }
+    int quantized=0;
+    for (size_t i=0;i<m->weight_count;++i) {
+        const nya_llm_tensor *w=m->weights[i].frozen;
+        if (!w || w->dimension_count!=2 || (src->is_gemma && !decoder_gemma_used(src,w))) continue;
+        if (w->type!=NYA_LLM_TENSOR_F32 && w->type!=NYA_LLM_TENSOR_F16 && w->type!=NYA_LLM_TENSOR_BF16) quantized=1;
+        if (w==src->token_embedding || w==src->ple_embedding) continue;
+        if (w->data_size<=gpu_bytes) gpu_bytes-=w->data_size;
+        else if (w->data_size<=cpu_bytes) cpu_bytes-=w->data_size;
+        else {
+            decoder_error(error,capacity,"packed QLoRA matrices exceed the CPU budget after GPU placement"); return -1;
+        }
+    }
+    if (!quantized) { decoder_error(error,capacity,"QLoRA requires a quantized GGUF base"); return -1; }
+    return 0;
+}
+
+int nya_train_decoder_prepare_qlora(nya_train_decoder *m,nya_train_session *session,
+    size_t gpu_bytes,size_t cpu_bytes,size_t max_tokens,int recompute,
+    nya_train_frozen_visitor visit,void *user,char *error,size_t capacity)
+{
+    nya_train_device *device=nya_train_session_device(session);
+    if (!device || !m || !m->rank || !m->source || !max_tokens ||
+        max_tokens>m->config.context_length || (recompute && !m->source->is_gemma)) {
+        decoder_error(error,capacity,"invalid native QLoRA decoder, rank or window"); return -1;
+    }
+    if (nya_train_decoder_qlora_preflight(m,gpu_bytes,cpu_bytes,error,capacity)) return -1;
+    const nya_llm_context *src=m->source;
+    if (nya_train_device_qlora(device,gpu_bytes,max_tokens)) {
+        decoder_error(error,capacity,nya_train_device_error(device)); return -1;
+    }
+    m->packed=1; m->recompute=recompute;
+    const nya_llm_tensor *embeddings[]={src->token_embedding,src->ple_embedding};
+    for (size_t i=0;i<2;++i) {
+        const nya_llm_tensor *w=embeddings[i];
+        if (w && !nya_train_session_frozen(session,w,w->data,w->data_size,1)) {
+            decoder_error(error,capacity,nya_train_session_error(session)); return -1;
+        }
+    }
+    if (decoder_prepare_resident(m,session,visit,user,error,capacity)) return -1;
+    nya_train_device_stats stats={0};
+    nya_train_device_get_stats(device,&stats);
+    if (stats.frozen_host_bytes>cpu_bytes || stats.frozen_device_bytes>gpu_bytes) {
+        decoder_error(error,capacity,"packed matrix placement exceeds its configured cache"); return -1;
+    }
     return 0;
 }
 
@@ -287,7 +374,7 @@ static nya_train_tensor *decoder_linear(nya_train_decoder *m, nya_train_graph *g
     nya_decoder_weight *w = &m->weights[index];
     if (w->weight != NULL) return nya_train_linear(x,nya_train_leaf(g,w->weight));
     nya_train_tensor *base = nya_train_linear_mapped(x,w->frozen);
-    if (w->a == NULL) return base;
+    if (w->a == NULL || m->reference) return base;
     nya_train_tensor *adapter = nya_train_linear(nya_train_linear(x,nya_train_leaf(g,w->a)),nya_train_leaf(g,w->b));
     return nya_train_add(base,nya_train_scale(adapter,m->lora_scale));
 }
@@ -329,7 +416,7 @@ static nya_train_tensor *decoder_gemma_head_norm(nya_train_decoder *m, nya_train
 }
 
 static nya_train_tensor *decoder_gemma_forward(nya_train_decoder *m, nya_train_graph *g,
-    const uint32_t *tokens, size_t count)
+    const uint32_t *tokens, size_t count, int hidden_only)
 {
     const nya_llm_context *c = m->source;
     size_t d = c->embedding_length, ple = c->per_layer_embedding_length;
@@ -345,6 +432,7 @@ static nya_train_tensor *decoder_gemma_forward(nya_train_decoder *m, nya_train_g
     }
     for (size_t layer = 0; layer < c->block_count; ++layer) {
         const nya_llm_layer *w = &c->layers[layer];
+        if (m->packed) nya_train_block_begin(g);
         size_t hd = w->head_dimension, heads = w->head_count, kv_heads = w->kv_head_count;
         const float *freq = m->frequencies+layer*m->frequency_stride;
         nya_train_tensor *n = decoder_gemma_norm(m,g,x,w->attention_norm);
@@ -379,11 +467,36 @@ static nya_train_tensor *decoder_gemma_forward(nya_train_decoder *m, nya_train_g
             nya_train_tensor *scalar = scale->weight == NULL ? nya_train_constant_mapped(g,scale->frozen) : nya_train_leaf(g,scale->weight);
             x = nya_train_mul(x,scalar);
         }
+        if (m->packed) {
+            int shared=0;
+            for (size_t j=layer+1;j<c->block_count;++j) if (c->layers[j].kv_source==layer) shared=1;
+            if (nya_train_block_end(g,x,shared?keys[layer]:NULL,shared?values[layer]:NULL,m->recompute)) return NULL;
+        }
     }
-    nya_train_tensor *logits = decoder_gemma_linear(m,g,decoder_gemma_norm(m,g,x,c->output_norm),c->output);
+    x = decoder_gemma_norm(m,g,x,c->output_norm);
+    if (hidden_only) return x;
+    nya_train_tensor *logits = decoder_gemma_linear(m,g,x,c->output);
     /* Suppression is a generation policy. Training returns the finite model
        logits over its full vocabulary, as required by the language-model loss. */
     return c->final_logit_softcap > 0 ? nya_train_softcap(logits,c->final_logit_softcap) : logits;
+}
+
+nya_train_tensor *nya_train_decoder_sequence_loss(nya_train_decoder *m,nya_train_graph *g,
+    const uint32_t *tokens,const unsigned char *mask,size_t count,int logprob)
+{
+    if (m && g && tokens && count && count<=m->config.context_length && m->packed &&
+        m->source && m->source->is_gemma && m->source->final_logit_softcap>0) {
+        nya_decoder_weight *w=&m->weights[decoder_index(m,m->source->output)];
+        if (!w->weight && !w->a) {
+            nya_train_tensor *hidden=decoder_gemma_forward(m,g,tokens,count,1);
+            return nya_train_terminal_loss(hidden,w->frozen,m->source->final_logit_softcap,
+                tokens+1,mask,count,logprob);
+        }
+    }
+    nya_train_tensor *logits=nya_train_decoder_forward(m,g,tokens,count);
+    if (!logits) return NULL;
+    return logprob ? nya_train_logprob(logits,tokens+1,mask,count) :
+        nya_train_cross_entropy(logits,tokens+1,mask,count);
 }
 
 nya_train_tensor *nya_train_decoder_forward(nya_train_decoder *m, nya_train_graph *g, const uint32_t *tokens, size_t count)
@@ -391,13 +504,14 @@ nya_train_tensor *nya_train_decoder_forward(nya_train_decoder *m, nya_train_grap
     if (m == NULL || g == NULL || tokens == NULL || count == 0 || count > m->config.context_length) {
         nya_train_graph_fail(g,"invalid decoder training sequence"); return NULL;
     }
-    if (m->source != NULL && m->source->is_gemma) return decoder_gemma_forward(m,g,tokens,count);
+    if (m->source != NULL && m->source->is_gemma) return decoder_gemma_forward(m,g,tokens,count,0);
     size_t d = m->config.embedding_length, heads = m->config.head_count, kv_heads = m->config.kv_head_count, hd = d / heads;
     nya_decoder_weight *embedding = &m->weights[0];
     nya_train_tensor *x = embedding->weight != NULL ? nya_train_embedding(nya_train_leaf(g,embedding->weight),tokens,count) :
         nya_train_embedding_mapped(g,embedding->frozen,tokens,count);
     for (size_t layer = 0; layer < m->config.block_count; ++layer) {
         size_t base = 3 + layer * 9;
+        if (m->packed) nya_train_block_begin(g);
         nya_train_tensor *n = decoder_norm(m,g,x,base);
         nya_train_tensor *q = nya_train_rope(decoder_linear(m,g,n,base+1),heads,hd,m->frequencies,0);
         nya_train_tensor *k = nya_train_rope(decoder_linear(m,g,n,base+2),kv_heads,hd,m->frequencies,0);
@@ -408,6 +522,7 @@ nya_train_tensor *nya_train_decoder_forward(nya_train_decoder *m, nya_train_grap
         nya_train_tensor *gate = nya_train_silu(decoder_linear(m,g,n,base+6));
         nya_train_tensor *up = decoder_linear(m,g,n,base+8);
         x = nya_train_add(x,decoder_linear(m,g,nya_train_mul(gate,up),base+7));
+        if (m->packed && nya_train_block_end(g,x,NULL,NULL,0)) return NULL;
     }
     return decoder_linear(m,g,decoder_norm(m,g,x,1),2);
 }

@@ -41,6 +41,7 @@ struct Trainer {
     executable: PathBuf,
     child: Mutex<Option<TrainingProcess>>,
     last_exit: Mutex<Option<i32>>,
+    qlora_ready: AtomicBool,
     exit_waiter: AtomicBool,
     logs: Logs,
 }
@@ -144,6 +145,7 @@ mod training_tests {
             let trainer = Trainer {
                 executable: PathBuf::from(&executable), child: Mutex::new(Some(TrainingProcess { child, stopping: false })),
                 last_exit: Mutex::new(None), exit_waiter: AtomicBool::new(false),
+                qlora_ready: AtomicBool::new(false),
                 logs: Arc::new(Mutex::new(VecDeque::new())),
             };
             assert!(request_training_stop(&trainer).unwrap());
@@ -172,6 +174,22 @@ mod training_tests {
     }
 
     #[test]
+    fn qlora_requires_cuda_and_respects_an_explicit_device_check() {
+        for cuda in [true, false] {
+            let old: TrainingCapabilities = serde_json::from_value(
+                serde_json::json!({"cpu":true, "cuda":cuda})).unwrap();
+            assert_eq!(old.supports_qlora(), cuda);
+            assert!(serde_json::to_value(old).unwrap().get("qlora").is_none());
+            for qlora in [true, false] {
+                let current: TrainingCapabilities = serde_json::from_value(
+                    serde_json::json!({"cpu":true, "cuda":cuda, "qlora":qlora})).unwrap();
+                assert_eq!(current.supports_qlora(), cuda && qlora);
+                assert_eq!(serde_json::to_value(current).unwrap()["qlora"], qlora);
+            }
+        }
+    }
+
+    #[test]
     fn bundled_training_capabilities() {
         if let Some(executable)=std::env::var_os("FYODOR_TEST_TRAINER") {
             let result=probe_training_capabilities(Path::new(&executable)).unwrap();assert!(result.cpu);
@@ -179,105 +197,104 @@ mod training_tests {
     }
 
     #[test]
-    fn installed_cpu_trainers_accept_desktop_arguments() {
-        let Some(exe) = std::env::var_os("FYODOR_TEST_FRAMEWORKS") else { return };
-        let executable = Path::new(&exe);
-        let installed: TrainingBackends = probe_training(executable, "--backends").unwrap();
-        assert!(installed.native && installed.pytorch && installed.tensorflow);
+    fn native_cpu_trainer_accepts_desktop_arguments() {
+        let Some(exe) = std::env::var_os("FYODOR_TEST_TRAINER") else { return };
         let root = std::env::temp_dir().join(format!("fyodor-train-雪-{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&root).unwrap();
         let corpus = root.join("training text.txt");
         std::fs::write(&corpus, "a small corpus with two windows").unwrap();
-        for backend in ["native", "pytorch", "tensorflow"] {
-            let model = root.join(format!("{backend}.gguf"));
-            let metrics = root.join(format!("{backend}.csv"));
-            let payload = serde_json::json!({
-                "backend":backend, "mode":"pretrain", "data":corpus, "output":model,
-                "steps":2, "learningRate":0.001, "rank":0, "beta":0.1, "threads":1,
-                "context":16, "dimension":16, "feedForward":32, "layers":1,
-                "heads":2, "kvHeads":1, "seed":42, "memoryMib":32, "metrics":metrics
-            });
-            let args = checked_training_args(serde_json::from_value(payload).unwrap()).unwrap();
-            let mut child = background_command(executable).args(args).stdin(Stdio::piped())
-                .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-            // Keep the desktop control channel open. EOF requests a graceful stop.
-            let control = child.stdin.take().unwrap();
-            let result = child.wait_with_output().unwrap();
-            drop(control);
-            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-            assert!(String::from_utf8_lossy(&result.stdout).contains("step=2 loss="));
-            assert!(std::fs::read(model).unwrap().starts_with(b"GGUF"));
-            assert_eq!(std::fs::read_to_string(metrics).unwrap().lines().count(), 3);
-        }
+        let model = root.join("native.gguf");
+        let metrics = root.join("native.csv");
+        let payload = serde_json::json!({
+            "backend":"native", "mode":"pretrain", "data":corpus, "output":model,
+            "steps":2, "learningRate":0.001, "rank":0, "beta":0.1, "threads":1,
+            "context":16, "dimension":16, "feedForward":32, "layers":1,
+            "heads":2, "kvHeads":1, "seed":42, "memoryMib":32, "metrics":metrics
+        });
+        let args = checked_training_args(serde_json::from_value(payload).unwrap()).unwrap();
+        let mut child = background_command(Path::new(&exe)).args(args).stdin(Stdio::piped())
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        // Keep the desktop control channel open. EOF requests a graceful stop.
+        let control = child.stdin.take().unwrap();
+        let result = child.wait_with_output().unwrap();
+        drop(control);
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(String::from_utf8_lossy(&result.stdout).contains("step=2 loss="));
+        assert!(std::fs::read(model).unwrap().starts_with(b"GGUF"));
+        assert_eq!(std::fs::read_to_string(metrics).unwrap().lines().count(), 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn training_backend_dispatch_is_explicit_and_bounded() {
-        let mut input = serde_json::json!({
+    fn native_training_and_qlora_cli_boundary() {
+        let input = serde_json::json!({
             "mode":"pretrain", "data":"raw text.txt", "output":"weights.gguf",
             "steps":2, "learningRate":0.001, "rank":0, "beta":0.1,
             "context":16, "dimension":16, "feedForward":32, "layers":1,
-            "heads":2, "kvHeads":1, "seed":42, "memoryMib":32
+            "heads":2, "kvHeads":1, "seed":42, "memoryMib":32,
+            "checkpoint":"saved weights.ckpt", "resume":"previous.ckpt", "metrics":"metrics file.csv"
         });
         let parse = |value| checked_training_args(serde_json::from_value(value).unwrap());
         let native = parse(input.clone()).unwrap();
         assert_eq!(native[0], "--control-stdin");
         assert!(!native.contains(&"--backend".into()));
-        input["checkpoint"] = "saved weights.npz".into();
-        input["resume"] = "previous.npz".into();
-        input["metrics"] = "metrics file.csv".into();
-        for backend in ["pytorch", "tensorflow"] {
-            input["backend"] = backend.into();
-            let args = parse(input.clone()).unwrap();
-            assert_eq!(&args[..4], &["--backend", backend, "--control-stdin", "1"]);
-            for (key, value) in [("--metrics", "metrics file.csv"), ("--checkpoint", "saved weights.npz"),
-                                 ("--resume", "previous.npz"), ("--output", "weights.gguf")] {
-                assert!(args.windows(2).any(|pair| pair == [key, value]));
-            }
-            for mode in ["cpt", "sft", "dpo"] {
-                for compute in ["cpu", "cuda"] {
-                    for rank in [0, 16] {
-                        let mut tune = input.clone();
-                        tune["mode"] = mode.into();
-                        tune["compute"] = compute.into();
-                        tune["rank"] = rank.into();
-                        tune["base"] = "base model.gguf".into();
-                        tune["deviceMemoryMib"] = 4096.into();
-                        let args = parse(tune.clone()).unwrap();
-                        assert!(!args.iter().any(|arg|arg.starts_with("--qlora")));
-                        tune["qlora"] = true.into();
-                        tune["qloraGpuMib"] = 3072.into();
-                        tune["qloraCpuMib"] = 10240.into();
-                        tune["qloraRecompute"] = "on".into();
-                        if backend == "pytorch" && compute == "cuda" && rank > 0 {
-                            let options = parse(tune.clone()).unwrap();
-                            assert!(options.iter().any(|arg|arg=="--qlora"));
-                            assert!(options.windows(2).any(|a| a==["--qlora-gpu-mib","3072"]));
-                            assert!(options.windows(2).any(|a| a==["--qlora-cpu-mib","10240"]));
-                            assert!(options.windows(2).any(|a| a==["--qlora-recompute","on"]));
-                            tune["qloraGpuMib"] = 4096.into();
-                        }
-                        assert!(parse(tune).is_err());
-                        let rank_text = rank.to_string();
-                        for (key, value) in [("--backend", backend), ("--mode", mode), ("--compute", compute),
-                                ("--base", "base model.gguf"), ("--rank", rank_text.as_str()),
-                                ("--device-memory-mib", "4096")] {
-                            assert!(args.windows(2).any(|pair| pair == [key, value]));
-                        }
+        for (key, value) in [("--metrics", "metrics file.csv"), ("--checkpoint", "saved weights.ckpt"),
+                             ("--resume", "previous.ckpt"), ("--output", "weights.gguf")] {
+            assert!(native.windows(2).any(|pair| pair == [key, value]));
+        }
+        for mode in ["cpt", "sft", "dpo"] {
+            for compute in ["cpu", "cuda"] {
+                for rank in [0, 16, 256] {
+                    let mut tune = input.clone();
+                    tune["backend"] = "native".into();
+                    tune["mode"] = mode.into();
+                    tune["compute"] = compute.into();
+                    tune["rank"] = rank.into();
+                    tune["base"] = "base model.gguf".into();
+                    tune["deviceMemoryMib"] = 4096.into();
+                    let args = parse(tune.clone()).unwrap();
+                    assert!(!args.iter().any(|arg| arg.starts_with("--qlora") || arg == "--backend"));
+                    let rank_text = rank.to_string();
+                    for (key, value) in [("--mode", mode), ("--compute", compute),
+                            ("--base", "base model.gguf"), ("--rank", rank_text.as_str()),
+                            ("--device-memory-mib", "4096")] {
+                        assert!(args.windows(2).any(|pair| pair == [key, value]));
                     }
+                    tune["qlora"] = true.into();
+                    tune["qloraGpuMib"] = 3072.into();
+                    tune["qloraCpuMib"] = 10240.into();
+                    if compute == "cuda" && rank > 0 {
+                        let defaults = parse(tune.clone()).unwrap();
+                        assert!(!defaults.iter().any(|arg| arg == "--qlora-recompute"));
+                        tune["qloraRecompute"] = "auto".into();
+                        assert_eq!(parse(tune.clone()).unwrap(), defaults);
+                        for setting in ["on", "off"] {
+                            tune["qloraRecompute"] = setting.into();
+                            let options = parse(tune.clone()).unwrap();
+                            assert!(!options.contains(&"--backend".into()));
+                            assert_eq!(&options[options.len()-7..], &["--qlora", "--qlora-gpu-mib", "3072",
+                                "--qlora-cpu-mib", "10240", "--qlora-recompute", setting]);
+                        }
+                        tune["qloraRecompute"] = "invalid".into();
+                        assert!(parse(tune.clone()).is_err());
+                        tune["qloraRecompute"] = "on".into();
+                        tune["qloraGpuMib"] = 0.into();
+                        assert!(parse(tune.clone()).is_err());
+                        tune["qloraGpuMib"] = 4096.into();
+                    }
+                    assert!(parse(tune).is_err());
                 }
             }
-            for (key, value) in [("backend","other"),("mode","sft"),("compute","auto"),
-                                 ("checkpoint","x.ckpt"),("resume","y.ckpt"),("output","bad.npz"),("base","model.gguf")] {
-                let mut bad = input.clone();
-                bad[key] = value.into();
-                assert!(parse(bad).is_err(), "accepted {key}");
-            }
+        }
+        for (key, value) in [("backend","other"), ("mode","sft"), ("compute","auto"),
+            ("checkpoint","x.npz"), ("resume","y.NPZ"), ("output","bad.npz"), ("base","model.gguf"),
+            ("checkpoint","previous.ckpt"), ("metrics","weights.gguf"), ("checkpoint","raw text.txt")] {
+            let mut bad = input.clone();
+            bad[key] = value.into();
+            assert!(parse(bad).is_err(), "accepted {key}");
         }
     }
-
     #[test]
     fn accumulation_deserialization_and_cli_boundary() {
         // Existing saved/UI arguments omit accumulation. Keep their meaning.
@@ -608,20 +625,14 @@ fn clear_runtime_logs(state: tauri::State<'_, Trainer>) {
 }
 
 fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
-    if !matches!(input.backend.as_str(), "native" | "pytorch" | "tensorflow") {
-        return Err("Unknown training backend".into());
+    // Older clients omit this field. Explicit requests for another engine
+    // must never be reinterpreted as native training.
+    if input.backend != "native" {
+        return Err("Only Native Fyodor training is supported".into());
     }
-    let python = input.backend != "native";
-    if python {
-        if input.mode == "pretrain" && (input.rank != 0
-            || input.base.as_deref().is_some_and(|s| !s.trim().is_empty())) {
-            return Err("Pretraining from scratch requires rank 0 and no base model".into());
-        }
-        if !input.output.to_ascii_lowercase().ends_with(".gguf")
-            || [input.resume.as_deref(),input.checkpoint.as_deref()].into_iter().flatten()
-                .any(|p| !p.trim().is_empty() && !p.to_ascii_lowercase().ends_with(".npz")) {
-            return Err("Select a .gguf output and Python checkpoints (.npz)".into());
-        }
+    if input.mode == "pretrain" && (input.rank != 0
+        || input.base.as_deref().is_some_and(|s| !s.trim().is_empty())) {
+        return Err("Pretraining from scratch requires rank 0 and no base model".into());
     }
     if !matches!(input.mode.as_str(), "pretrain" | "cpt" | "sft" | "dpo") {
         return Err("Unsupported training mode".into());
@@ -631,6 +642,20 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
     }
     if input.mode != "pretrain" && input.base.as_deref().unwrap_or("").trim().is_empty() {
         return Err("This training mode requires a base model".into());
+    }
+    if !input.output.to_ascii_lowercase().ends_with(".gguf")
+        || [input.resume.as_deref(), input.checkpoint.as_deref()].into_iter().flatten()
+            .any(|p| p.trim().to_ascii_lowercase().ends_with(".npz")) {
+        return Err("Select a .gguf output and native Fyodor checkpoints (.ckpt)".into());
+    }
+    let inputs = [Some(input.data.as_str()), input.base.as_deref(), input.resume.as_deref(), input.eval_data.as_deref()];
+    let outputs = [Some(input.output.as_str()), input.checkpoint.as_deref(), input.metrics.as_deref()];
+    for (i, path) in outputs.iter().enumerate() {
+        if let Some(path) = path.filter(|s| !s.trim().is_empty()) {
+            if inputs.contains(&Some(path)) || outputs[..i].contains(&Some(path)) {
+                return Err("Choose a new, separate path for each output, checkpoint and metrics file".into());
+            }
+        }
     }
     if input.steps == 0
         || !(1..=1024).contains(&input.accumulate)
@@ -648,14 +673,10 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
         return Err("Training configuration is outside supported limits".into());
     }
     let mut args = Vec::<String>::new();
-    if input.qlora && (input.backend != "pytorch" || input.compute != "cuda" ||
+    if input.qlora && (input.compute != "cuda" ||
         input.rank == 0 || input.mode == "pretrain" ||
-        input.qlora_gpu_mib >= input.device_memory_mib ||
-        (input.qlora_cpu_mib == 0 && input.qlora_gpu_mib == 0)) {
-        return Err("QLoRA needs PyTorch CUDA, a positive rank and room for updates beyond the frozen weight cache.".into());
-    }
-    if python {
-        args.extend(["--backend".into(),input.backend]);
+        input.qlora_gpu_mib == 0 || input.qlora_gpu_mib >= input.device_memory_mib) {
+        return Err("QLoRA requires CUDA, a positive rank and a nonzero frozen GPU cache below the total GPU budget.".into());
     }
     args.extend([
         "--control-stdin".into(),
@@ -717,8 +738,9 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
         args.extend(["--qlora".into(),"--qlora-gpu-mib".into(),input.qlora_gpu_mib.to_string(),
                      "--qlora-cpu-mib".into(),input.qlora_cpu_mib.to_string()]);
         match input.qlora_recompute.as_deref() {
-            Some("on") => args.extend(["--qlora-recompute".into(), "on".into()]),
-            Some("off") | None => (),
+            None | Some("auto") => {}
+            Some(setting @ ("on" | "off")) =>
+                args.extend(["--qlora-recompute".into(), setting.into()]),
             _ => return Err("Invalid QLoRA activation setting.".into()),
         }
     }
@@ -726,12 +748,21 @@ fn checked_training_args(input: TrainArgs) -> Result<Vec<String>, String> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct TrainingCapabilities { cpu: bool, cuda: bool }
+struct TrainingCapabilities {
+    cpu: bool,
+    cuda: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qlora: Option<bool>,
+}
 
-#[derive(Deserialize, Serialize)]
-struct TrainingBackends { native: bool, pytorch: bool, tensorflow: bool }
+impl TrainingCapabilities {
+    fn supports_qlora(&self) -> bool {
+        self.cuda && self.qlora.unwrap_or(true)
+    }
+}
 
-fn probe_training<T: serde::de::DeserializeOwned>(executable: &Path, flag: &str) -> Result<T, String> {
+fn probe_training_capabilities(executable: &Path) -> Result<TrainingCapabilities, String> {
+    let flag = "--capabilities";
     let mut child=background_command(executable).arg(flag)
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|e.to_string())?;
     let deadline=std::time::Instant::now()+Duration::from_secs(30);
@@ -753,26 +784,21 @@ fn probe_training<T: serde::de::DeserializeOwned>(executable: &Path, flag: &str)
     result
 }
 
-fn probe_training_capabilities(executable: &Path) -> Result<TrainingCapabilities, String> {
-    probe_training(executable,"--capabilities")
-}
-
-#[tauri::command]
-async fn training_backends(state: tauri::State<'_, Trainer>) -> Result<TrainingBackends, String> {
-    let executable=state.executable.clone();
-    tauri::async_runtime::spawn_blocking(move ||probe_training::<TrainingBackends>(&executable,"--backends"))
-        .await.map_err(|e|e.to_string())?
-}
-
 #[tauri::command]
 async fn training_capabilities(state: tauri::State<'_, Trainer>) -> Result<TrainingCapabilities, String> {
     let executable=state.executable.clone();
-    tauri::async_runtime::spawn_blocking(move ||probe_training_capabilities(&executable))
-        .await.map_err(|e|e.to_string())?
+    state.qlora_ready.store(false, Ordering::SeqCst);
+    let devices=tauri::async_runtime::spawn_blocking(move ||probe_training_capabilities(&executable))
+        .await.map_err(|e|e.to_string())??;
+    state.qlora_ready.store(devices.supports_qlora(), Ordering::SeqCst);
+    Ok(devices)
 }
 
 #[tauri::command]
 fn start_training(state: tauri::State<'_, Trainer>, args: TrainArgs) -> Result<(), String> {
+    if args.qlora && !state.qlora_ready.load(Ordering::SeqCst) {
+        return Err("QLoRA is unavailable. Check devices for a compatible CUDA GPU and cuBLAS.".into());
+    }
     let args = checked_training_args(args)?;
     let mut slot = state
         .child
@@ -910,7 +936,6 @@ pub fn run() {
             start_training,
             training_status,
             training_capabilities,
-            training_backends,
             stop_training
         ])
         .on_window_event(|window, event| {
@@ -939,6 +964,7 @@ pub fn run() {
                 executable: trainer,
                 child: Mutex::new(None),
                 last_exit: Mutex::new(None),
+                qlora_ready: AtomicBool::new(false),
                 exit_waiter: AtomicBool::new(false),
                 logs,
             });

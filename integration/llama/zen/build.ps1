@@ -11,6 +11,11 @@ param(
     [switch] $Test
 )
 $ErrorActionPreference = 'Stop'
+if ($Test) {
+    $node = Get-Command -Name node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1 -ExpandProperty Source
+    & $node -e 'if (parseInt(process.versions.node, 10) < 22) process.exit(1)'
+    if ($LASTEXITCODE) { throw 'CPU probe requires Node.js 22 or newer' }
+}
 $Root = (Resolve-Path -LiteralPath $Root).Path
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\..").Path
 $source = (Get-Content "$Root\integration.json" -Raw | ConvertFrom-Json).control
@@ -40,7 +45,6 @@ $env:Path = "$tools;$(Split-Path $cmake);$vc\bin\HostX64\x64;$Sdk\bin\$SdkVersio
 $env:INCLUDE = "$vc\include;$Sdk\Include\$SdkVersion\ucrt;$Sdk\Include\$SdkVersion\shared;$Sdk\Include\$SdkVersion\um;$Sdk\Include\$SdkVersion\winrt"
 $env:LIB = "$vc\lib\x64;$Sdk\Lib\$SdkVersion\ucrt\x64;$Sdk\Lib\$SdkVersion\um\x64"
 $env:CL = '/MP1'
-$env:PYTHON_MANAGER_AUTOMATIC_INSTALL = 'false'
 
 # Apply the three pinned insertions to a disposable GGML source copy only.
 $copy = "$Output\src-ggml"
@@ -87,7 +91,7 @@ if ($Test) {
     try {
         & cl.exe /nologo /O2 /MD /utf-8 /DGGML_SHARED /DGGML_BACKEND_SHARED "/I$source\ggml\include" "$PSScriptRoot\probe.c" "$Output\fast\src\ggml-base.lib" "$Output\fast\src\ggml-cpu.lib" /Fe:probe.exe
         if ($LASTEXITCODE) { throw 'Probe failed to compile' }
-        python -B "$PSScriptRoot\test.py" --build $Output --stock $stock
+        & $node "$PSScriptRoot\test.mjs" --build $Output --stock $stock
         if ($LASTEXITCODE) { throw 'CPU probe failed' }
     } finally {
         Pop-Location

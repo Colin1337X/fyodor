@@ -83,13 +83,9 @@ static void fill(tui_frame *f,int x,int y,int width,unsigned char style)
 {
     for(int i=0;i<width;++i) cell(f,x+i,y,' ',style);
 }
-static const char *backend(const tui_sample *sample)
+static const char *metrics_source(const tui_sample *sample)
 {
-    switch(sample->backend) {
-        case TUI_PYTORCH: return "PyTorch";
-        case TUI_TENSORFLOW: return "TensorFlow";
-        default: return "Native Fyodor";
-    }
+    return *sample->legacy_source ? "Archived CSV" : "Native Fyodor";
 }
 static const char *compute(const tui_sample *sample)
 {
@@ -213,7 +209,7 @@ static void training(const tui_state *s,tui_frame *f,int x,int y,int w,int h)
     }
     const tui_sample *last=&s->history[s->samples-1];
     char title[96];
-    snprintf(title,sizeof(title)," TRAINING / %s / %s ",backend(last),compute(last));
+    snprintf(title,sizeof(title)," TRAINING / %s / %s ",metrics_source(last),compute(last));
     box(f,x,y,w,h,title);
     if(w>=75) line(f,x+w-26,y,24,s->malformed?6:3," %zu rows   %zu rejected ",s->samples,s->malformed);
     text(f,left,y+1,inner,3,s->metrics_path);
@@ -250,7 +246,7 @@ static void overview(const tui_state *s,tui_frame *f,int x,int y,int w,int h)
         text(f,left,y+1,inner,2,"[o] Inspect a model");
         text(f,left,y+2,inner,0,*s->model_path?s->model_path:":open PATH");
         text(f,left,y+4,inner,2,"[m] Follow training");
-        if(last) line(f,left,y+5,inner,0,"%s    Step %" PRIu64,backend(last),last->step);
+        if(last) line(f,left,y+5,inner,0,"%s    Step %" PRIu64,metrics_source(last),last->step);
         else text(f,left,y+5,inner,0,*s->metrics_path?s->metrics_path:":metrics PATH");
         return;
     }
@@ -264,12 +260,12 @@ static void overview(const tui_state *s,tui_frame *f,int x,int y,int w,int h)
     else text(f,left,y+4,span,3,*s->model_path?"Container unavailable":"GGUF, safetensors or ONNX");
     text(f,second,top,span,2,"[m]  TRAINING METRICS");
     text(f,second,top+1,span,0,*s->metrics_path?s->metrics_path:"Follow a file with :metrics PATH");
-    if(last) line(f,second,top+2,span,3,"%s   Step %" PRIu64 "   Loss %.5g",backend(last),last->step,last->loss);
-    else text(f,second,top+2,span,3,"Native Fyodor, PyTorch or TensorFlow");
+    if(last) line(f,second,top+2,span,3,"%s   Step %" PRIu64 "   Loss %.5g",metrics_source(last),last->step,last->loss);
+    else text(f,second,top+2,span,3,"Native Fyodor");
     int row=columns?y+6:y+9;
     rule(f,left,row,inner);
     line(f,left,row+1,inner,0,"Compiled: CPU%s%s%s%s",s->compiled&1U?" CUDA":"",s->compiled&2U?" Vulkan":"",s->compiled&4U?" ROCm":"",s->compiled&8U?" MLX":"");
-    if(row+2<y+h-1) text(f,left,row+2,inner,3,"Check usable trainers with fyodor train --backends");
+    if(row+2<y+h-1) text(f,left,row+2,inner,3,"Training devices: fyodor train --capabilities");
     if(row+7<y+h-1) {
         text(f,left,row+4,inner,2,"QUICK START  /  run in a separate terminal");
         text(f,left,row+5,inner,0,"fyodor train --data corpus.txt --output model.gguf --metrics run.csv");

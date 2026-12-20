@@ -6,12 +6,12 @@ point is `fyodor-tui --monitor`. Running `fyodor-tui` by itself opens the
 
 ## Follow a training run
 
-Start a training job in one terminal. Use a fresh output filename for each
-job. The [trainer guide](../training/README.md) covers optional Python providers.
+Run Native Fyodor in one terminal. Check which devices the trainer can use,
+then choose a fresh model and metrics filename for the run.
 
 ```powershell
-fyodor train --backends
-fyodor train --backend native --data corpus.txt --output model.gguf --metrics run.csv
+fyodor train --capabilities
+fyodor train --data corpus.txt --output model.gguf --metrics run.csv
 ```
 
 Open the same metrics file in a second terminal. If the writer has yet to
@@ -25,12 +25,12 @@ fyodor monitor --metrics run.csv --chart loss --snapshot --size 100x28
 fyodor monitor --model model.gguf --metrics run.csv --view overview
 ```
 
-The header identifies the trainer and compute device separately. The optional
-`backend` column accepts `native`, `pytorch` and `tensorflow`. Older CSVs with
-no such column and rows with an empty field are labeled Native Fyodor.
-An unknown provider rejects that row. A change in trainer or a repeated
-or decreasing step number starts a fresh history. This prevents validation
-scores or graph points from carrying over from an earlier run.
+The header shows Native Fyodor and the compute device. The optional `backend`
+column may contain `native` or be empty. If omitted, the monitor assumes native
+metrics. Recognized historical framework tags appear as **Archived CSV** for
+read-only viewing. The monitor skips unrecognized tags. A change in source or
+a repeated or decreasing step starts a fresh history so earlier validation
+scores and graph points stay with their original run.
 
 The summary shows the latest completed step, its loss and tokens per second.
 The rolling panel uses up to ten completed updates. It shows the arithmetic
@@ -124,7 +124,7 @@ tailing, terminal control sanitization, and thousands of dimension/view
 combinations including extreme finite graph values. Theme tests cover palette switching, invalid
 IDs, all shared palettes at 16/256/true color, and plain-output sanitization.
 `tui-monitor-theme-cli` checks shared palette and license listings, compact
-snapshots, option validation, provider switching, rolling values, inspection
+snapshots, option validation, archived CSV compatibility, rolling values, inspection
 failures and environment overrides through the executable. `tui-snapshot`
 checks the plain executable path.
 

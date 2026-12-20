@@ -33,7 +33,16 @@ file(COPY "${NYA_SOURCE_ROOT}/backend/vendor/sqlite"
     DESTINATION "${root}/source/backend/vendor")
 # Retain inputs and generated adapters checked by the native application's tests.
 file(COPY "${NYA_SOURCE_ROOT}/themes" DESTINATION "${root}/source")
-file(COPY "${NYA_SOURCE_ROOT}/scripts/generate-themes.py" DESTINATION "${root}/source/scripts")
+file(COPY "${NYA_SOURCE_ROOT}/scripts/generate-themes.mjs"
+    "${NYA_SOURCE_ROOT}/scripts/training_metrics.mjs" DESTINATION "${root}/source/scripts")
+if(NOT DEFINED NYA_ENABLE_COMPANIONS)
+    set(NYA_ENABLE_COMPANIONS ON)
+endif()
+if(NYA_ENABLE_COMPANIONS)
+    foreach(companion IN ITEMS fyodor_agent.mjs fyodor_desktop_tools.mjs fyodor_desktop_win32.cs neutrino_fyodor.mjs)
+        file(COPY "${NYA_SOURCE_ROOT}/scripts/${companion}" DESTINATION "${root}/source/scripts")
+    endforeach()
+endif()
 foreach(adapter IN ITEMS frontend/public/themes.js frontend/public/theme-licenses.txt frontend/src/themes.css)
     get_filename_component(parent "${adapter}" DIRECTORY)
     file(COPY "${NYA_SOURCE_ROOT}/${adapter}" DESTINATION "${root}/source/${parent}")
@@ -55,6 +64,7 @@ if(NYA_EXCLUDE STREQUAL "vulkan" OR NYA_EXCLUDE STREQUAL "cpu-only")
     set(NYA_VULKAN ON)
 endif()
 set(options -G "${NYA_GENERATOR}" "-DCMAKE_C_COMPILER=${NYA_COMPILER}"
+    "-DNYA_ENABLE_COMPANIONS=${NYA_ENABLE_COMPANIONS}"
     -DCMAKE_BUILD_TYPE=Release "-DNYA_C_STANDARD=${NYA_STANDARD}" -DNYA_WARNINGS_AS_ERRORS=ON
     -DNYA_ENABLE_ONNXRUNTIME=OFF -DNYA_ENABLE_CUTLASS=ON -DBUILD_TESTING=ON
     -DNYA_ENABLE_ALIGNED_PREFIX=ON -DNYA_ENABLE_INTERLEAVED_INTEGER=ON

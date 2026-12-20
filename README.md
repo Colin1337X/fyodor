@@ -10,11 +10,9 @@ The backend is written in C, with CPU execution and an optional Vulkan provider.
 
 See [backend/README.md](backend/README.md) for the architecture, supported models, CPU/Vulkan builds, API, configuration, ownership rules, tests, and current limitations.
 
-Choose Native Fyodor, PyTorch or TensorFlow for [training](backend/training/README.md). All three providers support CPU and CUDA, scratch pretraining, continued pretraining, SFT, DPO and LoRA with GGUF export.
+[Native Fyodor](backend/training/README.md) powers desktop and command-line training. Run `fyodor train --capabilities` to check CPU and CUDA availability. Train a small decoder from scratch or adapt a supported GGUF with continued pretraining, SFT, DPO or LoRA.
 
-The [RTX 5060 Ti training results](backend/training/BENCHMARK.md) compare 21 CUDA jobs using the same small decoder and datasets.
-
-[QLoRA with CPU/GPU offload](backend/training/QLORA.md) trains adapters directly on a packed GGUF in PyTorch CUDA. The guide includes Gemma 4 31B Q4_K_M measurements on a 16 GiB RTX 5060 Ti.
+[Native QLoRA](backend/training/QLORA.md) trains a standalone GGUF adapter over a frozen quantized base on CUDA. Set separate GPU and host budgets for packed weights. Use a native `.ckpt` checkpoint to resume training.
 
 Use [Companion](docs/agent.md) for local and hosted chat, reviewed workspace edits, terminal commands and one-shot Windows voice and desktop actions. Connect [SillyTavern](docs/sillytavern.md) to the streaming API or run a physics-backed [Neutrino](docs/neutrino.md) roleplay workspace.
 

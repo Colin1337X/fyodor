@@ -256,7 +256,8 @@ nya_train_buffer nya_train_session_lookup(nya_train_session *s,const void *key,s
         if (c->key==key && c->bytes==bytes) return c->buffer;
     session_error(s,"model constant was not registered with this session"); return 0;
 }
-nya_train_buffer nya_train_session_register(nya_train_session *s,const void *key,const void *data,size_t bytes)
+static nya_train_buffer register_constant(nya_train_session *s,const void *key,const void *data,
+                                          size_t bytes,int frozen,int embedding)
 {
     if (!session_valid(s) || !key || !data || !bytes || s->graph_scope || s->pending) {
         session_error(s,"register immutable model constants before graph execution"); return 0;
@@ -267,10 +268,17 @@ nya_train_buffer nya_train_session_register(nya_train_session *s,const void *key
     }
     session_constant *c=calloc(1,sizeof(*c));
     if (!c) { session_error(s,"model constant metadata allocation failed"); return 0; }
-    c->buffer=nya_train_device_alloc(s->device,bytes);
-    if (!c->buffer || nya_train_device_write(s->device,c->buffer,0,data,bytes)) {
+    c->buffer=frozen ? nya_train_device_frozen(s->device,data,bytes,embedding) :
+                       nya_train_device_alloc(s->device,bytes);
+    if (!c->buffer || (!frozen && nya_train_device_write(s->device,c->buffer,0,data,bytes))) {
         session_error(s,nya_train_device_error(s->device)); free(c); return 0;
     }
     c->key=key; c->bytes=bytes; c->next=s->constants; s->constants=c;
     return c->buffer;
 }
+
+nya_train_buffer nya_train_session_register(nya_train_session *s,const void *key,const void *data,size_t bytes)
+{ return register_constant(s,key,data,bytes,0,0); }
+
+nya_train_buffer nya_train_session_frozen(nya_train_session *s,const void *key,const void *data,size_t bytes,int embedding)
+{ return register_constant(s,key,data,bytes,1,embedding); }

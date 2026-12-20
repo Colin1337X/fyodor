@@ -17,6 +17,15 @@ The store's parent directory must exist. The resource workspace has trusted
 local administrator access. Choosing a namespace does not authenticate a
 principal. Scoped `context` commands check the supplied principal's grants.
 
+## Follow native training
+
+Use `fyodor train --capabilities` to check CPU and CUDA availability. Start a
+Native Fyodor run with `--metrics training.csv` in a separate terminal. Open
+`fyodor-tui --monitor --metrics training.csv` to view loss, throughput and
+validation progress. The monitor reads completed CSV rows and leaves the
+trainer running when you close it. See the [monitor guide](docs/tui.md) for
+graphs, snapshots and archived metrics.
+
 ## Find and read a resource
 
 The list shows each title, type and revision. At 95 columns by 14 rows or

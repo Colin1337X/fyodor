@@ -1,6 +1,6 @@
 # Fyodor backend / nya 0.3
 
-See [training providers](training/README.md) for Native Fyodor, PyTorch and TensorFlow, [command-line workflows](RESOURCE_CLIENT.md) for the unified launcher and [the TUI](TUI.md) for the interactive workspace and training monitor.
+See [Native Fyodor training](training/README.md) and [QLoRA](training/QLORA.md) for the built-in trainer, [command-line workflows](RESOURCE_CLIENT.md) for the unified launcher and [the TUI](TUI.md) for the interactive workspace and training monitor.
 
 September 11 optimization checkpoint: [F32 matrix dispatch and validation](benchmarks/STAGE3.md).
 September 12 continuation: [persistent decode graphs and validation](benchmarks/STAGE4.md).
@@ -15,7 +15,9 @@ over llama.cpp under equivalent workloads.
 
 Fyodor's backend is an independent C model engine with an authenticated HTTP server. The desktop frontend talks directly to this process; Tauri only needs to launch it, read its readiness line, and manage its lifetime. The engine library can also be used without opening a socket.
 
-The default build uses C17, libc, and native operating-system APIs. C23 is selectable. Vulkan is an independent **C** provider. CUDA implementation lives entirely in the repository's **`/CUDA` directory**, with a C host adapter and CUDA device kernels compiled through NVRTC at runtime. CPU/Vulkan builds need no CUDA SDK, `nvcc`, C++ compiler, or CUDA directory. Even `NYA_ENABLE_CUDA=ON` falls back to a CPU/Vulkan build when `/CUDA` or its required headers are absent. No backend code uses Python, Rust, JavaScript, a web framework, or a third-party JSON library.
+The default build uses C17, libc, and native operating-system APIs. C23 is selectable. Vulkan is an independent **C** provider. CUDA implementation lives entirely in the repository's **`/CUDA` directory**, with a C host adapter and CUDA device kernels compiled through NVRTC at runtime. CPU/Vulkan builds need no CUDA SDK, `nvcc`, C++ compiler, or CUDA directory. Even `NYA_ENABLE_CUDA=ON` falls back to a CPU/Vulkan build when `/CUDA` or its required headers are absent.
+
+Inference and training run natively. The optional `agent` and `neutrino` commands use Node.js 22 or newer. To omit both launchers and their scripts, configure with `cmake -S . -B build-native -DNYA_ENABLE_COMPANIONS=OFF`. CMake runs CLI routing, store recovery and learning-rate tests directly. When Node is available, CTest also checks themes, resource access, terminal workflows, evaluation and stopping, plus CUDA batch training and QLoRA resume on CUDA builds. See [workbench packaging](../docs/WORKBENCH.md#local-build) for the corresponding package option.
 
 CUDA prefill can additionally use **optional, dynamically loaded cuBLAS F32
 GEMM** for batches of at least 32 tokens. This is a matrix primitive inside
@@ -172,7 +174,7 @@ pinned source, standalone build, precision policy and fallback behavior.
 | Ordinary draft and Gemma 4 MTP speculative decoding | Target verification and rejection sampling | Optional batched verification on supported resident targets |
 | Gemma 4 Unified image/audio projection | Native `gemma4uv` / `gemma4ua` GGUF projectors | Optional F32 matrix-vector acceleration |
 | Projected multimodal prompt embeddings | C generation API; local image-block attention | Same; HTTP generation integration pending |
-| Autograd, LoRA/full-weight SFT/CPT/DPO, random-weight pretraining | C library and `fyodor-train` with dense LLaMA/Gemma 4 training | CPU and CUDA through [Native Fyodor, PyTorch or TensorFlow](training/README.md) |
+| Autograd, LoRA/full-weight SFT/CPT/DPO, random-weight pretraining | C library and `fyodor-train` with dense LLaMA/Gemma 4 training | [Native Fyodor](training/README.md) on CPU or CUDA, [QLoRA](training/QLORA.md) on CUDA |
 | Generic ONNX graph execution | Optional external adapter, disabled by default | Same independent option |
 | Native REST plus OpenAI/Anthropic text compatibility | Native streaming and cancellation, complete-response compatibility adapters | Same |
 
@@ -315,7 +317,7 @@ existing real-model parity bounds and was removed, with its evidence archived.
 
 The old 8 GiB ceiling is removed. A plan checks all weights plus complete KV/scratch against available VRAM, retaining a reserve of at least 256 MiB or 10% of free memory. `NYA_CUDA_MEMORY_MIB` sets an additional upper bound. A graph is admitted as a whole. If it cannot fit, the request uses CPU reference execution; automatic layer offload is not implemented. The 2048 cached-tensor entry limit remains. Failed execution invalidates the device prefix and replays accepted token IDs into the CPU cache before continuing. `NYA_CUDA_FAIL_AFTER=N` injects a failure for recovery tests.
 
-Resident lowering currently excludes PLE, routed experts, MTP's borrowed target KV, and multimodal attention overlays. These features retain their existing implementations. Vulkan still accelerates only F32 matvec. GPU training remains unintegrated; private resident matrix primitives are available for backend development.
+Resident lowering currently excludes PLE, routed experts, MTP's borrowed target KV, and multimodal attention overlays. These features retain their existing implementations. Vulkan still accelerates only F32 matvec. GPU training uses a separate native CUDA graph.
 
 CUDA and Vulkan can be compiled together and selected independently. CUDA uses its own stream and balances primary-context retain/release and push/pop calls; it does not reset another user's device context. All CUDA headers, dynamic loading, device allocation, source embedding and kernels are confined to `/CUDA`. The backend retains only the optional generic dispatch boundary.
 
@@ -469,7 +471,7 @@ Build the private fork as a shared library with `-DLLAMA_FYODOR_DECODE=/absolute
 
 Add `"engine":"llama-fyodor","temperature":0` to native generation for a CPU model. The default engine is `nya`. The companion uses native token IDs, greedy sampling, stop handling and output decoding with the fork's FP16 KV graph. It requires a supported native GGUF, no draft, and enough room for the full continuation. It opens a read-only mapping per request, disables optional weight repacking, and frees that mapping and the context when generation finishes. Reopening adds setup cost. The private module stays loaded until the server joins its workers. Use `FYODOR_LLAMA_PAGE_SIZE=16`, `32` or `64` to require the CPU page-table path during decode. A missing dispatch fails that request. Omit the setting for the default fork graph.
 
-Run `python backend/tests/stream_http.py BACKEND TINYLLAMA_GGUF` from the repository root with a local TinyLlama model for the real worker, disconnect, cancellation, unload and recovery checks. Append `llama-fyodor` for the configured fork. Append `incompatible` with a stock library selected to verify rejection and native recovery.
+Run `node backend/tests/stream_http.mjs BACKEND TINYLLAMA_GGUF` from the repository root with a local TinyLlama model for the real worker, disconnect, cancellation, unload and recovery checks. Append `llama-fyodor` for the configured fork. Append `incompatible` with a stock library selected to verify rejection and native recovery.
 
 ### Binary tensor execution
 
@@ -583,6 +585,13 @@ The SDKs are optional **client** dependencies. They were exercised against the l
 
 ## Training
 
+The desktop and `fyodor train` both launch [Native Fyodor](training/README.md).
+Run `fyodor train --capabilities` to check CPU and CUDA availability. Use
+[`--compute cuda --qlora`](training/QLORA.md) to train a standalone GGUF
+adapter over a frozen quantized base. Keep the base and adapter together for
+inference. Use the native `.ckpt` file for `--resume` and provide a fresh
+`--checkpoint` path.
+
 The [resident CUDA matrix foundation](benchmarks/TRAINING_DEVICE_20260927.md)
 provides private persistent buffers and matrix forward/input-gradient/weight-gradient
 kernels. These now underpin complete resident graph/session execution and public
@@ -643,7 +652,7 @@ checkpoint/resume and export. CPU remains the default. The desktop selects CUDA
 only when its bundled trainer reports it usable; unsupported GPU requests fail
 without CPU replay. `--device-memory-mib` separately bounds the resident arena.
 
-`fyodor-train` and `include/pretraining.h` provide runnable dense LLaMA and Gemma 4 training paths. It supports randomly initialized LLaMA decoders, full-weight training, and LoRA over mapped GGUF weights. Gemma training starts from an imported checkpoint; a random Gemma factory is not implemented. CPU training uses the eager C autograd API in `include/training.h`; CUDA uses the private recorded graph/session implementation. The trainer has no Python dependency or PyTorch ABI. MoE/MTP training, multimodal encoder training, mixed precision, distributed training and large-scale streaming loaders remain unfinished.
+`fyodor-train` and `include/pretraining.h` provide runnable dense LLaMA and Gemma 4 training paths. They support randomly initialized LLaMA decoders, full-weight training, and LoRA over mapped GGUF weights. Gemma training starts from an imported checkpoint. CPU training uses the eager C autograd API in `include/training.h`. CUDA uses the private recorded graph/session implementation. The trainer has no Python dependency. MoE/MTP training, multimodal encoder training, mixed precision, distributed training and large-scale streaming loaders remain unfinished.
 
 With `--compute cpu`, the CLI uses persistent native C CPU workers for sufficiently large dense and
 mapped matrix operations. `--threads 0` (default) chooses host cores, capped at
@@ -743,7 +752,7 @@ a GGUF alone contains no AdamW moments. CLI Ctrl+C, forced process termination,
 OS shutdown and power loss are not covered by this protocol. Periodic/atomic
 checkpoint publication is still pending. See the [recovery report](benchmarks/TRAINING_RECOVERY_20260924.md).
 
-Add `--metrics run.csv` to create a per-update CSV containing loss, actual processed input tokens, forward/backward/optimizer/whole-step milliseconds, tokens/sec and graph bytes. The appended `microbatches` and `loss_units` columns give sequences/pairs processed and the averaging denominator (supervised tokens, or DPO pairs). Forward/backward times sum all microbatches; graph bytes are their maximum, not their sum. Whole-step time includes zeroing, graph creation/destruction and optimizer work; it excludes dataset preparation, checkpoint/export and logging. Forward includes the loss. DPO tokens count both branches; masked prompt tokens still count as processed work. Timings are monotonic elapsed measurements, not GPU utilization or peak process memory. Progress is flushed through pipes for live desktop telemetry; the UI shows the latest logged tokens/sec and graph MiB. Older trainers leave missing measurements blank. `NYA_TRAIN_PROFILE=1` additionally prints per-graph linear-forward and per-operation backward timings plus graph allocation counts to stderr; diagnostic timing includes instrumentation overhead and is excluded from accepted throughput comparisons. See the [training performance report](benchmarks/TRAINING_20260923.md) and `benchmarks/train_compare.py` for controlled comparisons and limitations.
+Add `--metrics run.csv` to create a per-update CSV containing loss, actual processed input tokens, forward/backward/optimizer/whole-step milliseconds, tokens/sec and graph bytes. The appended `microbatches` and `loss_units` columns give sequences/pairs processed and the averaging denominator (supervised tokens, or DPO pairs). Forward/backward times sum all microbatches; graph bytes are their maximum, not their sum. Whole-step time includes zeroing, graph creation/destruction and optimizer work; it excludes dataset preparation, checkpoint/export and logging. Forward includes the loss. DPO tokens count both branches; masked prompt tokens still count as processed work. Timings are monotonic elapsed measurements, not GPU utilization or peak process memory. Progress is flushed through pipes for live desktop telemetry; the UI shows the latest logged tokens/sec and graph MiB. Older trainers leave missing measurements blank. `NYA_TRAIN_PROFILE=1` additionally prints per-graph linear-forward and per-operation backward timings plus graph allocation counts to stderr; diagnostic timing includes instrumentation overhead and is excluded from accepted throughput comparisons. See the [training performance report](benchmarks/TRAINING_20260923.md) and the archived `benchmarks/train_compare.py` for controlled comparisons and limitations.
 
 For full-weight continued pretraining use rank zero. Positive rank selects LoRA; the CLI defaults to rank 8 and `alpha=2*rank`:
 
@@ -796,7 +805,7 @@ if (ready && nya_train_adamw_step(&optimizer, parameters, parameter_count,
 
 The low-level graph supports embedding lookup, linear layers, broadcasting, GELU/SiLU, RMSNorm, reshape, RoPE, grouped-query attention and scalar losses. Gradients accumulate until explicitly cleared, permitting microbatch accumulation. Scale each microbatch loss appropriately for the desired total-token mean. `nya_train_logprob` returns a sequence **sum**; `nya_train_cross_entropy` averages unmasked labels. DPO takes two policy sequence sums, two frozen-reference sums, and positive beta. The caller can combine operations to build other objectives.
 
-AdamW applies bias correction, decoupled weight decay and optional global gradient clipping. It validates and stages the complete update before changing weights, moments or step. Failed backward may have partially accumulated gradients; clear them before retrying. Checkpoint reading validates shapes, finite values, nonnegative variances, checksum and exact stream end before committing state. The checksum detects corruption, not malicious modification. Do not mutate parameter data while a graph borrows it, and serialize access to shared models/parameters. Training currently uses CPU operations even when CUDA/Vulkan inference is enabled.
+AdamW applies bias correction, decoupled weight decay and optional global gradient clipping. It validates and stages the complete update before changing weights, moments or step. Failed backward may have partially accumulated gradients. Clear them before retrying. Checkpoint reading validates shapes, finite values, nonnegative variances, checksum and exact stream end before committing state. The checksum detects corruption, not malicious modification. Do not mutate parameter data while a graph borrows it, and serialize access to shared models/parameters. Training defaults to CPU independently of inference device selection.
 
 ## Code map and ownership
 

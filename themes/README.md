@@ -6,11 +6,11 @@ and message backgrounds. The ten built-in presets are Fyodor (the light default)
 Fyodor Dark, Cherenkov, Fyodor Mocha, Soda, Strawberry, and Catppuccin Latte,
 Frappé, Macchiato and Mocha. Fyodor Mocha is an independent brown/cream palette.
 
-Run `python scripts/generate-themes.py` after editing the source; `--check`
-verifies committed adapters. It emits C tables, CSS semantic variables and a
-blocking browser preset manifest. Python and network access are not runtime or
-normal build dependencies. CSS aliases keep existing components on semantic
-roles; generation prevents palette values drifting between clients.
+After editing the palette, run `node scripts/generate-themes.mjs` to regenerate
+the C tables, CSS variables, browser presets and attribution. Run
+`node scripts/generate-themes.mjs --check` to verify the committed files
+without writing changes. The generator uses only built-in Node.js modules
+and works offline. Native builds use the committed tables directly.
 
 Desktop Settings exposes the required names. Preferences survive reload;
 `system` follows the OS while an explicit selection does not. Old blue-black,

@@ -37,7 +37,8 @@ static void nya_blas_open(nya_cuda_context *c)
             wchar_t *separator = wcsrchr(executable, L'\\');
             if (separator) {
                 size_t prefix = (size_t)(separator + 1 - executable);
-                const wchar_t *names[] = {L"cublas64_13.dll", L"cublas64_12.dll"};
+                const wchar_t *names[] = {L"cublas64_13.dll", L"cublas64_12.dll",
+                    L"llama.cpp\\cublas64_13.dll", L"llama.cpp\\cublas64_12.dll"};
                 for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
                     if (swprintf(executable+prefix, 32768-prefix, L"%ls", names[i]) < 0) break;
                     c->blas.library = (void *)LoadLibraryExW(executable, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);

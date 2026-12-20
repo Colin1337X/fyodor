@@ -115,6 +115,12 @@ stdin and stdout. Tool launchers run as the first argument and report the
 child's status. Use `fyodor help tools` for model inspection, planning,
 chat, serving, benchmarking, monitoring and training.
 
+Run `fyodor train --capabilities` to check the CPU and CUDA devices available to
+[Native Fyodor](training/README.md). The launcher runs the bundled `fyodor-train`
+executable. [QLoRA](training/QLORA.md) uses CUDA and writes a separate GGUF
+adapter. Resume with a native `.ckpt` file and fresh output paths. To watch a
+training run that writes `--metrics train.csv`, use `fyodor monitor --metrics train.csv`.
+
 ## Version-1 package
 
 ```json
@@ -145,7 +151,7 @@ history and conflict checks as direct application writes.
 
 ## Validation
 
-`backend/tests/resource_cli.py` drives the real native executable, including
+`backend/tests/resource_cli.mjs` drives the real native executable, including
 Unicode paths and titles, help without database creation, preview escaping,
 historical reads, URI pagination, filters, namespace boundaries, conflicts,
 permissions and package limits. Pass a compatible fixture model as the
@@ -153,5 +159,5 @@ optional second argument to exercise generation with request receipts.
 The CTest case `application-resource-cli` provides this fixture.
 
 ```powershell
-python -B backend/tests/resource_cli.py .\build-cpu\fyodor.exe
+node backend/tests/resource_cli.mjs .\build-cpu\fyodor.exe
 ```

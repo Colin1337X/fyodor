@@ -8,6 +8,7 @@ typedef struct {
 } command_help;
 
 static const command_help tools[] = {
+#ifndef FYODOR_NO_COMPANIONS
     {"agent", "[--endpoint URL] [--model ID] [--workspace DIR] [--desktop]",
      "Connect to a local or cloud model and review proposed tool calls.",
      "Use fyodor agent --help for connection, voice and desktop options.\n"
@@ -15,20 +16,23 @@ static const command_help tools[] = {
     {"neutrino", "doctor|start|status|stop|tui|sim [options]",
      "Connect the Neutrino roleplaying and physics engine to Fyodor.",
      "  fyodor neutrino doctor\n  fyodor neutrino start --story \"First expedition\""},
-    {"train", "--backend native|pytorch|tensorflow --mode pretrain|cpt|sft|dpo\n"
+#endif
+    {"train", "[--backend native] --mode pretrain|cpt|sft|dpo\n"
               "       --data FILE --output MODEL.gguf [--steps N] [--lr X]\n"
+              "       [--base MODEL.gguf] [--rank N] [--compute cpu|cuda]\n"
+              "       [--qlora] [--qlora-gpu-mib N] [--qlora-cpu-mib N]\n"
+              "       [--qlora-recompute on|off] [--device-memory-mib N]\n"
               "       [--context N] [--dimension N] [--ff N] [--layers N]\n"
               "       [--heads N] [--kv-heads N] [--seed N] [--threads N]\n"
               "       [--metrics FILE] [--checkpoint FILE] [--resume FILE]",
      "Train a local model and save its checkpoints.",
-     "Run fyodor train --backends for installed providers or --capabilities\n"
-     "for devices. PyTorch and TensorFlow share .npz checkpoints. All backends\n"
-     "support cpt, sft and dpo with --base MODEL.gguf,\n"
-     "--rank N, --compute cpu|cuda, --accumulate N and held-out evaluation.\n"
-     "PyTorch CUDA supports --qlora with --qlora-gpu-mib and --qlora-cpu-mib.\n"
-     "QLoRA writes a GGUF adapter for use with the original quantized model.\n"
-     "  fyodor train --backend native --mode pretrain --data corpus.txt\n"
-     "       --output demo.gguf --steps 10 --metrics run.csv"},
+     "Run fyodor train --capabilities to check available devices. Use --base\n"
+     "for CPT, SFT or DPO. Combine --accumulate N with --eval-data FILE to\n"
+     "monitor held-out loss. CUDA QLoRA exports a standalone GGUF adapter\n"
+     "for the original quantized model. Save a native checkpoint to resume.\n"
+     "  fyodor train --mode pretrain --data corpus.txt --output demo.gguf\n"
+     "  fyodor train --mode sft --compute cuda --qlora --base model.gguf\n"
+     "       --data pairs.tsv --output adapter.gguf --checkpoint run.ckpt"},
     {"chat", "--model MODEL.gguf [--prompt TEXT] [--tokens N]\n"
              "       [--context N] [--threads N] [--engine llama.cpp]\n"
              "       [--device cpu|host-ffn] [--raw] [--stats]",
