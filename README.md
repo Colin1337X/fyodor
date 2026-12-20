@@ -34,3 +34,8 @@ cmake -S . -B build-cuda-c23 -DCMAKE_BUILD_TYPE=Release
 cmake --build build-cuda-c23 --config Release --parallel
 ctest --test-dir build-cuda-c23 -C Release --output-on-failure
 ```
+
+---
+support me:
+
+XMR: `84tKeiZnQmR5wyrL7DDnbTNmZcCQTDmrnjVjc9agtBeTAmHedC7B7beh3JtQb7vT1qbWtqjspUZfSc3LUDeXHShe4hSuddT`
