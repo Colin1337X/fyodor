@@ -1,3 +1,7 @@
+# Setup verifies the bundled notices byte for byte across host checkouts.
+frontend/public/*-licenses.txt text eol=lf
+scripts/source-install/*.sh text eol=lf
+scripts/source-install/tests/*.sh text eol=lf
 # Preserve the exact bytes of measured results and diagnostic transcripts.
 # The integration manifest and benchmark records pin these exact bytes.
 integration/llama/fyodor.patch -text whitespace=-blank-at-eol

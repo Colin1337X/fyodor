@@ -6,6 +6,37 @@ using System.Security.Cryptography;
 
 namespace FyodorSetup
 {
+    // Inert stand-in for the compiler. This test never invokes an external tool.
+    internal static class SourceBuild
+    {
+        internal static readonly string[] Executables = {
+            "fyodor-desktop.exe", "backend/fyodor.exe", "backend/fyodor-tui.exe",
+            "backend/fyodor-bench.exe", "backend/fyodor-plan.exe",
+            "backend/fyodor-train.exe", "backend/fyodor-backend.exe"
+        };
+        internal static string Fault;
+        internal static int Calls;
+
+        internal static void Compile(string stage, bool portable, Action<int, string> progress)
+        {
+            Calls++;
+            progress(40, "Simulating compilation");
+            foreach (string name in Executables)
+            {
+                string path = Path.Combine(stage, name);
+                string content = File.ReadAllText(path);
+                if (content != BuildInfo.Version + ":" + name || Package.IsInstalled(stage))
+                    throw new Exception("Compilation did not receive the verified staging directory.");
+                File.WriteAllText(path, (portable ? "generic:" : "native:") + content);
+                if (Fault == "interrupted") throw new IOException("Simulated compiler failure");
+            }
+            if (Fault == "missing") File.Delete(Path.Combine(stage, Executables.Last()));
+            if (Fault == "empty") File.WriteAllText(Path.Combine(stage, Executables.First()), "");
+            if (Fault == "notice") File.WriteAllText(Path.Combine(stage, "backend/font-licenses.txt"), "changed");
+            progress(85, "Simulated build complete");
+        }
+    }
+
     internal static class PackageTests
     {
         const string Marker = ".fyodor-install.manifest";
@@ -55,7 +86,7 @@ namespace FyodorSetup
                 return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
         }
 
-        static void VerifyPackage(string dir, string version)
+        static void VerifyPackage(string dir, string version, string variant = "")
         {
             Check(Package.IsInstalled(dir), "Missing installed state");
             string[] lines = File.ReadAllLines(Path.Combine(dir, Marker));
@@ -75,10 +106,10 @@ namespace FyodorSetup
                 Check(fields.Length == 2, "Malformed manifest entry");
                 string path = fields[1];
                 Check(!Path.IsPathRooted(path) && !path.Contains(".."), "Unsafe manifest path");
-                Verify(dir, path, version + ":" + path);
+                Verify(dir, path, (SourceBuild.Executables.Contains(path) ? variant : "") + version + ":" + path);
                 Check(Hash(Path.Combine(dir, path)) == fields[0], "Incorrect digest for " + path);
             }
-            Verify(dir, Desktop, version + ":" + Desktop);
+            Verify(dir, Desktop, variant + version + ":" + Desktop);
             Verify(dir, "Uninstall.exe", version + ":Uninstall.exe");
         }
 
@@ -94,6 +125,7 @@ namespace FyodorSetup
             Check(!Package.IsInstalled(App), "Fresh directory looks installed");
             Write(Root, Database, "outside the application");
             Package.Install(App, Progress);
+            Check(SourceBuild.Calls == 0, "Prebuilt setup ran the compiler");
             // Reconstruct 0.3.0's actual inventory before exercising any update.
             // 0.4.0 already owns the font notice and uses the current v2 format.
             if (String.Equals(Previous, Legacy))
@@ -130,7 +162,8 @@ namespace FyodorSetup
         {
             // An invalid upgrade must leave the existing application and its data intact.
             string previous = Hash(Path.Combine(App, Marker));
-            ExpectFailure(() => Package.Install(App, Progress), "invalid embedded archive");
+            ExpectFailure(() => Package.Install(App, Progress, null, 1), "invalid embedded archive");
+            Check(SourceBuild.Calls == 0, "Compiler ran before package validation");
             Check(Hash(Path.Combine(App, Marker)) == previous, "Failed upgrade rewrote the manifest");
             VerifyPackage(App, Previous);
             VerifyUserData();
@@ -138,6 +171,21 @@ namespace FyodorSetup
 
         static void UpgradeAndRemove()
         {
+            ExpectFailure(() => Package.Install(App, Progress, null, 3), "invalid build mode");
+            Check(SourceBuild.Calls == 0, "Invalid installation method ran the compiler");
+            string originalMarker = Hash(Path.Combine(App, Marker));
+            foreach (string fault in new[] { "interrupted", "missing", "empty", "notice" })
+            {
+                SourceBuild.Fault = fault;
+                bool registered = false;
+                ExpectFailure(() => Package.Install(App, Progress, () => registered = true, 1), fault);
+                Check(!registered && Hash(Path.Combine(App, Marker)) == originalMarker,
+                    "Failed build changed registration or installation");
+                VerifyPackage(App, Previous);
+                VerifyUserData();
+            }
+            Check(SourceBuild.Calls == 4, "Missing source build failure coverage");
+            SourceBuild.Fault = null;
             bool interrupted = false;
             ExpectFailure(() => Package.Install(App, (percent, message) => {
                 if (percent >= 80 && percent < 95)
@@ -166,14 +214,17 @@ namespace FyodorSetup
             VerifyPackage(App, Previous);
             string oldManifest = Hash(manifest);
             ExpectFailure(() => Package.Install(App, Progress, delegate {
-                VerifyPackage(App, Current);
+                VerifyPackage(App, Current, "native:");
                 throw new IOException("Simulated Windows registration error");
-            }), "failed upgrade registration");
+            }, 1), "failed upgrade registration");
             Check(Hash(manifest) == oldManifest, "Registration failure lost the previous manifest");
             VerifyPackage(App, Previous);
             VerifyUserData();
-            Package.Install(App, Progress);
-            VerifyPackage(App, Current);
+            Package.Install(App, Progress, null, 1);
+            VerifyPackage(App, Current, "native:");
+            VerifyUserData();
+            Package.Install(App, Progress, null, 2);
+            VerifyPackage(App, Current, "generic:");
             VerifyUserData();
 
             File.Delete(Path.Combine(App, FontNotice));
@@ -214,13 +265,17 @@ namespace FyodorSetup
                 "Uninstall left unexpected files");
 
             string empty = Path.Combine(Root, "empty");
+            SourceBuild.Fault = "interrupted";
+            ExpectFailure(() => Package.Install(empty, Progress, null, 2), "failed fresh source build");
+            Check(!Directory.Exists(empty), "Compiler failure fell back to prebuilt");
+            SourceBuild.Fault = null;
             ExpectFailure(() => Package.Install(empty, Progress, delegate {
                 throw new IOException("Simulated Windows registration error");
             }), "failed fresh registration");
             Check(!Directory.Exists(empty), "Failed registration left a new install");
             Directory.CreateDirectory(empty);
-            Package.Install(empty, Progress);
-            VerifyPackage(empty, Current);
+            Package.Install(empty, Progress, null, 1);
+            VerifyPackage(empty, Current, "native:");
             Package.Uninstall(empty, Progress);
             Check(!Directory.Exists(empty) || Directory.GetFileSystemEntries(empty).Length == 0,
                 "Unmodified installation was not removed");

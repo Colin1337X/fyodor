@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$Archive,
     [string]$OutputDirectory,
+    [string]$SourceArchive,
     [switch]$TestBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -12,6 +13,27 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'A numeric release version is 
 $manifest = [xml](Get-Content -LiteralPath "$PSScriptRoot\app.manifest" -Raw)
 if ($manifest.assembly.assemblyIdentity.version -ne "$version.0") {
     throw "Update the Setup application manifest to match Fyodor $version."
+}
+$sourceHash = ''
+$sourceFlags = @()
+if ($SourceArchive) {
+    $sourcePath = (Get-Item -LiteralPath $SourceArchive).FullName
+    $sourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $sourcePath).Hash
+    $sourceZip = [IO.Compression.ZipFile]::OpenRead($sourcePath)
+    try {
+        $script = $sourceZip.GetEntry('scripts/installer/compile.ps1')
+        $package = $sourceZip.GetEntry('frontend/package.json')
+        if (!$script -or !$script.Length -or !$package -or !$package.Length -or $package.Length -gt 1MB) {
+            throw 'The source ZIP must contain scripts/installer/compile.ps1 and frontend/package.json at its root.'
+        }
+        $reader = [IO.StreamReader]::new($package.Open())
+        try { $sourceVersion = ($reader.ReadToEnd() | ConvertFrom-Json).version } finally { $reader.Dispose() }
+        if ($sourceVersion -cne $version) { throw "The source ZIP must contain Fyodor $version." }
+        if (!$TestBuild -and !$sourceZip.GetEntry('CMakeLists.txt')) { throw 'Missing CMakeLists.txt in the source ZIP.' }
+    } finally { $sourceZip.Dispose() }
+    $sourceFlags += "/resource:$sourcePath,FyodorSource.zip"
+} elseif (!$TestBuild) {
+    throw 'Production Setup requires -SourceArchive with the matching Fyodor source ZIP.'
 }
 $archivePath = (Get-Item -LiteralPath $Archive).FullName
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash
@@ -51,6 +73,7 @@ try {
 namespace FyodorSetup {
     internal static class BuildInfo {
         internal const string PackageSha256 = "$hash";
+        internal const string SourceSha256 = "$sourceHash";
         internal const string Version = "$version";
         internal const int SizeMiB = $size;
     }
@@ -64,10 +87,10 @@ namespace FyodorSetup {
         "/r:$fw\WPF\PresentationCore.dll", "/r:$fw\WPF\PresentationFramework.dll",
         "/r:$fw\WPF\WindowsBase.dll")
     if ($TestBuild) { $flags += '/define:FYODOR_SETUP_TESTS' }
-    $sources = @("$PSScriptRoot\Setup.cs","$PSScriptRoot\Package.cs","$PSScriptRoot\Shell.cs",$info)
+    $sources = @("$PSScriptRoot\Setup.cs","$PSScriptRoot\Package.cs","$PSScriptRoot\Shell.cs","$PSScriptRoot\SourceBuild.cs",$info)
     & "$fw\csc.exe" @flags '/define:UNINSTALL' "/out:$remove" @sources
     if ($LASTEXITCODE) { throw 'Uninstaller compilation failed.' }
-    & "$fw\csc.exe" @flags "/resource:$archivePath,Fyodor.zip" "/resource:$remove,Uninstall.exe" "/out:$bin" @sources
+    & "$fw\csc.exe" @flags @sourceFlags "/resource:$archivePath,Fyodor.zip" "/resource:$remove,Uninstall.exe" "/out:$bin" @sources
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
     if (Test-Path -LiteralPath $exe) { [IO.File]::Replace($bin, $exe, (Join-Path $intermediate 'previous.exe')) }
     else { [IO.File]::Move($bin, $exe) }

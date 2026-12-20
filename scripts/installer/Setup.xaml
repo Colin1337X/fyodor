@@ -31,7 +31,7 @@
     <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
   </Window.Resources>
   <Viewbox x:Name="Viewport" StretchDirection="DownOnly">
-    <Grid Width="762" Height="468" Background="#FDFEFF">
+    <Grid Width="834" Height="584" Background="#FDFEFF">
       <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition/></Grid.ColumnDefinitions>
       <Grid ClipToBounds="True">
         <Grid.Background>
@@ -41,7 +41,7 @@
             <GradientStop Color="#438399" Offset="1"/>
           </LinearGradientBrush>
         </Grid.Background>
-        <Canvas IsHitTestVisible="False">
+        <Canvas IsHitTestVisible="False" Height="468" VerticalAlignment="Bottom">
           <Path Stroke="#94D5F0" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                 Data="M26,64h1 M51,143h1 M196,94h1 M130,32h1 M22,213h1 M174,267h1 M80,274h1 M213,211h1 M188,22h1"/>
           <Path Stroke="#C8EEF8" StrokeThickness="1" Data="M39,253h8 M43,249v8 M184,54h6 M187,51v6"/>
@@ -54,7 +54,7 @@
           <Path Fill="#102C4B" Data="M0,341 L48,371 126,405 180,382 235,365 235,469 0,469 Z"/>
           <Path Fill="#0C213C" Data="M0,437 Q91,412 151,419 L234,401 234,468 0,468 Z"/>
         </Canvas>
-        <StackPanel Margin="0,60,0,0" VerticalAlignment="Top" HorizontalAlignment="Center">
+        <StackPanel Margin="0,80,0,0" VerticalAlignment="Top" HorizontalAlignment="Center">
           <Image x:Name="Logo" Width="96" Height="96" RenderOptions.BitmapScalingMode="HighQuality"/>
           <TextBlock Text="Fyodor" FontWeight="SemiBold" Foreground="White" FontSize="32" HorizontalAlignment="Center" Margin="0,9,0,0"/>
           <TextBlock x:Name="Version" Foreground="#B8D8EC" HorizontalAlignment="Center" Margin="0,3,0,0"/>
@@ -63,13 +63,25 @@
                    HorizontalAlignment="Center" Margin="0,0,0,19"/>
       </Grid>
       <Grid Grid.Column="1">
-        <Grid Margin="34,31,34,86">
+        <Grid Margin="34,25,34,86">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
           <TextBlock x:Name="Heading" Text="Install Fyodor" FontSize="27" FontWeight="SemiBold"/>
-          <TextBlock x:Name="Intro" Grid.Row="1" Margin="0,8,0,0" LineHeight="21" Foreground="#475F77"
-                     Text="Get the desktop workspace, command-line tools and native training engine for your Windows account."/>
-          <Grid Grid.Row="2" Margin="0,26,0,0">
+          <ScrollViewer Grid.Row="1" Margin="0,7,0,0" MaxHeight="63" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <TextBlock x:Name="Intro" LineHeight="21" Foreground="#475F77"
+                       Text="Install the desktop workspace, command-line tools and training engine for your Windows account."/>
+          </ScrollViewer>
+          <Grid Grid.Row="2" Margin="0,17,0,0">
             <StackPanel x:Name="Options">
+              <TextBlock Text="Installation method" Foreground="#142D46" FontWeight="SemiBold" Margin="0,0,0,8"/>
+              <RadioButton x:Name="NativeBuild" GroupName="Method" IsChecked="True" VerticalContentAlignment="Center"
+                           Content="Compile from _source for this CPU"/>
+              <RadioButton x:Name="GenericBuild" GroupName="Method" VerticalContentAlignment="Center" Margin="0,7,0,0"
+                           Content="Compile from source with _generic CPU settings"/>
+              <RadioButton x:Name="Prebuilt" GroupName="Method" VerticalContentAlignment="Center" Margin="0,7,0,0"
+                           Content="Install the _prebuilt version"/>
+              <Border Background="#EFF5FB" CornerRadius="6" Margin="0,12,0,15" Padding="10,7" MinHeight="71">
+                <TextBlock x:Name="Requirements" Foreground="#344F69" LineHeight="19" FontSize="13" VerticalAlignment="Center"/>
+              </Border>
               <Label Target="{Binding ElementName=Destination}" Content="Installation _folder" Foreground="#142D46" FontWeight="SemiBold" Padding="0,0,0,8"/>
               <DockPanel>
                 <Button x:Name="Browse" DockPanel.Dock="Right" Content="_Browse…" Margin="9,0,0,0" Padding="12,0"/>
@@ -78,10 +90,10 @@
                            Foreground="#163453" AutomationProperties.Name="Installation folder"/>
                 </Border>
               </DockPanel>
-              <TextBlock x:Name="Footprint" FontSize="12" Margin="0,7,0,22" Foreground="#526B80"/>
+              <TextBlock x:Name="Footprint" FontSize="12" Margin="0,7,0,13" Foreground="#526B80"/>
               <CheckBox x:Name="Shortcut" Content="Create a _desktop shortcut" VerticalContentAlignment="Center" Foreground="#142D46"/>
-              <TextBlock Margin="0,16,0,0" Foreground="#526B80" FontSize="13" LineHeight="19"
-                         Text="A Start menu shortcut is included. The desktop uses Microsoft Edge WebView2. You can choose a local model after setup."/>
+              <TextBlock Margin="0,12,0,0" Foreground="#526B80" FontSize="13" LineHeight="19"
+                         Text="Setup adds a Start menu shortcut. The desktop uses Microsoft Edge WebView2."/>
             </StackPanel>
             <StackPanel x:Name="Status" Visibility="Collapsed">
               <ProgressBar x:Name="Meter" Height="7" Maximum="100" Background="#DDEAF7" Foreground="#1370CB" BorderThickness="0"/>

@@ -72,7 +72,7 @@ static int page_order(const void *a, const void *b)
 /* GlobalMemoryStatusEx excludes pages already in this process's working set.
    Count only full pages of actual tensor payload within the live read-only
    mapping. Querying residency does not fault cold weights into memory. */
-static uint64_t resident_weights(const nya_llm_context *c)
+static uint64_t resident_weights(const nya_llm_context *c, int shared_only)
 {
     enum { BATCH = 8192 };
     typedef BOOL (WINAPI *query_fn)(HANDLE, PVOID, DWORD);
@@ -94,6 +94,10 @@ static uint64_t resident_weights(const nya_llm_context *c)
     size_t count = 0;
     for (size_t i = 0; i < c->tensor_count; ++i) {
         const nya_llm_tensor *t = &c->tensors[i];
+        /* The cold-expert estimate covers only rank-three expert banks.
+           Count resident vectors and matrices separately so that no bank
+           receives both a residency credit and an inactive-expert credit. */
+        if (shared_only && t->dimension_count >= 3) continue;
         uintptr_t data = (uintptr_t)t->data;
         if (data < base || data - base >= c->mapping.size) continue;
         size_t offset = data - base;
@@ -459,9 +463,8 @@ static int admit(const nya_llm_context *c, size_t capacity, int companion, const
     /* Admission for an already-loaded CPU model can differ from a cold file
        preview. Never discount KV, scratch, reserve or another model's mapping. */
     if (!device && !companion && h->total && peak > h->available && h->required - h->weights <= h->available) {
-        uint64_t resident = resident_weights(c);
-        /* Resident pages may themselves be inactive experts. Never add the two discounts. */
-        if (resident > p.inactive_experts && resident <= h->weights) peak = h->required - resident;
+        uint64_t resident = resident_weights(c, p.inactive_experts != 0);
+        if (resident <= h->weights - p.inactive_experts) peak -= resident;
     }
 #endif
     if (h->total && peak > h->available) {

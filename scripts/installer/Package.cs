@@ -127,7 +127,7 @@ namespace FyodorSetup
             return data;
         }
 
-        static void Copy(Stream input, string target, long length, List<string> lines, string name)
+        static void Copy(Stream input, string target, long length, string name)
         {
             using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write))
             {
@@ -135,15 +135,36 @@ namespace FyodorSetup
                 Require(output.Length == length, "Incomplete file " + name);
                 output.Flush(true);
             }
-            lines.Add(HashFile(target) + "\t" + name);
         }
 
-        static void Stage(string stage, Action<int, string> progress)
+        // Source compilation can replace only the desktop and six tools. Never
+        // move an extra build artifact into a new installation with the folder.
+        static void CheckSourceOutput(string stage, Dictionary<string, string> payload)
+        {
+            const string invalid = "The local build produced unexpected files.";
+            var expected = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string name in payload.Keys)
+            {
+                string file = At(stage, name);
+                expected.Add(file);
+                Require(new FileInfo(file).Length > 0, "Empty build output " + name);
+                if (!name.EndsWith(".exe", StringComparison.Ordinal))
+                    Require(HashFile(file) == payload[name], "The build modified " + name);
+            }
+            expected.Add(At(stage, "backend"));
+            expected.Add(At(stage, "backend/companions"));
+            foreach (string dir in new[] { stage, At(stage, "backend"), At(stage, "backend/companions") })
+                foreach (string path in Directory.GetFileSystemEntries(dir))
+                    Require(expected.Remove(path), invalid);
+            Require(expected.Count == 0, invalid);
+        }
+
+        static void Stage(string stage, Action<int, string> progress, int buildMode)
         {
             Report(progress, 2, "Verifying package");
             Directory.CreateDirectory(At(stage, "backend/companions"));
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var lines = new List<string> { Header };
+            var payload = new Dictionary<string, string>(StringComparer.Ordinal);
             using (Stream data = Resource("Fyodor.zip"))
             {
                 Require(Digest(data) == BuildInfo.PackageSha256, "The package failed its integrity check.");
@@ -172,13 +193,26 @@ namespace FyodorSetup
                             && entry.Length > 0 && entry.Length <= 536870912L - total,
                             "Unexpected package entry " + name);
                         total += entry.Length;
-                        using (Stream input = entry.Open()) Copy(input, At(stage, name), entry.Length, lines, name);
-                        Report(progress, 5 + 65 * (lines.Count - 1) / Files.Length, "Extracting " + entry.Name);
+                        string file = At(stage, name);
+                        using (Stream input = entry.Open()) Copy(input, file, entry.Length, name);
+                        // The final executable hashes are taken after compilation.
+                        payload.Add(name, name.EndsWith(".exe", StringComparison.Ordinal) ? null : HashFile(file));
+                        Report(progress, 5 + (buildMode == 0 ? 65 : 35) * payload.Count / Files.Length, "Extracting " + entry.Name);
                     }
                 }
             }
-            Require(lines.Count == Files.Length, "The package is incomplete.");
-            using (Stream data = Resource(Remover)) Copy(data, At(stage, Remover), data.Length, lines, Remover);
+            Require(payload.Count == Files.Length - 1, "The package is incomplete.");
+            if (buildMode != 0)
+            {
+                SourceBuild.Compile(stage, buildMode == 2, progress);
+                Report(progress, 86, "Verifying the local build");
+                CheckSourceOutput(stage, payload);
+            }
+            using (Stream data = Resource(Remover)) Copy(data, At(stage, Remover), data.Length, Remover);
+            payload.Add(Remover, null);
+            var lines = new List<string> { Header };
+            foreach (string name in Files)
+                lines.Add((payload[name] ?? HashFile(At(stage, name))) + "\t" + name);
             File.WriteAllLines(At(stage, Marker), lines, new UTF8Encoding(false));
         }
 
@@ -205,17 +239,18 @@ namespace FyodorSetup
             catch (InvalidDataException) { }
         }
 
-        public static void Install(string destination, Action<int, string> progress, Action register = null)
+        public static void Install(string destination, Action<int, string> progress, Action register = null, int buildMode = 0)
         {
-            Apply(Root(destination), false, progress, register);
+            Require(buildMode >= 0 && buildMode <= 2, "Choose a valid installation method.");
+            Apply(Root(destination), false, progress, register, buildMode);
         }
 
         public static void Uninstall(string destination, Action<int, string> progress)
         {
-            Apply(Root(destination), true, progress, null);
+            Apply(Root(destination), true, progress, null, 0);
         }
 
-        static void Apply(string root, bool remove, Action<int, string> progress, Action register)
+        static void Apply(string root, bool remove, Action<int, string> progress, Action register, int buildMode)
         {
             Require(!File.Exists(root), "Select a folder, not a file.");
             var previous = Inventory(root);
@@ -233,7 +268,7 @@ namespace FyodorSetup
             bool keepBackup = false, freshInPlace = false;
             try
             {
-                if (!remove) Stage(stage, progress);
+                if (!remove) Stage(stage, progress, buildMode);
                 if (!remove && !Directory.Exists(root))
                 {
                     Report(progress, 90, "Installing Fyodor");
@@ -252,10 +287,11 @@ namespace FyodorSetup
                     if (!remove) Directory.CreateDirectory(At(root, "backend/companions"));
                     var names = new List<string>(Files) { Marker };
                     int index = 0;
+                    int start = remove ? 0 : buildMode == 0 ? 70 : 86;
                     foreach (string item in names)
                     {
                         string name = item;
-                        Report(progress, (remove ? 0 : 70) + (++index * (remove ? 98 : 28) / names.Count),
+                        Report(progress, start + (++index * (98 - start) / names.Count),
                             (remove ? "Removing " : "Installing ") + Path.GetFileName(name));
                         string target = At(root, name), saved = At(backup, name);
                         if (name == Marker)

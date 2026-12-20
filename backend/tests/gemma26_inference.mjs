@@ -39,7 +39,9 @@ try {
       temperature:0,top_k:1,seed:3,gpu_ffn_layers:0};
     const ordinary=await post('generate',request);
     console.log('Ordinary',JSON.stringify(ordinary.text),ordinary.generated_tokens);
-    assert.ok(ordinary.text.trim().length>0);
+    assert.match(ordinary.text, /\bParis\b/i);
+    // Keep the same mapping warm. Admission must not charge the shared
+    // weights again when the next request enables the assistant.
     const speculative=await post('generate',{...request,draft_model_id:draft.id,speculative_tokens:2});
     console.log('MTP',JSON.stringify(speculative.text),speculative.accepted_draft_tokens,'of',speculative.draft_tokens);
     assert.ok(speculative.draft_tokens>0);

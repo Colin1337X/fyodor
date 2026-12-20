@@ -33,6 +33,7 @@ namespace FyodorSetup
         readonly ProgressBar meter;
         readonly TextBox destination;
         readonly CheckBox shortcut;
+        readonly RadioButton nativeBuild, genericBuild, prebuilt;
         bool busy, done;
         string location;
 
@@ -65,7 +66,12 @@ namespace FyodorSetup
                         throw new IOException("Open Uninstall.exe in the installed Fyodor folder.");
                     path = args[0];
                 }
-                using (var mutex = new Mutex(false, @"Local\Fyodor.Native.Setup"))
+                string mutexName = @"Local\Fyodor.Native.Setup";
+#if FYODOR_SETUP_TESTS
+                // Each fixture owns a separate shell and installation directory.
+                mutexName += ".Test." + Path.GetFileName(Environment.GetEnvironmentVariable("FYODOR_TEST_ROOT"));
+#endif
+                using (var mutex = new Mutex(false, mutexName))
                 {
                     try { if (!mutex.WaitOne(0)) throw new IOException("Another Fyodor setup window is already open."); }
                     catch (AbandonedMutexException) { }
@@ -119,7 +125,16 @@ namespace FyodorSetup
             browse = Find<Button>("Browse");
             destination = Find<TextBox>("Destination");
             shortcut = Find<CheckBox>("Shortcut");
-            Find<TextBlock>("Footprint").Text = "Installed size  ·  " + BuildInfo.SizeMiB + " MiB";
+            nativeBuild = Find<RadioButton>("NativeBuild");
+            genericBuild = Find<RadioButton>("GenericBuild");
+            prebuilt = Find<RadioButton>("Prebuilt");
+#if FYODOR_SETUP_TESTS
+            if (Environment.GetEnvironmentVariable("FYODOR_TEST_COMPILE") != "1") prebuilt.IsChecked = true;
+#endif
+            nativeBuild.Checked += (s, e) => ShowRequirements();
+            genericBuild.Checked += (s, e) => ShowRequirements();
+            prebuilt.Checked += (s, e) => ShowRequirements();
+            ShowRequirements();
             destination.Text = installed ?? Path.Combine(Environment.GetFolderPath(
                 Environment.SpecialFolder.LocalApplicationData), "Programs", "Fyodor");
             destination.ToolTip = destination.Text;
@@ -159,6 +174,18 @@ namespace FyodorSetup
             destination.TextChanged += (s, e) => destination.ToolTip = destination.Text;
         }
 
+        void ShowRequirements()
+        {
+            bool binary = prebuilt.IsChecked == true;
+            Find<TextBlock>("Footprint").Text = "Prebuilt size  ·  " + BuildInfo.SizeMiB + " MiB" +
+                (binary ? "" : "   ·   Compiling requires additional temporary disk space.");
+            Find<TextBlock>("Requirements").Text = binary ?
+                "Use the included Windows x64 binaries. No compiler or dependency downloads are required. Supports CPU and compatible NVIDIA GPUs." :
+                "Requires CMake 3.25+, MinGW-w64, Node.js 22.12+, npm, Rust MSVC, VS 2022 C++ Build Tools and the Windows SDK. Setup downloads build dependencies. " +
+                (genericBuild.IsChecked == true ? "Uses generic CPU settings. " : "Tunes for this CPU. ") +
+                "Without CUDA 13 headers, the build is CPU-only.";
+        }
+
         void ShowStatus(string text, bool showMeter)
         {
             Find<StackPanel>("Options").Visibility = Visibility.Collapsed;
@@ -190,6 +217,7 @@ namespace FyodorSetup
             }
             location = destination.Text.Trim().Replace('/', '\\').TrimEnd('\\');
             bool desktop = shortcut.IsChecked == true;
+            int buildMode = prebuilt.IsChecked == true ? 0 : genericBuild.IsChecked == true ? 2 : 1;
             busy = true;
             apply.IsEnabled = cancel.IsEnabled = false;
             heading.Text = Remove ? "Removing Fyodor" : "Installing Fyodor";
@@ -210,7 +238,7 @@ namespace FyodorSetup
                     }
                     else
                     {
-                        Package.Install(location, Progress, delegate { Shell.Register(location, desktop); });
+                        Package.Install(location, Progress, delegate { Shell.Register(location, desktop); }, buildMode);
                     }
                 }
                 catch (Exception ex) { failure = ex; }
@@ -228,6 +256,7 @@ namespace FyodorSetup
             {
                 heading.Text = Remove ? "Could not remove Fyodor" : "Could not install Fyodor";
                 intro.Text = error.Message;
+                intro.ToolTip = error.Message;
                 apply.Content = "_Try again";
                 if (Remove) ShowStatus(location, false);
                 else {
@@ -248,6 +277,8 @@ namespace FyodorSetup
                 apply.Focus();
             }
 #if FYODOR_SETUP_TESTS
+            if (error != null)
+                File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("FYODOR_TEST_ROOT"), "failure.txt"), error.ToString());
             Capture(done ? "complete" : "error");
             Application.Current.Shutdown(done ? 0 : 1);
 #endif

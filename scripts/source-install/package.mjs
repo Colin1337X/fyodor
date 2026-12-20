@@ -1,4 +1,4 @@
-// Build a self-extracting source installer from an immutable, allowlisted Git tree.
+// Package only the source needed by each installer from an immutable Git tree.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const [platform, output, revision = 'HEAD'] = process.argv.slice(2);
-if (!['linux', 'macos'].includes(platform) || !output || !/^(HEAD|[a-f0-9]{40})$/.test(revision)) {
-  throw new Error('Usage: node scripts/source-install/package.mjs linux|macos OUTPUT_DIRECTORY [git tree ID]');
+if (!['linux', 'macos', 'windows'].includes(platform) || !output || !/^(HEAD|[a-f0-9]{40})$/.test(revision)) {
+  throw new Error('Usage: node scripts/source-install/package.mjs linux|macos|windows OUTPUT_DIRECTORY [git tree ID]');
 }
 const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', ...args],
   { cwd: resolve(import.meta.dirname, '../..'), maxBuffer: 128 * 1024 * 1024 });
@@ -25,14 +25,29 @@ const files = [
   'scripts/neutrino_fyodor.mjs', 'scripts/fyodor_agent.mjs', 'scripts/fyodor_desktop_tools.mjs',
   'scripts/fyodor_desktop_win32.cs', 'scripts/Fyodor-Companion.ps1', 'scripts/package_resources.mjs',
   'scripts/function_atlas/template.html', 'scripts/function_atlas/atlas.js', 'scripts/function_atlas/snapshot.json.gz',
-  'scripts/release/smoke-backend.mjs', 'scripts/source-install/install.sh', 'scripts/source-install/cpu.sh',
-  'scripts/source-install/' + platform + '.sh',
+  'scripts/release/smoke-backend.mjs',
 ];
+if (platform === 'windows') {
+  files.push('scripts/installer/compile.ps1', 'frontend/src-tauri/tauri.windows.conf.json', 'CUDA', 'optcpp');
+} else {
+  files.push('scripts/source-install/install.sh', 'scripts/source-install/cpu.sh',
+    'scripts/source-install/' + platform + '.sh');
+}
 const entries = git('ls-tree', '-rz', tree, '--', ...files).toString().split('\0').filter(Boolean);
 for (const entry of entries) {
   if (!entry.startsWith('100') || /\.(exe|dll|so|dylib|gguf|jks|pem|key|py|node|apk)$/i.test(entry)) {
     throw new Error('Unexpected source input ' + entry);
   }
+}
+const destination = resolve(output);
+mkdirSync(destination, { recursive: true });
+if (platform === 'windows') {
+  // The WPF bootstrapper already implements extraction and integrity checks.
+  const zip = git('archive', '--format=zip', tree, '--', ...files);
+  const name = 'Fyodor-' + version + '-windows-x64-source.zip';
+  writeFileSync(join(destination, name), zip);
+  console.log(name, entries.length, 'source files. SHA-256', createHash('sha256').update(zip).digest('hex'));
+  process.exit(0);
 }
 const payload = git('archive', '--format=tar.gz', '--prefix=source/', tree, '--', ...files);
 const digest = createHash('sha256').update(payload).digest('hex');
@@ -58,8 +73,6 @@ bash "$FY_SOURCE_ROOT/scripts/source-install/install.sh" "$@"
 exit 0
 __FYODOR_SOURCE__
 `;
-const destination = resolve(output);
-mkdirSync(destination, { recursive: true });
 const temporary = mkdtempSync(join(tmpdir(), 'fyodor-pack-'));
 try {
   const file = linux ? join(destination, name + '.sh') : join(temporary, 'Install Fyodor.command');

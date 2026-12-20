@@ -1,14 +1,59 @@
-param([Parameter(Mandatory=$true)][string]$Archive)
+param(
+    [Parameter(Mandatory=$true)][string]$Archive,
+    [string]$SourceArchive,
+    [switch]$Compile
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($Compile -and !$SourceArchive) { throw '-Compile requires -SourceArchive.' }
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('Fyodor UI test ' + [Guid]::NewGuid().ToString('N'))
 $parent = $env:FYODOR_TEST_ROOT
+$oldCompile = $env:FYODOR_TEST_COMPILE
 $oldTemp = $env:TEMP
 $oldTmp = $env:TMP
-function Invoke-FyodorTestWindow([string]$Executable) {
+function Invoke-FyodorTestWindow([string]$Executable, [int]$TimeoutMs = 120000) {
     $process = Start-Process -FilePath $Executable -WorkingDirectory $sandbox -WindowStyle Hidden -PassThru
-    if (!$process.WaitForExit(60000) -or $process.ExitCode -ne 0) {
+    if (!$process.WaitForExit($TimeoutMs) -or $process.ExitCode -ne 0) {
         throw "Setup test failed. See $sandbox"
+    }
+}
+function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
+    $compiled = @('fyodor-desktop.exe', 'backend/fyodor.exe', 'backend/fyodor-bench.exe',
+        'backend/fyodor-tui.exe', 'backend/fyodor-plan.exe', 'backend/fyodor-backend.exe', 'backend/fyodor-train.exe')
+    $inventory = Get-Content -LiteralPath (Join-Path $Destination '.fyodor-install.manifest') -Encoding UTF8
+    $verified = 0
+    $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $Archive).FullName)
+    try {
+        foreach ($item in $zip.Entries) {
+            if (!$item.Name) { continue }
+            $name = $item.FullName.Substring($item.FullName.IndexOf('/') + 1)
+            $file = [IO.Path]::GetFullPath((Join-Path $Destination $name))
+            if (!$file.StartsWith($Destination + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid test file' }
+            $actual = (Get-FileHash -LiteralPath $file).Hash
+            if ($inventory -cnotcontains "$actual`t$name") { throw "Incorrect installed hash for $name" }
+            if ($FromSource -and $compiled -contains $name) {
+                $verified++
+                continue
+            }
+            $stream = $item.Open()
+            try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+            if ($actual -ne $hash) { throw "Payload mismatch for $name" }
+        }
+    } finally { $zip.Dispose() }
+    foreach ($notice in 'theme-licenses.txt', 'font-licenses.txt') {
+        $file = Join-Path $Destination "backend\$notice"
+        if (!(Test-Path -LiteralPath $file -PathType Leaf) -or !(Get-Item -LiteralPath $file).Length) {
+            throw "Missing installed notice $notice"
+        }
+    }
+    if ($FromSource) {
+        if ($verified -ne $compiled.Count) { throw 'Incomplete compiled executable inventory.' }
+        $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\..").Path
+        $version = (Get-Content -LiteralPath "$repo\frontend\package.json" -Raw | ConvertFrom-Json).version
+        $desktop = [Diagnostics.FileVersionInfo]::GetVersionInfo("$Destination\fyodor-desktop.exe")
+        if ($desktop.ProductVersion -ne $version) { throw 'Wrong compiled desktop version.' }
+        & node "$repo\scripts\release\smoke-backend.mjs" "$Destination\backend"
+        if ($LASTEXITCODE) { throw 'Compiled backend or trainer smoke check failed.' }
     }
 }
 try {
@@ -16,31 +61,21 @@ try {
     $env:FYODOR_TEST_ROOT = $sandbox
     $env:TEMP = $sandbox
     $env:TMP = $sandbox
-    & (Join-Path $PSScriptRoot '..\build.ps1') -Archive $Archive -OutputDirectory $sandbox -TestBuild
+    $options = @{ Archive = $Archive; OutputDirectory = $sandbox; TestBuild = $true }
+    if ($SourceArchive) { $options.SourceArchive = $SourceArchive }
+    & (Join-Path $PSScriptRoot '..\build.ps1') @options
     $setup = Get-ChildItem -LiteralPath $sandbox -Filter 'TEST-Fyodor-*-installer.exe' -File
-    Invoke-FyodorTestWindow $setup.FullName
+    $env:FYODOR_TEST_COMPILE = if ($Compile) { '1' } else { '0' }
+    if ($Compile) { Invoke-FyodorTestWindow $setup.FullName 7200000 }
+    else { Invoke-FyodorTestWindow $setup.FullName }
     $dest = Join-Path $sandbox 'App'
-    $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $Archive).FullName)
-    try {
-        foreach ($item in $zip.Entries) {
-            if (!$item.Name) { continue }
-            $name = $item.FullName.Substring($item.FullName.IndexOf('/') + 1)
-            $file = [IO.Path]::GetFullPath((Join-Path $dest $name))
-            if (!$file.StartsWith($dest + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid test file' }
-            $stream = $item.Open()
-            try { $hash = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
-            if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw "Payload mismatch for $name" }
-        }
-    } finally { $zip.Dispose() }
-    foreach ($notice in 'theme-licenses.txt', 'font-licenses.txt') {
-        $file = Join-Path $dest "backend\$notice"
-        if (!(Test-Path -LiteralPath $file -PathType Leaf) -or !(Get-Item -LiteralPath $file).Length) {
-            throw "Missing installed notice $notice"
-        }
-    }
+    Test-FyodorPayload $dest $Compile.IsPresent
     $workspace = Join-Path $dest 'workspace.db'
     [IO.File]::WriteAllText($workspace, 'test workspace')
+    $env:FYODOR_TEST_COMPILE = '0'
     Invoke-FyodorTestWindow $setup.FullName
+    Test-FyodorPayload $dest $false
+    if ([IO.File]::ReadAllText($workspace) -ne 'test workspace') { throw 'Repair changed the workspace.' }
     $entries = @('Desktop\Fyodor.lnk', 'Programs\Fyodor.lnk', 'registration.txt')
     foreach ($name in $entries) {
         if (!(Test-Path -LiteralPath (Join-Path $sandbox $name))) { throw "Missing $name" }
@@ -72,6 +107,7 @@ try {
     Remove-Item -LiteralPath $sandbox -Recurse -Force
 } finally {
     $env:FYODOR_TEST_ROOT = $parent
+    $env:FYODOR_TEST_COMPILE = $oldCompile
     $env:TEMP = $oldTemp
     $env:TMP = $oldTmp
 }
