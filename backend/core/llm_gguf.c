@@ -783,6 +783,14 @@ static int nya_llm_tensor_size(nya_llm_tensor *tensor)
             if (block_count > UINT64_MAX / 18) return -1;
             byte_count = block_count * 18;
             break;
+        case NYA_LLM_TENSOR_Q5_0:
+            /* Each dense row and each expert row starts a new block. Checking
+               only the total would admit partial blocks crossing a row. */
+            if (tensor->dimensions[0] % 32 != 0) return -1;
+            block_count = element_count / 32;
+            if (block_count > UINT64_MAX / 22) return -1;
+            byte_count = block_count * 22;
+            break;
         case NYA_LLM_TENSOR_Q8_0:
             if (element_count % 32 != 0) return -1;
             block_count = element_count / 32;
@@ -942,6 +950,16 @@ static uint32_t nya_llm_layer_setting(const uint32_t *values, uint32_t count, ui
 static int nya_llm_bind_gemma(nya_llm_context *c, char *error, size_t error_capacity)
 {
     uint32_t i, last_local = UINT32_MAX, last_global = UINT32_MAX;
+    /* Unknown types have a directory entry but no validated data pointer.
+       Report the exact tensor before a missing binding can obscure the cause. */
+    for (size_t j = 0; j < c->tensor_count; ++j) {
+        const nya_llm_tensor *t = &c->tensors[j];
+        if (!t->data) {
+            nya_llm_error(error, error_capacity, "Gemma tensor '%s' uses unsupported GGML type %u",
+                          t->name, (unsigned)t->type);
+            return -1;
+        }
+    }
     uint32_t d = c->embedding_length, p = c->per_layer_embedding_length;
     uint32_t counts[] = {c->heads_count, c->kv_heads_count, c->hidden_count,
         c->expert_hidden_count, c->sliding_count};

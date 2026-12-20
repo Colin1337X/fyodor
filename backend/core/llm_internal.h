@@ -12,6 +12,7 @@ enum nya_llm_tensor_type {
     NYA_LLM_TENSOR_F32 = 0,
     NYA_LLM_TENSOR_F16 = 1,
     NYA_LLM_TENSOR_Q4_0 = 2,
+    NYA_LLM_TENSOR_Q5_0 = 6,
     NYA_LLM_TENSOR_Q8_0 = 8,
     NYA_LLM_TENSOR_Q4_K = 12,
     NYA_LLM_TENSOR_Q6_K = 14,

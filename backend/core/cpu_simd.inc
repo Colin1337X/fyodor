@@ -27,10 +27,20 @@ NYA_TARGET static inline __attribute__((always_inline)) float NYA_DOT_IMPL(const
         }
         return out;
     }
-    size_t block = type == 2 || type == 8 ? 32 : 256;
-    size_t bytes = type == 2 ? 18 : type == 8 ? 34 : type == 12 ? 144 : 210;
+    size_t block = type == 2 || type == 6 || type == 8 ? 32 : 256;
+    size_t bytes = type == 2 ? 18 : type == 6 ? 22 : type == 8 ? 34 : type == 12 ? 144 : 210;
     for (size_t base = 0; base < columns; base += block, w += bytes) {
-        if (type == 2 || type == 8) {
+        if (type == 6) {
+            VEC scale = SET(cpu_half(w));
+            uint32_t high;
+            memcpy(&high, w + 2, sizeof(high));
+            for (size_t j = 0; j < 32; j += LANES) {
+                IVEC q = UNSIGNED_BYTES(w + 6 + j % 16);
+                if (j >= 16) q = SHIFT(q, 4);
+                q = ISUB(OR(AND(q, ISET(15)), Q5_HIGH(high >> j)), ISET(16));
+                ACCUMULATE(MUL(scale,FLOAT(q)), base+j);
+            }
+        } else if (type == 2 || type == 8) {
             VEC scale = SET(cpu_half(w));
             for (size_t j = 0; j < 32; j += LANES) {
                 IVEC q;

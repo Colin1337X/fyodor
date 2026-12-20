@@ -418,6 +418,12 @@ static void *cuda_plan_create(void *opaque, const nya_llm_context *m, size_t cap
         batch>=4 && interleaved?interleaved_count:batch>=2?two_count:0};
     for (size_t i = 0; i < sizeof(counts)/sizeof(counts[0]); ++i) if (plan_add(&total, counts[i]) != 0) return NULL;
     for (size_t i = 0; i < m->tensor_count; ++i) {
+        /* Resident inference bypasses the typed host dispatch. Require a
+           registered kernel family even in reference mode, where the generic
+           decoder would otherwise interpret CPU-only formats such as Q5_0. */
+        unsigned type = m->tensors[i].type;
+        if (type >= sizeof(c->dot) / sizeof(c->dot[0]) || !c->dot[type])
+            return plan_decline("weight type lacks resident CUDA kernels");
         if (weights > SIZE_MAX - m->tensors[i].data_size) return NULL;
         weights += m->tensors[i].data_size;
     }

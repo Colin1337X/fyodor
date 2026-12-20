@@ -10,7 +10,8 @@
 typedef struct fixture_tensor {
     char name[128];
     uint32_t dims[3], ndims;
-    size_t count, offset;
+    size_t count, offset, bytes;
+    int q5;
     float *values;
 } fixture_tensor;
 
@@ -91,11 +92,41 @@ static void free_fixture(void)
     tensor_count = 0;
 }
 
-static int make_architecture(const char *path, int ple, int moe, int fused, int assistant, uint64_t *file_size)
+enum down_fixture { ORIGINAL, DOWN_REFERENCE, DOWN_Q5, BAD_DENSE_ROW, BAD_EXPERT_ROW, SHORT_EXPERT, UNKNOWN_DOWN };
+
+/* A tiny analogue of the 26B mixed export. Use signed integer weights scaled
+   by 1/64 for an exactly equivalent F32 reference, varying rows and experts. */
+static void prepare_down(fixture_tensor *t, enum down_fixture mode)
+{
+    if (mode == ORIGINAL) return;
+    t->q5 = mode != DOWN_REFERENCE;
+    for (size_t i = 0; i < t->count; ++i)
+        t->values[i] = (float)((int)((i * 19 + i / 7 + (i / 32) * 11) % 32) - 16) / 64;
+}
+
+static int write_down(FILE *f, const fixture_tensor *t, int truncate)
+{
+    for (size_t base = 0; base < t->count; base += 32) {
+        unsigned char block[22] = {0, 0x24}; /* binary16 1/64 */
+        for (size_t j = 0; j < 32; ++j) {
+            unsigned q = (unsigned)(t->values[base+j] * 64 + 16);
+            block[2+j/8] |= (unsigned char)((q >> 4) << (j % 8));
+            block[6+j%16] |= (unsigned char)((q & 15U) << (j / 16 * 4));
+        }
+        size_t n = truncate && base + 32 == t->count ? 21 : 22;
+        if (fwrite(block, 1, n, f) != n) return -1;
+    }
+    return 0;
+}
+
+static int make_architecture(const char *path, int ple, int moe, int fused, int assistant,
+    enum down_fixture mode, uint64_t *file_size)
 {
     FILE *f = NULL;
     char name[128];
     size_t offset = 0;
+    uint32_t h = mode == ORIGINAL ? 12 : mode == BAD_DENSE_ROW ? 48 : 64;
+    uint32_t eh = mode == ORIGINAL ? 6 : mode == BAD_EXPERT_ROW ? 16 : 32;
     int result = -1;
     static const char *pieces[] = {"<unk>", "<bos>", "<eos>", "a", "b", "ab", "\n", "<turn|>"};
     free_fixture();
@@ -130,9 +161,10 @@ static int make_architecture(const char *path, int ple, int moe, int fused, int 
             BLK("attn_k_norm.weight", hd, 0, 0, 1);
         }
         BLK("ffn_norm.weight", 8, 0, 0, 1);
-        BLK("ffn_gate.weight", 8, 12, 0, 0);
-        BLK("ffn_up.weight", 8, 12, 0, 0);
-        BLK("ffn_down.weight", 12, 8, 0, 0);
+        BLK("ffn_gate.weight", 8, h, 0, 0);
+        BLK("ffn_up.weight", 8, h, 0, 0);
+        BLK("ffn_down.weight", h, 8, 0, 0);
+        if (layer == 3) prepare_down(&tensors[tensor_count-1], mode);
         BLK("post_ffw_norm.weight", 8, 0, 0, 1);
         BLK("layer_output_scale.weight", 1, 0, 0, 1);
         if (moe) {
@@ -142,12 +174,13 @@ static int make_architecture(const char *path, int ple, int moe, int fused, int 
             BLK("pre_ffw_norm_2.weight", 8, 0, 0, 1);
             BLK("post_ffw_norm_1.weight", 8, 0, 0, 1);
             BLK("post_ffw_norm_2.weight", 8, 0, 0, 1);
-            if (fused) BLK("ffn_gate_up_exps.weight", 8, 12, 3, 0);
+            if (fused) BLK("ffn_gate_up_exps.weight", 8, 2 * eh, 3, 0);
             else {
-                BLK("ffn_gate_exps.weight", 8, 6, 3, 0);
-                BLK("ffn_up_exps.weight", 8, 6, 3, 0);
+                BLK("ffn_gate_exps.weight", 8, eh, 3, 0);
+                BLK("ffn_up_exps.weight", 8, eh, 3, 0);
             }
-            BLK("ffn_down_exps.weight", 6, 8, 3, 0);
+            BLK("ffn_down_exps.weight", eh, 8, 3, 0);
+            if (layer == 3) prepare_down(&tensors[tensor_count-1], mode);
         }
         if (ple) {
             BLK("inp_gate.weight", 8, 4, 0, 0);
@@ -170,7 +203,7 @@ static int make_architecture(const char *path, int ple, int moe, int fused, int 
     W(meta_u32(f, "gemma4.block_count", 4));
     W(meta_u32(f, "gemma4.attention.head_count", 2));
     W(meta_u32(f, "gemma4.attention.head_count_kv", 1));
-    W(meta_u32(f, "gemma4.feed_forward_length", 12));
+    W(meta_u32(f, "gemma4.feed_forward_length", h));
     W(meta_u32(f, "gemma4.attention.key_length", 8));
     W(meta_u32(f, "gemma4.attention.value_length", 8));
     W(meta_u32(f, "gemma4.attention.key_length_swa", 4));
@@ -188,7 +221,7 @@ static int make_architecture(const char *path, int ple, int moe, int fused, int 
     W(meta_u32(f, "gemma4.embedding_length_per_layer_input", ple ? 4 : 0));
     W(meta_u32(f, "gemma4.expert_count", moe ? 3 : 0));
     W(meta_u32(f, "gemma4.expert_used_count", moe ? 2 : 0));
-    W(meta_u32(f, "gemma4.expert_feed_forward_length", moe ? 6 : 0));
+    W(meta_u32(f, "gemma4.expert_feed_forward_length", moe ? eh : 0));
     W(meta_float(f, "gemma4.final_logit_softcapping", assistant ? 0.0f : 5.0f));
     W(meta_u32(f, "tokenizer.ggml.bos_token_id", 1));
     W(meta_u32(f, "tokenizer.ggml.eos_token_id", 2));
@@ -205,16 +238,19 @@ static int make_architecture(const char *path, int ple, int moe, int fused, int 
     for (size_t i = 0; i < tensor_count; ++i) {
         fixture_tensor *t = &tensors[i];
         t->offset = offset;
-        offset = (offset + t->count * 4 + 31) / 32 * 32;
+        t->bytes = t->q5 ? t->count / 32 * 22 : t->count * 4;
+        offset = (offset + t->bytes + 31) / 32 * 32;
         W(put_string(f, t->name)); W(put_u32(f, t->ndims));
         for (size_t j = 0; j < t->ndims; ++j) W(put_u64(f, t->dims[j]));
-        W(put_u32(f, 0)); W(put_u64(f, t->offset));
+        W(put_u32(f, t->q5 ? (mode == UNKNOWN_DOWN ? 999u : 6u) : 0u)); W(put_u64(f, t->offset));
     }
     while (ftell(f) >= 0 && ftell(f) % 32 != 0) if (fputc(0, f) == EOF) goto done;
     for (size_t i = 0; i < tensor_count; ++i) {
         fixture_tensor *t = &tensors[i];
-        for (size_t j = 0; j < t->count; ++j) W(put_float(f, t->values[j]));
-        for (size_t n = t->count * 4; n % 32 != 0; ++n) if (fputc(0, f) == EOF) goto done;
+        int truncate = mode == SHORT_EXPERT && i + 1 == tensor_count;
+        if (t->q5) W(write_down(f, t, truncate));
+        else for (size_t j = 0; j < t->count; ++j) W(put_float(f, t->values[j]));
+        if (!truncate) for (size_t n = t->bytes; n % 32 != 0; ++n) if (fputc(0, f) == EOF) goto done;
     }
     if (ftell(f) < 0) goto done;
     *file_size = (uint64_t)ftell(f);
@@ -480,17 +516,57 @@ static int check_gemma_training(nya_llm_context *c, const char *path)
     return 0;
 }
 
+static int check_mixed_down(const char *prefix, const uint32_t *prompt)
+{
+    char path[1200], error[256];
+    float reference[4][8];
+    if (strlen(prefix) > 1100) return -1;
+    snprintf(path, sizeof(path), "%s.mixed-down", prefix);
+    for (enum down_fixture mode = DOWN_REFERENCE; mode <= UNKNOWN_DOWN; ++mode) {
+        nya_llm_context *c = NULL;
+        nya_llm_run_state s;
+        uint64_t size;
+        error[0] = 0;
+        if (make_architecture(path, 0, 1, 1, 0, mode, &size)) return -1;
+        int status = nya_llm_load(path, size, &c, error, sizeof(error));
+        if (mode >= BAD_DENSE_ROW) {
+            if (!status) { nya_llm_free(c); return -1; }
+            if (mode == UNKNOWN_DOWN &&
+                (!strstr(error, "blk.3.ffn_down.weight") || !strstr(error, "GGML type 999"))) return -1;
+            continue;
+        }
+        if (status || nya_llm_state_create(c, NULL, 8, &s, error, sizeof(error))) {
+            fprintf(stderr, "Gemma mixed down fixture %d: %s\n", (int)mode, error);
+            nya_llm_free(c); return -1;
+        }
+        if (mode == DOWN_Q5 && (c->layers[3].feed_forward_down->type != 6 ||
+            c->layers[3].expert_down->type != 6 || c->layers[3].expert_down->data_size != 3*8*22)) status = -1;
+        for (size_t i = 0; !status && i < 4; ++i) {
+            status = nya_llm_forward(c, &s, prompt[i], i, 1);
+            if (status) break;
+            if (mode == DOWN_REFERENCE) memcpy(reference[i], s.logits, sizeof(reference[i]));
+            else for (size_t j = 0; j < 8; ++j)
+                if (!(fabsf(s.logits[j] - reference[i][j]) < 3e-5f)) status = -1;
+        }
+        nya_llm_state_free(&s);
+        nya_llm_free(c);
+        if (status) return -1;
+    }
+    return remove(path);
+}
+
 int main(int argc, char **argv)
 {
     const uint32_t prompt[] = {1, 3, 4, 5};
     if (argc != 2) return 2;
+    if (check_mixed_down(argv[1], prompt)) { fprintf(stderr, "Gemma Q5_0 mixed down validation failed\n"); return 1; }
     if (check_k_quants() != 0) return 1;
     if (check_projector(argv[1]) != 0) return 1;
     {
         char path[1200], error[256]; uint64_t size; nya_llm_context *c;
         if (strlen(argv[1]) > 1100) return 1;
         snprintf(path,sizeof(path),"%s.tied",argv[1]); fixture_tied = 1;
-        if (make_architecture(path,1,0,0,0,&size) != 0 || nya_llm_load(path,size,&c,error,sizeof(error)) != 0) return 1;
+        if (make_architecture(path,1,0,0,0,ORIGINAL,&size) != 0 || nya_llm_load(path,size,&c,error,sizeof(error)) != 0) return 1;
         if (c->output != c->token_embedding || check_gemma_training(c,path) != 0) return 1;
         nya_llm_free(c); fixture_tied = 0;
     }
@@ -503,7 +579,7 @@ int main(int argc, char **argv)
         uint32_t *tokens = NULL;
         size_t count = 0;
         if (snprintf(path, sizeof(path), "%s.%d", argv[1], variant) < 0 || strlen(argv[1]) > 1100) return 1;
-        if (make_architecture(path, variant & 1, variant >= 2, variant == 3, 0, &size) != 0 ||
+        if (make_architecture(path, variant & 1, variant >= 2, variant == 3, 0, ORIGINAL, &size) != 0 ||
             nya_llm_load(path, size, &c, error, sizeof(error)) != 0) {
             fprintf(stderr, "Gemma fixture %d: %s\n", variant, error); return 1;
         }
@@ -577,9 +653,9 @@ int main(int argc, char **argv)
         nya_generation_response expected, actual;
         snprintf(target_path, sizeof(target_path), "%s.target", argv[1]);
         snprintf(assistant_path, sizeof(assistant_path), "%s.mtp", argv[1]);
-        if (make_architecture(target_path, 0, 0, 0, 0, &size) != 0 ||
+        if (make_architecture(target_path, 0, 0, 0, 0, ORIGINAL, &size) != 0 ||
             nya_llm_load(target_path, size, &target, error, sizeof(error)) != 0 ||
-            make_architecture(assistant_path, 0, 0, 0, 1, &size) != 0 ||
+            make_architecture(assistant_path, 0, 0, 0, 1, ORIGINAL, &size) != 0 ||
             nya_llm_load(assistant_path, size, &assistant, error, sizeof(error)) != 0) {
             fprintf(stderr, "MTP load: %s\n", error); return 1;
         }

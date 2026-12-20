@@ -9,14 +9,15 @@ namespace FyodorSetup
     internal static class PackageTests
     {
         const string Marker = ".fyodor-install.manifest";
-        const string Previous = "0.3.0";
-        const string Current = "0.4.0";
+        const string Legacy = "0.3.0";
+        const string Previous = BuildInfo.Previous;
+        const string Current = BuildInfo.Release;
         const string Desktop = "fyodor-desktop.exe";
         const string FontNotice = "backend/font-licenses.txt";
         const string Extra = @"backend\companions\user-note.txt";
         const string Database = "workspace.db";
         static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
-        static readonly string App = Path.Combine(Root, "Fyodor \u96ea");
+        static readonly string App = Path.Combine(Root, "Fyodor \u96ea " + Previous);
         static int reports;
 
         static void Check(bool condition, string message)
@@ -58,8 +59,16 @@ namespace FyodorSetup
         {
             Check(Package.IsInstalled(dir), "Missing installed state");
             string[] lines = File.ReadAllLines(Path.Combine(dir, Marker));
-            Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong manifest");
-            Verify(dir, FontNotice, version + ":" + FontNotice);
+            if (version == Legacy)
+            {
+                Check(lines.Length == 25 && lines[0] == "Fyodor installation v1", "Wrong legacy manifest");
+                Check(!File.Exists(Path.Combine(dir, FontNotice)), "Unexpected font notice in legacy installation");
+            }
+            else
+            {
+                Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong manifest");
+                Verify(dir, FontNotice, version + ":" + FontNotice);
+            }
             foreach (var line in lines.Skip(1))
             {
                 string[] fields = line.Split('\t');
@@ -85,6 +94,16 @@ namespace FyodorSetup
             Check(!Package.IsInstalled(App), "Fresh directory looks installed");
             Write(Root, Database, "outside the application");
             Package.Install(App, Progress);
+            // Reconstruct 0.3.0's actual inventory before exercising any update.
+            // 0.4.0 already owns the font notice and uses the current v2 format.
+            if (String.Equals(Previous, Legacy))
+            {
+                string manifest = Path.Combine(App, Marker);
+                string[] lines = File.ReadAllLines(manifest).Where(line => !line.EndsWith("\t" + FontNotice)).ToArray();
+                lines[0] = "Fyodor installation v1";
+                File.WriteAllLines(manifest, lines);
+                File.Delete(Path.Combine(App, FontNotice));
+            }
             VerifyPackage(App, Previous);
             Check(reports > 0, "Install did not report progress");
             Write(App, Database, "private database");
@@ -137,25 +156,21 @@ namespace FyodorSetup
             Write(App, Desktop, Previous + ":" + Desktop);
             VerifyPackage(App, Previous);
 
-            // A v1 install has no ownership claim over a user's font notice.
+            // A user's new v1 notice and an edited v2 notice must both survive.
             string manifest = Path.Combine(App, Marker);
-            string[] legacy = File.ReadAllLines(manifest).Where(line => !line.EndsWith("\t" + FontNotice)).ToArray();
-            legacy[0] = "Fyodor installation v1";
-            File.WriteAllLines(manifest, legacy);
-            Check(Package.IsInstalled(App), "Previous installer version not recognized");
             Write(App, FontNotice, "local file");
-            ExpectFailure(() => Package.Install(App, Progress), "unowned notice in an old install");
+            ExpectFailure(() => Package.Install(App, Progress), "unowned or edited notice in an old install");
             Verify(App, FontNotice, "local file");
-            File.Delete(Path.Combine(App, FontNotice));
+            if (String.Equals(Previous, Legacy)) File.Delete(Path.Combine(App, FontNotice));
+            else Write(App, FontNotice, Previous + ":" + FontNotice);
+            VerifyPackage(App, Previous);
             string oldManifest = Hash(manifest);
             ExpectFailure(() => Package.Install(App, Progress, delegate {
                 VerifyPackage(App, Current);
                 throw new IOException("Simulated Windows registration error");
             }), "failed upgrade registration");
             Check(Hash(manifest) == oldManifest, "Registration failure lost the previous manifest");
-            Check(!File.Exists(Path.Combine(App, FontNotice)), "Upgrade leaked a new notice");
-            Verify(App, Desktop, Previous + ":" + Desktop);
-            Verify(App, "Uninstall.exe", Previous + ":Uninstall.exe");
+            VerifyPackage(App, Previous);
             VerifyUserData();
             Package.Install(App, Progress);
             VerifyPackage(App, Current);

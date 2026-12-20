@@ -138,12 +138,12 @@ done:
 int main(void)
 {
     if (getenv("NYA_TEST_BLAS_CHUNKS") && (chunked_matrix() || transpose_edges())) return 1;
-    const unsigned types[] = {0, 1, 30, 2, 8, 12, 14};
+    const unsigned types[] = {0, 1, 30, 2, 8, 12, 14, 6};
     const size_t columns = getenv("NYA_TEST_NATIVE_LONG") ? 8192U : 1024U;
-    const size_t strides[] = {columns*4, columns*2, columns*2, columns/32*18, columns/32*34, columns/256*144, columns/256*210};
+    const size_t strides[] = {columns*4, columns*2, columns*2, columns/32*18, columns/32*34, columns/256*144, columns/256*210, columns/32*22};
     const size_t rows = getenv("NYA_TEST_CUTLASS") ? 64U : 65U;
     float x[8192], actual[65], expected[65];
-    for (size_t k = 0; k < 7; ++k) {
+    for (size_t k = 0; k < sizeof(types)/sizeof(types[0]); ++k) {
         unsigned char *data = malloc(strides[k] * rows);
         nya_compute_context *compute = nya_compute_create();
         const char *requested = getenv("NYA_COMPUTE");
@@ -151,6 +151,11 @@ int main(void)
             free(data); nya_compute_free(compute); return 77;
         }
         if (!data || !compute) { free(data); nya_compute_free(compute); return 1; }
+        /* Q5_0 is supplied by the CPU provider. Other providers may decline
+           it and use the portable inference fallback. */
+        if (types[k] == 6 && strcmp(nya_compute_name(compute), "cpu")) {
+            free(data); nya_compute_free(compute); continue;
+        }
         for (size_t i = 0; i < strides[k]*rows; ++i) data[i] = (unsigned char)((i*73 + i/17 + 31) & 255);
         if (types[k] == 0 || types[k] == 1 || types[k] == 30) {
             for (size_t i = 0; i < rows*columns; ++i) {
@@ -163,7 +168,7 @@ int main(void)
                 }
             }
         } else {
-            size_t block = types[k] == 2 ? 18 : types[k] == 8 ? 34 : types[k] == 12 ? 144 : 210;
+            size_t block = types[k] == 2 ? 18 : types[k] == 6 ? 22 : types[k] == 8 ? 34 : types[k] == 12 ? 144 : 210;
             for (size_t i = 0; i < strides[k]*rows; i += block) {
                 size_t scale = types[k] == 14 ? 208 : 0;
                 data[i+scale] = 0; data[i+scale+1] = 0x28;

@@ -78,10 +78,13 @@ export function placementMarkup(plan, baseline, usage) {
     fields.push(['Placement','CPU attention and KV · CUDA feed-forward'],
       ['GPU FFN layers',format(plan.gpu_ffn_layers)],['GPU FFN weights',bytes(plan.vram?.weights)]);
   }
+  const mapped=count(plan.ram_working_set_bytes) && count(plan.ram?.required) &&
+    plan.ram_working_set_bytes<plan.ram.required;
+  if (mapped) fields.push(['Active RAM estimate',bytes(plan.ram_working_set_bytes)]);
   if (plan.window) fields.push(['Sliding window',format(plan.window)]);
   return `${measured(usage,plan.context_limit)}${usage?'<h3>Model plan · estimate</h3>':''}<dl class="plan-fields">${fields.map(([name,value])=>`<div><dt>${name}</dt><dd>${esc(value || '—')}</dd></div>`).join('')}</dl>
     <h3>Estimated memory</h3>
-    ${memoryStrip('RAM',plan.ram ?? {},baseline?.ram)}
+    ${memoryStrip(mapped?'RAM with all experts resident':'RAM',plan.ram ?? {},baseline?.ram)}
     ${memoryStrip('VRAM',plan.vram ?? {},baseline?.vram)}
     <p class="fine-print">${!count(plan.ram?.draft) && !count(plan.vram?.draft) ? 'Draft model memory is outside this estimate. ' : ''}${!count(plan.ram?.staging) && !count(plan.vram?.staging) ? 'Staging is not reported separately.' : ''}</p>`;
 }
@@ -90,7 +93,9 @@ export function planStatus(plan) {
   const title = !plan.supported ? 'Unavailable for generation'
     : plan.context_limit && plan.context_length>plan.context_limit ? 'Context limit exceeded'
     : plan.fit === false ? 'Insufficient memory'
-    : plan.fit === true ? 'Estimated to fit' : 'Fit unverified';
+    : plan.fit === true ? 'Estimated to fit'
+    : count(plan.ram_working_set_bytes) && count(plan.ram?.free) && plan.ram_working_set_bytes<=plan.ram.free &&
+      plan.ram.required>plan.ram.free ? 'Load with memory-mapped experts' : 'Fit unverified';
   return `<strong>${title}</strong>${plan.reason ? `<span>${esc(plan.reason)}</span>` : ''}`;
 }
 
@@ -104,7 +109,7 @@ export function placementTarget(plan) {
   return plan.engine==='llama-fyodor'?'llama-fyodor':plan.compute;
 }
 
-export function previewModel({api, path, current, usage, compute, forkAvailable, onLoad, options={}}) {
+export function previewModel({api, path, current, usage, compute, forkAvailable, onLoad, getOptions=()=>({}), onDisableFfn}) {
   const dialog = document.createElement('dialog');
   dialog.id='placement';
   dialog.setAttribute('aria-labelledby','plan-title');
@@ -148,18 +153,36 @@ export function previewModel({api, path, current, usage, compute, forkAvailable,
   };
   form.onreset=event=>{
     event.preventDefault();
+    if (!baseline) return;
     provider.value=placementTarget(baseline);
     tokens.value=baseline.context_length;
     void preview(compute);
   };
+  function offerFfnRetry(reason) {
+    if (!onDisableFfn || !/\bFFN\b/i.test(reason)) return;
+    const retry=document.createElement('button');
+    retry.type='button';
+    retry.textContent='Save 0 GPU FFN layers and retry';
+    retry.onclick=()=>{
+      onDisableFfn();
+      onDisableFfn=null;
+      // Start a fresh baseline. A what-if provider must never become the load target.
+      baseline=null;
+      form.hidden=true;
+      void preview(compute);
+    };
+    status.append(retry);
+  }
   async function preview(selected, context) {
     invalidate();
     const controller=active=new AbortController();
     status.textContent='Reading GGUF metadata…';
     try {
-      // A new GGUF inherits the backend's default provider. Resolve it first
-      // so CPU-only options never leak into a resident CUDA or companion plan.
-      const request=compute=>api.plan({path,compute,context_length:context,...(compute==='cpu'?options:{})},controller.signal);
+      // Resolve the default provider before applying CPU-only settings. An
+      // explicit zero also disables an environment split for this first plan.
+      const options=getOptions();
+      const initial=!selected && options.gpu_ffn_layers===0 ? {gpu_ffn_layers:0} : {};
+      const request=compute=>api.plan({path,compute,context_length:context,...(compute==='cpu'?options:initial)},controller.signal);
       let plan=await request(selected);
       if (!dialog.open || controller.signal.aborted) return;
       if (!selected && plan.supported && placementTarget(plan)==='cpu' && Object.keys(options).length)
@@ -181,6 +204,7 @@ export function previewModel({api, path, current, usage, compute, forkAvailable,
       const changed=baseline && (placementTarget(baseline)!==target || baseline.context_length!==plan.context_length || provider.value!==target);
       status.className=plan.supported && plan.fit===true?'fits':'review';
       status.innerHTML=planStatus(plan);
+      if (plan.fit===false) offerFfnRetry(plan.reason);
       if (changed) status.insertAdjacentHTML('beforeend','<span>What-if estimate only. No settings have changed.</span>');
       details.innerHTML=placementMarkup(plan,baseline,usage);
       if (load) {
@@ -191,6 +215,7 @@ export function previewModel({api, path, current, usage, compute, forkAvailable,
       if (!dialog.open || controller.signal.aborted) return;
       status.className='review';
       status.textContent=error.message;
+      offerFfnRetry(error.message);
       if (load && error.status===404 && !baseline) {
         status.textContent='This backend has no memory preview. Check available memory before continuing.';
         load.textContent='Load without preview';

@@ -4,6 +4,8 @@ A desktop AI workspace with an independent native model backend.
 
 [Download Fyodor](https://github.com/Colin1337X/fyodor/releases/latest) for Windows, Linux, macOS or Android. Windows includes a custom installer and a portable ZIP. For Android, install the signed APK and run the optional remote gateway on the computer hosting your models. See the [Linux and Mac installation guide](scripts/release/README.md) for architecture choices, desktop requirements and the separate CLI and terminal tools.
 
+The [Linux and macOS source installers](scripts/source-install/README.md) check your CPU and compile Fyodor locally. Choose the full desktop or just the command-line tools. Use `--check` to preview the build settings.
+
 The [four-model llama.cpp comparison](docs/FOUR_MODEL_PARITY.md) covers the 31B model, MTP, image projector and Nomic embeddings running together at 65,536 input tokens. It checks output parity and speed against upstream separately from the 30 tok/s goal.
 
 See the [31B CPU/CUDA split and 64K measurements](docs/SPLIT_64K.md) for the optional llama-fyodor engine, Windows launch instructions and reproducible hardware benchmark.

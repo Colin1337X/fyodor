@@ -16,6 +16,7 @@
 #undef OR
 #undef SHIFT
 #undef VSHIFT
+#undef Q5_HIGH
 #undef LEFT
 #undef FLOAT
 #undef UNSIGNED_BYTES

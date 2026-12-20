@@ -11,6 +11,14 @@ Open **Models** and select a text model with the **nya** engine. The controls un
 
 The planner estimates memory before work starts. Actual use varies with prompt length, generated tokens and device availability. Check `metrics.kv_type`, `host_kv_bytes`, `device_weights_bytes`, `gpu_ffn_layers` and `gpu_ffn_calls` on the native response. Compare `accepted_draft_tokens` with `draft_tokens` along with wall time. Rejected proposals cost work.
 
+## Gemma 4 26B A4B
+
+Select **nya → CPU** and set **GPU FFN layers** to **0** for this mixture-of-experts model. Load the main GGUF first. For speculative decoding, use **Load draft or MTP** with the matching 26B A4B assistant. The image projector is separate.
+
+The HauhauCS QAT Q4_K_M file contains Q5_0 down projections in shared and routed experts. Fyodor reads the mixed formats directly on CPU. The native CUDA resident and dense FFN split paths do not support this layout.
+
+The planner reports the full mapped size and `ram_working_set_bytes`. For CPU MoE inference the smaller estimate budgets shared weights, two sets of selected experts per layer, page boundaries, KV, scratch and reserve. When only this estimate fits, the preview warns about possible disk reads. Actual page usage depends on the sequence of selected experts. Large contexts still require memory for their KV caches.
+
 ## Local API
 
 Start the backend on loopback with `fyodor-backend --port 0`. Use the port and token from its private `FYODOR_READY` line. In another PowerShell 7 window, replace the port and paths in this example. The first request previews the target. Check the returned fit and memory estimates before loading.

@@ -27,7 +27,7 @@ import {messageBody} from './message.js';
 import {parseTrainingMetric, parseTrainingDeviceMetric, parseEvaluationMetric, currentTrainingLines} from './training-metrics.js';
 import{backend}from"./api.js";
 import {formatConversation, normalizeChat, generationOptions} from "./session.js";
-import {workspaceMarkup, apiMarkup, engineControl} from "./workspace.js";
+import {workspaceMarkup, apiMarkup, engineControl, generationIssue} from "./workspace.js";
 import{chooseCheckpoint,chooseDataset,chooseMetrics,chooseModel,chooseOutput,getBackendConnection,invokeDesktop}from"./platform.js";
 import {savedTraining, normalizeTraining, setQLoRA, supportsQLoRA, trainingArgs} from './training-backends.js';
 import {LLAMA,endpointRequest,restoreProviders,savedProviders,selectedModels} from './providers.js';
@@ -367,6 +367,7 @@ async function refresh(){
     s.forkSplit=caps?.llama_fyodor_split===true;
     s.forkReason=typeof caps?.llama_fyodor_error==='string'?sanitize(caps.llama_fyodor_error):'';
     s.health=h;s.models=m.models||[];s.runtime=r;s.baseUrl=c.baseUrl;
+    for(const model of s.models) if(model.generation_error)model.generation_error=sanitize(model.generation_error);
     if(!s.models.some(m=>mid(m)===s.selected&&m.generation_supported))s.selected=s.models.find(m=>m.generation_supported)?.id||null;
     reconcileDraft();
     document.body.classList.add("connected");document.querySelector("#engine-state").textContent="engine online";
@@ -395,7 +396,7 @@ async function changeAuxiliary(role){
       else {
         const {model}=await backend.loadModel(path);
         if (model.id===s.selected || !(model.generation_supported||model.draft_supported))
-          throw Error('Choose a different compatible text model or MTP assistant. See the model inspector for details.');
+          throw Error(generationIssue(model)||'Choose a different compatible text model or MTP assistant.');
         s.params.draft_model_id=String(model.id);
       }
     }finally{s.actionBusy=false;await refresh();}
@@ -446,12 +447,21 @@ async function tavernGeneration(messages,settings,onUpdate){
   }
 }
 
+function memoryPreview(settings){
+  previewModel({...settings,api:backend,forkAvailable:s.forkAvailable,
+    getOptions:()=>placementOptions(s),
+    onDisableFfn:s.engine==='nya'&&s.params.gpu_ffn_layers!=='0'?()=>{
+      s.params.gpu_ffn_layers='0';
+      document.querySelectorAll('[data-param="gpu_ffn_layers"]').forEach(input=>input.value='0');
+      save();
+    }:null});
+}
 function inspectMemory(){
   const model=s.models.find(m=>mid(m)===s.selected);
   if(!model?.path){toast('Choose a local model to inspect memory.');return;}
   const compute=s.engine==='llama-fyodor'?s.engine:s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute;
   try {
-    previewModel({api:backend,path:model.path,current:true,compute,options:placementOptions(s),forkAvailable:s.forkAvailable,usage:ui.usage?.get(model.id)});
+    memoryPreview({path:model.path,current:true,compute,usage:ui.usage?.get(model.id)});
   } catch(error) {toast(sanitize(error.message),'error');}
 }
 async function load(recent){
@@ -459,7 +469,7 @@ async function load(recent){
   try {
     const path=recent||(window.__TAURI_INTERNALS__?await chooseModel():window.prompt("Local model path (for example D:/Models/model.gguf)")?.trim());
     if(!path)return;
-    if(/\.gguf$/i.test(path))previewModel({api:backend,path,onLoad:()=>registerModel(path),forkAvailable:s.forkAvailable,options:placementOptions(s),
+    if(/\.gguf$/i.test(path))memoryPreview({path,onLoad:()=>registerModel(path),
       compute:s.engine==='llama-fyodor'?s.engine:undefined});
     else await registerModel(path);
   } catch(error){toast(sanitize(error.message),'error');}
@@ -475,7 +485,11 @@ async function registerModel(path){
     if(model?.generation_supported){
       s.selected=model.id;
       if(s.view===origin&&origin==='workspace'&&s.provider.type==='local')s.view='chat';
-    } else if(s.view===origin) s.view='models';
+    } else {
+      if(s.view===origin) s.view='models';
+      const issue=generationIssue(model);
+      if(issue) toast(sanitize(issue),'error');
+    }
     log('Registered model '+model?.id,'engine');
   }
   catch(error){toast(sanitize(error.message),"error");}

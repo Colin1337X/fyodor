@@ -4,6 +4,13 @@ import {deploymentMarkup} from './inference.js';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const name=m=>m?.path?.split(/[\\/]/).pop()||'No model selected';
 const chip='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></svg>';
+// A valid assistant also has a generation_error with pairing instructions.
+// It is a usable draft, so don't present those instructions as a load failure.
+export function generationIssue(model) {
+  if (model?.generation_supported || model?.draft_supported || typeof model?.generation_error!=='string') return '';
+  const reason=model.generation_error.trim();
+  return reason ? 'Generation unavailable. '+reason : '';
+}
 export function engineControl(s) {
   const fork=s.engine==='llama-fyodor';
   const provider=s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute;
@@ -20,7 +27,9 @@ export function workspaceMarkup(s, modelsOnly=false){
   const recents=(s.recents||[]).map((path,index)=>s.models.some(m=>m.path===path)?'':`<button data-recent="${index}" ${s.busy||s.actionBusy?'disabled':''}><span>${esc(name({path}))}</span><small>Preview</small></button>`).join('');
   const rows=s.models.map(m=>{
     const active=s.runtime?.models?.find(r=>r.model_id===m.id);
-    return `<article class="model-row ${m.id===s.selected?'selected':''}"><span class="model-emblem">${chip}</span><div class="model-info"><button data-model="${m.id}" ${m.generation_supported?'':'disabled'}>${esc(name(m))}</button><p>${esc(m.architecture||m.format)} <span>·</span> ${m.file_size>=1024**3?(m.file_size/1024**3).toFixed(2)+' GiB':m.file_size>=1024**2?(m.file_size/1024**2).toFixed(1)+' MiB':Math.ceil(m.file_size/1024)+' KiB'} <span>·</span> ${m.generation_supported?'Text generation':m.draft_supported?'MTP assistant':m.inference_supported?'Tensor execution':'Inspection only'}</p></div><span class="provider-tag ${active?.compute==='cuda'?'cuda':''}">${esc(active?.compute||'—')}</span><button data-inspect="${m.id}" ${s.actionBusy?'disabled':''}>Inspect</button><button class="icon-button" data-unload="${m.id}" aria-label="Unload ${esc(name(m))}" ${s.busy||s.actionBusy?'disabled':''}>×</button></article>`;
+    const issue=generationIssue(m);
+    return `<article class="model-row ${m.id===s.selected?'selected':''}"><span class="model-emblem">${chip}</span><div class="model-info"><button data-model="${m.id}" ${m.generation_supported?'':'disabled'}>${esc(name(m))}</button><p>${esc(m.architecture||m.format)} <span>·</span> ${m.file_size>=1024**3?(m.file_size/1024**3).toFixed(2)+' GiB':m.file_size>=1024**2?(m.file_size/1024**2).toFixed(1)+' MiB':Math.ceil(m.file_size/1024)+' KiB'} <span>·</span> ${m.generation_supported?'Text generation':m.draft_supported?'MTP assistant':m.inference_supported?'Tensor execution':'Inspection only'}</p>
+      ${issue?`<p>${esc(issue)}</p>`:''}</div><span class="provider-tag ${active?.compute==='cuda'?'cuda':''}">${esc(active?.compute||'—')}</span><button data-inspect="${m.id}" ${s.actionBusy?'disabled':''}>Inspect</button><button class="icon-button" data-unload="${m.id}" aria-label="Unload ${esc(name(m))}" ${s.busy||s.actionBusy?'disabled':''}>×</button></article>`;
   }).join('');
   return `<div class="workspace-view ${modelsOnly?'models-page':''}"><section class="workspace-intro"><div><label class="eyebrow">NYA · LOCAL RUNTIME</label><h1>${modelsOnly?'Models':'Your workspace'}</h1><p>${modelsOnly?'Manage loaded weights and choose execution hardware.':s.models.length?'Models, conversations and runtime activity.':'Choose a GGUF to check memory and compatibility before loading.'}</p></div>${s.models.length?`<button class="load-model primary" ${s.busy||s.actionBusy?'disabled':''}>${s.actionBusy?'Loading…':'+ Load model'}</button>`:''}</section>
   <div class="metric-strip"><div><label>ENGINE STATUS</label><b><i class="status-dot ${s.health?'online':''}"></i>${s.health?'Connected':'Offline'}</b></div><div><label>LOADED MODELS</label><b>${String(s.models.length).padStart(2,'0')}<small> / 32</small></b></div><div><label>SELECTED COMPUTE</label><b class="warm">${esc(runtime?.compute?.toUpperCase()||'—')}<small>${selected?'active model':'load a model'}</small></b></div><div><label>CONVERSATIONS</label><b>${String(s.chats.length).padStart(2,'0')}</b></div></div>

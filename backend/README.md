@@ -169,7 +169,7 @@ pinned source, standalone build, precision policy and fallback behavior.
 | GGUF v2/v3 container inspection | Yes | Yes |
 | SafeTensors container inspection | Yes | Yes |
 | ONNX protobuf envelope inspection | Yes | Yes |
-| Dense LLaMA and Gemma 4 GGUF text generation | F32, F16, BF16, Q4_0, Q8_0, Q4_K, Q6_K kernels | Same CPU kernels, optional F32 matrix-vector dispatch to Vulkan |
+| Dense LLaMA and Gemma 4 GGUF text generation | F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q4_K, Q6_K kernels | Same CPU kernels, optional F32 matrix-vector dispatch to Vulkan |
 | Gemma 4 PLE, shared KV, dense/shared + routed MoE blocks | Native C; exact tensor shapes required | Same architecture support |
 | Ordinary draft and Gemma 4 MTP speculative decoding | Target verification and rejection sampling | Optional batched verification on supported resident targets |
 | Gemma 4 Unified image/audio projection | Native `gemma4uv` / `gemma4ua` GGUF projectors | Optional F32 matrix-vector acceleration |

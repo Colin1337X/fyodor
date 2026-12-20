@@ -17,7 +17,7 @@ export function placementOptions(s) {
   }
   if (s.params.gpu_ffn_layers!=='') {
     const n=Number(s.params.gpu_ffn_layers);
-    if (!Number.isInteger(n)||n<0||n>4096) throw Error('Choose a whole number of GPU layers from 0 to the model depth.');
+    if (!Number.isInteger(n)||n<0||n>4096) throw Error('Choose a whole number of GPU FFN layers from 0 to the model depth.');
     result.gpu_ffn_layers=n;
   }
   return result;

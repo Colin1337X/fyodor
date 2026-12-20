@@ -4,8 +4,19 @@ import {
   candidates, deploymentMarkup, inferenceFields, inferenceOptions,
   placementOptions, precisions, providerFor, runEncoder,
 } from '../src/inference.js';
-import {workspaceMarkup} from '../src/workspace.js';
-import {placementMarkup} from '../src/placement.js';
+import {generationIssue, workspaceMarkup} from '../src/workspace.js';
+import {placementMarkup, planStatus, previewModel} from '../src/placement.js';
+
+test('MoE reports the active working set separately from fully resident weights',()=>{
+  const plan={supported:true,fit:null,engine:'nya',compute:'cpu',ram_working_set_bytes:4*1024**3,
+    ram:{free:8*1024**3,required:17*1024**3},vram:{required:0}};
+  assert.match(planStatus(plan),/Load with memory-mapped experts/);
+  const markup=placementMarkup(plan);
+  assert.match(markup,/Active RAM estimate<\/dt><dd>4.00 GiB/);
+  assert.match(markup,/RAM with all experts resident/);
+  assert.match(planStatus({...plan,fit:false}),/Insufficient memory/);
+  assert.match(planStatus({...plan,ram_working_set_bytes:undefined}),/Fit unverified/);
+});
 
 function state(params={}) {
   const models=[
@@ -64,6 +75,67 @@ test('GPU FFN offload validates layer counts, the CPU base and CUDA capability',
   assert.deepEqual(inferenceOptions(s),{gpu_ffn_layers:0});
   s.params.gpu_ffn_layers='';
   assert.match(inferenceFields(s),/<input data-param="gpu_ffn_layers"[^>]*disabled/);
+});
+
+test('Models and the load notification explain failed generation without treating a valid MTP as a failure',()=>{
+  const s=state();
+  const failure={id:55,path:'moe.gguf',generation_supported:false,file_size:1024,
+    generation_error:'Missing <tensor> & "scale" in layer 3'};
+  s.models.push(failure);
+  s.models[2].generation_error='Assistant pairing instructions';
+  assert.equal(generationIssue(failure),'Generation unavailable. '+failure.generation_error);
+  for(const model of s.models.slice(0,4)) assert.equal(generationIssue(model),'');
+  for(const modelsOnly of [true,false]){
+    const html=workspaceMarkup(s,modelsOnly);
+    assert.match(html,/data-model="55" disabled/);
+    assert.match(html,/Generation unavailable\. Missing &lt;tensor&gt; &amp; &quot;scale&quot; in layer 3/);
+    assert.doesNotMatch(html,/<tensor>|Assistant pairing instructions/);
+  }
+});
+
+test('a rejected saved FFN count can be reset explicitly from the first preview without changing KV',async t=>{
+  const previous=globalThis.document;
+  t.after(()=>{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;});
+  const next=()=>new Promise(resolve=>setImmediate(resolve));
+  for(const count of ['12','1.5','0']){
+    const s=state({gpu_ffn_layers:count,kv_type:'q4_0'}), requests=[];
+    const status={append(button){this.retry=button;}};
+    const form={hidden:true,elements:{provider:{options:[{value:'cpu'}]},tokens:{}}};
+    const load={disabled:true,addEventListener(_,fn){this.click=fn;}};
+    const nodes={'#plan-status':status,form,'#plan-load':load,'#plan-details':{replaceChildren(){}}};
+    const dialog={setAttribute(){},addEventListener(){},showModal(){this.open=true;},close(){this.open=false;},
+      querySelector:k=>nodes[k],querySelectorAll:()=>[]};
+    globalThis.document={body:{append(){}},createElement:tag=>tag==='dialog'?dialog:{}};
+    const api={async plan(request){
+      requests.push(request);
+      if(count==='0')throw Error('Invalid GGUF file.');
+      if(request.gpu_ffn_layers>0)throw Object.assign(Error('Choose FFN layers on a dense target.'),{status:422});
+      return {supported:true,fit:true,compute:'cpu',context_length:512,engine:'nya'};
+    }};
+    let loaded;
+    previewModel({api,path:'moe.gguf',getOptions:()=>placementOptions(s),
+      onDisableFfn:()=>{s.params.gpu_ffn_layers='0';},onLoad:plan=>loaded=plan});
+    await next();
+    assert.equal(s.params.gpu_ffn_layers,count);
+    assert.ok(load.disabled && form.hidden);
+    if(count==='0'){
+      assert.equal(status.retry,undefined);
+      assert.equal(status.textContent,'Invalid GGUF file.');
+      continue;
+    }
+    assert.match(status.retry.textContent,/Save 0 GPU FFN layers/);
+    status.retry.onclick();
+    await next();
+    assert.equal(s.params.gpu_ffn_layers,'0');
+    assert.equal(requests.at(-2).gpu_ffn_layers,0);
+    assert.equal(requests.at(-1).gpu_ffn_layers,0);
+    assert.equal(requests.at(-1).kv_type,'q4_0');
+    assert.equal(load.disabled,false);
+    assert.equal(form.hidden,false);
+    assert.equal(loaded,undefined);
+    load.click();
+    assert.equal(loaded.compute,'cpu');
+  }
 });
 
 test('speculation accepts loaded draft IDs and rejects self, inspect-only, stale and malformed IDs',()=>{

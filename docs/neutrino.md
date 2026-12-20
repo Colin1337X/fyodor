@@ -47,6 +47,42 @@ explicit narrator. A Fyodor model ID is a decimal string, such as `1`.
 Set `--endpoint` to override `FYODOR_API_BASE`. Both `/v1` and `/openai/v1`
 are accepted. The launcher restricts the provider to local HTTP.
 
+## Older Intel CPUs on Linux
+
+Use Fyodor's `--portable` source installer option when building on a newer
+machine for an older x86-64 CPU. Neutrino is a separate executable. To build
+it without AVX, run these commands in the Neutrino checkout with CMake 3.25+,
+a final C23 compiler such as GCC 15.2, and the libcurl and OpenSSL development
+packages.
+
+```sh
+cmake -S . -B build-baseline -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+  -DCMAKE_C_FLAGS="-march=x86-64 -mtune=generic -mno-avx -mno-avx2 -mno-fma"
+cmake --build build-baseline --parallel 2 --target neutrino scene_physics_test
+./build-baseline/neutrino --version
+./build-baseline/neutrino --demo --snapshot
+./build-baseline/scene_physics_test
+./build-baseline/scene_physics_test --world-compiler
+./build-baseline/scene_physics_test --uncertainty-test
+```
+
+Neutrino 0.22.4 passed all five checks under QEMU 10.2.1 user-mode emulation
+of `core2duo` and `Nehalem` (no AVX) and `SandyBridge` (AVX only). The demo
+snapshots matched the host byte for byte. These checks covered Neutrino's CLI
+and physics on emulated CPUs. Physical hardware and model inference remain
+untested on those processors.
+
+With Node.js 22+ available and a local text model loaded, set the endpoint and
+token as described above. Select the compatible executable in the same shell.
+
+```sh
+export FYODOR_NEUTRINO="$PWD/build-baseline/neutrino"
+fyodor neutrino doctor
+fyodor neutrino start
+```
+
+For one command, use `fyodor neutrino doctor --engine /path/to/neutrino`.
+
 ## Run a simulation
 
 With the web session running and its roleplay story idle, try

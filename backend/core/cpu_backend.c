@@ -209,6 +209,7 @@ static int cpu_matmul(void *opaque, const void *w, size_t rows, size_t columns, 
         case 0: break;
         case 1: case 30: bytes = 2; break;
         case 2: block = 32; bytes = 18; break;
+        case 6: block = 32; bytes = 22; break;
         case 8: block = 32; bytes = 34; break;
         case 12: block = 256; bytes = 144; break;
         case 14: block = 256; bytes = 210; break;

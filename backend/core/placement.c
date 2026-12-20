@@ -21,7 +21,7 @@ typedef struct {
 
 typedef struct {
     budget host, device;
-    uint64_t weights, allocated, active, types[32];
+    uint64_t weights, allocated, active, inactive_experts, types[32];
     uint32_t local, global, page, gpu_layers, ffn_layers;
     int host_ffn;
     const char *problem;
@@ -246,6 +246,33 @@ int nya_plan_ffn_layers(const nya_llm_context *model, const nya_generation_reque
     return 0;
 }
 
+/* Native MoE reads individual mapped slices one token at a time. Budget
+   two top-k sets for changing routes, plus up to two 64 KiB page edges per
+   slice. All shared weights, scratch, KV and the normal reserve still count.
+   The full model remains mapped and is reported as the preferred budget. */
+static uint64_t inactive_expert_bytes(const nya_llm_context *c)
+{
+    if (!c->is_gemma || !c->mapping.data || !c->experts_used ||
+        c->experts_used > c->expert_count / 2) return 0;
+    uint64_t used = (uint64_t)c->experts_used * 2, inactive = 0;
+    for (uint32_t i = 0; i < c->block_count; ++i) {
+        const nya_llm_layer *w = &c->layers[i];
+        const nya_llm_tensor *banks[] = {
+            w->expert_gate_up, w->expert_gate, w->expert_up, w->expert_down
+        };
+        for (size_t j = 0; j < sizeof(banks) / sizeof(banks[0]); ++j) {
+            const nya_llm_tensor *t = banks[j];
+            if (!t) continue;
+            if (t->dimension_count != 3 || t->dimensions[2] != c->expert_count ||
+                t->data_size % c->expert_count) return 0;
+            uint64_t cold = (t->data_size / c->expert_count) * (c->expert_count - used);
+            uint64_t edges = used * 2 * 65536;
+            if (cold > edges && add(&inactive, cold - edges, 1)) return 0;
+        }
+    }
+    return inactive;
+}
+
 static int estimate(const nya_llm_context *c, uint32_t n, int device, int companion, const nya_generation_request *r, placement *p)
 {
     const char *kv = r && r->kv_type ? r->kv_type : getenv("NYA_KV_TYPE");
@@ -282,6 +309,10 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
         if (t->type < 32) p->types[t->type] += t->data_size;
     }
     if (!p->gpu_layers) h->weights = p->weights;
+    if (!companion && !device && c->expert_count) {
+        p->inactive_experts = inactive_expert_bytes(c);
+        if (p->inactive_experts > h->weights) return -1;
+    }
     for (uint32_t i=0; i<c->block_count; ++i) {
         const nya_llm_layer *w = &c->layers[i];
         uint32_t window = w->sliding_window;
@@ -423,13 +454,14 @@ static int admit(const nya_llm_context *c, size_t capacity, int companion, const
     budget *h = &p.host;
     /* A GPU plan still owns a host replay buffer. On CPU, include the mapped
        weights as a working set so a cold load cannot force sustained paging. */
-    uint64_t peak = h->required - (device ? h->weights : 0);
+    uint64_t peak = h->required - (device ? h->weights : p.inactive_experts);
 #ifdef _WIN32
     /* Admission for an already-loaded CPU model can differ from a cold file
        preview. Never discount KV, scratch, reserve or another model's mapping. */
-    if (!device && !companion && h->total && peak > h->available && peak - h->weights <= h->available) {
+    if (!device && !companion && h->total && peak > h->available && h->required - h->weights <= h->available) {
         uint64_t resident = resident_weights(c);
-        if (resident <= h->weights) peak -= resident;
+        /* Resident pages may themselves be inactive experts. Never add the two discounts. */
+        if (resident > p.inactive_experts && resident <= h->weights) peak = h->required - resident;
     }
 #endif
     if (h->total && peak > h->available) {
@@ -531,13 +563,13 @@ int nya_plan_json_request(const char *path, uint32_t n, const char *compute,
             snprintf(error,error_capacity,"%s",p.problem ? p.problem : "Invalid page size or memory estimate overflow.");
             return -1;
         }
-        static const char *const types[32] = {[0]="F32",[1]="F16",[2]="Q4_0",[8]="Q8_0",[12]="Q4_K",[14]="Q6_K",[30]="BF16"};
+        static const char *const types[32] = {[0]="F32",[1]="F16",[2]="Q4_0",[6]="Q5_0",[8]="Q8_0",[12]="Q4_K",[14]="Q6_K",[30]="BF16"};
         uint64_t largest = 0;
         for (size_t i=0;i<32;i++) if (types[i] && p.types[i]>largest) {
             largest = p.types[i];
             quant = types[i];
         }
-        if (p.types[12] && p.types[14]) quant = "Q4_K + Q6_K";
+        if (p.types[12] && p.types[14]) quant = p.types[6] ? "Q4_K + Q5_0 + Q6_K" : "Q4_K + Q6_K";
         const char *ffn_problem = ffn_issue(&p);
         if (c->is_assistant) {
             supported = 0;
@@ -560,6 +592,10 @@ int nya_plan_json_request(const char *path, uint32_t n, const char *compute,
         } else if (p.device.weights && p.device.total && p.device.required > p.device.available) {
             fit = "false";
             strcpy(reason,"The resident estimate exceeds free VRAM. Preview CPU placement.");
+        } else if (p.inactive_experts && p.host.total && p.host.required > p.host.available &&
+                   p.host.required - p.inactive_experts <= p.host.available) {
+            snprintf(reason,sizeof(reason),"The full model exceeds free RAM. CPU routing can use memory-mapped experts (estimated %" PRIu64 " MiB working set). Disk reads may slow generation.",
+                     (p.host.required - p.inactive_experts - 1) / MIB + 1);
         } else if (p.host.total && p.host.required > p.host.available) {
             fit = "false";
             strcpy(reason,"The estimated working set exceeds free RAM. Free memory or preview a smaller capacity.");
@@ -605,11 +641,12 @@ int nya_plan_json_request(const char *path, uint32_t n, const char *compute,
         "\"file_bytes\":%" PRIu64 ",\"weights_bytes\":%" PRIu64 ",\"kv_bytes\":%" PRIu64
         ",\"active_kv_bytes\":%" PRIu64 ",\"scratch_bytes\":%" PRIu64 ",\"vocabulary\":%u,"
         "\"tensors\":%" PRIu64 ",\"q4_k_bytes\":%" PRIu64 ",\"q6_k_bytes\":%" PRIu64
+        ",\"q5_0_bytes\":%" PRIu64 ",\"ram_working_set_bytes\":%" PRIu64
         ",\"ram\":%s,\"vram\":%s,\"supported\":%s,\"fit\":%s,\"reason\":\"%s%s\"}",
         companion?"llama-fyodor":"nya",p.gpu_layers?"cuda":compute,policy,info.architecture,name,quant,c?c->context_length:0,n,
         p.local,p.global,c?c->sliding_window:0,p.page,companion?"f16":kv,
         size,p.weights,p.allocated,p.active,p.host.scratch+p.device.scratch,c?c->tokenizer.vocabulary_size:0,
-        info.tensor_count,p.types[12],p.types[14],host,device,supported?"true":"false",fit,
+        info.tensor_count,p.types[12],p.types[14],p.types[6],p.host.required-p.inactive_experts,host,device,supported?"true":"false",fit,
         fallback?"Provider unavailable in this build. Showing CPU. ":"",reason);
     nya_llm_free(c);
     if (used < 0 || (size_t)used >= length) {

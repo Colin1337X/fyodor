@@ -176,6 +176,16 @@ static float nya_llm_k_quant_value(uint32_t type, const unsigned char *block, si
     }
 }
 
+/* GGML Q5_0 stores a binary16 scale, a 32-bit high-bit plane in lane
+   order, and 16 bytes pairing the low nibbles of lanes i and i + 16. */
+static inline int nya_llm_q5_0_lane(const unsigned char *block, size_t lane)
+{
+    unsigned int packed = block[6 + lane % 16];
+    unsigned int low = lane < 16 ? packed & 15U : packed >> 4;
+    unsigned int high = (block[2 + lane / 8] >> (lane % 8)) & 1U;
+    return (int)(low | (high << 4)) - 16;
+}
+
 float nya_llm_tensor_value(const nya_llm_tensor *tensor, size_t index)
 {
     if (tensor->type == NYA_LLM_TENSOR_Q4_K || tensor->type == NYA_LLM_TENSOR_Q6_K) {
@@ -197,6 +207,10 @@ float nya_llm_tensor_value(const nya_llm_tensor *tensor, size_t index)
         float value;
         memcpy(&value, &bits, sizeof(value));
         return value;
+    }
+    if (tensor->type == NYA_LLM_TENSOR_Q5_0) {
+        const unsigned char *block = tensor->data + index / 32 * 22;
+        return nya_llm_half_to_float(block) * (float)nya_llm_q5_0_lane(block, index % 32);
     }
     if (tensor->type == NYA_LLM_TENSOR_Q8_0) {
         size_t block;
@@ -291,6 +305,20 @@ void nya_llm_matvec(
         return;
     }
 
+    if (matrix->type == NYA_LLM_TENSOR_Q5_0) {
+        const size_t blocks = columns / 32;
+        for (row = 0; row < rows; ++row) {
+            float sum = 0.0f;
+            for (size_t b = 0; b < blocks; ++b) {
+                const unsigned char *block = matrix->data + (row * blocks + b) * 22;
+                float scale = nya_llm_half_to_float(block);
+                for (size_t j = 0; j < 32; ++j)
+                    sum += scale * (float)nya_llm_q5_0_lane(block, j) * input[b * 32 + j];
+            }
+            output[row] = sum;
+        }
+        return;
+    }
     if (matrix->type == NYA_LLM_TENSOR_Q8_0) {
         size_t row_bytes;
 

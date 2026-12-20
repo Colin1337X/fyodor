@@ -10,7 +10,11 @@ $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $runName = 'Fyodor-package-tests-' + [Guid]::NewGuid().ToString('N')
 $sandbox = Join-Path $tempRoot $runName
 $utf8 = New-Object Text.UTF8Encoding($false)
-$release = '0.4.0'
+$release = (Get-Content -LiteralPath "$PSScriptRoot\..\..\..\frontend\package.json" -Raw | ConvertFrom-Json).version
+$manifest = [xml](Get-Content -LiteralPath "$PSScriptRoot\..\app.manifest" -Raw)
+if ($release -notmatch '^\d+\.\d+\.\d+$' -or $manifest.assembly.assemblyIdentity.version -ne "$release.0") {
+    throw 'The Windows application manifest must match the desktop release.'
+}
 $files = @(
     'backend/companions/Fyodor-Companion.ps1',
     'backend/companions/fyodor_agent.mjs',
@@ -38,12 +42,13 @@ $files = @(
     'THIRD-PARTY-NOTICES.txt'
 )
 
-function New-EmbeddedFixture([string]$Scenario) {
-    $zipPath = Join-Path $sandbox "$Scenario.zip"
-    $uninstaller = Join-Path $sandbox "$Scenario-uninstall.bin"
-    $info = Join-Path $sandbox "$Scenario-info.cs"
-    $exe = Join-Path $sandbox "test-$Scenario.exe"
-    $version = if ($Scenario -eq 'before') { '0.3.0' } else { $release }
+function New-EmbeddedFixture([string]$Scenario, [string]$Previous) {
+    $fixture = "$Previous-$Scenario"
+    $zipPath = Join-Path $sandbox "$fixture.zip"
+    $uninstaller = Join-Path $sandbox "$fixture-uninstall.bin"
+    $info = Join-Path $sandbox "$fixture-info.cs"
+    $exe = Join-Path $sandbox "test-$fixture.exe"
+    $version = if ($Scenario -eq 'before') { $Previous } else { $release }
     $rootEntry = "Fyodor-$version-windows-x64/"
     $entries = $files
     if ($Scenario -in 'traversal', 'unknown', 'duplicate', 'missing') {
@@ -53,7 +58,7 @@ function New-EmbeddedFixture([string]$Scenario) {
         'traversal' { $entries += '../workspace.db' }
         'unknown'   { $entries += 'workspace.db' }
         'duplicate' { $entries += 'FYODOR-DESKTOP.EXE' }
-        'old-root'  { $rootEntry = 'Fyodor-0.3.0-windows-x64/' }
+        'old-root'  { $rootEntry = "Fyodor-$Previous-windows-x64/" }
         'no-fonts'  { $entries = $files -ne 'backend/font-licenses.txt' }
         'no-themes' { $entries = $files -ne 'backend/theme-licenses.txt' }
         'gateway'   { $entries += 'backend/gateway.mjs' }
@@ -78,6 +83,8 @@ function New-EmbeddedFixture([string]$Scenario) {
 namespace FyodorSetup {
     internal static class BuildInfo {
         internal const string Version = "$version";
+        internal const string Previous = "$Previous";
+        internal const string Release = "$release";
         internal const string PackageSha256 = "$digest";
     }
 }
@@ -91,9 +98,12 @@ namespace FyodorSetup {
 if (Test-Path -LiteralPath $sandbox) { throw 'Test directory already exists' }
 $null = New-Item -Path $sandbox -ItemType Directory
 try {
-    foreach ($scenario in 'before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
-        'old-root', 'no-fonts', 'no-themes', 'gateway', 'after') {
-        New-EmbeddedFixture $scenario
+    foreach ($prior in '0.3.0', '0.4.0') {
+        Write-Output "Testing Windows upgrade from $prior to $release"
+        foreach ($scenario in 'before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
+            'old-root', 'no-fonts', 'no-themes', 'gateway', 'after') {
+            New-EmbeddedFixture $scenario $prior
+        }
     }
 } finally {
     $item = Get-Item -LiteralPath $sandbox -Force

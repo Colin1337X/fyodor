@@ -94,3 +94,101 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  source:
+    name: ${{ matrix.platform }} ${{ matrix.arch }} source installer
+    runs-on: ${{ matrix.platform == 'linux' && (matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm') || (matrix.arch == 'x64' && 'macos-15-intel' || 'macos-15') }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platform == 'all' && '["linux","macos"]' || inputs.platform == 'macos' && '["macos"]' || '["linux"]') }}
+        arch: [x64, arm64]
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Linux development libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev libxdo-dev
+      - name: Build the source installer
+        run: |
+          test "$(node -p process.arch)" = "$ARCH"
+          rustup default stable
+          bash scripts/source-install/tests/cpu.sh
+          version=$(node -p "require('./frontend/package.json').version")
+          asset="Fyodor-$version-$PLATFORM-source"
+          out="$RUNNER_TEMP/source-installer"
+          mkdir "$out"
+          node scripts/source-install/package.mjs "$PLATFORM" "$out"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            archive="$out/$asset-installer.zip"
+            ditto -x -k "$archive" "$out/extracted"
+            installer="$out/extracted/Install Fyodor.command"
+            test -x "$installer"
+          else
+            archive="$out/$asset-installer.sh"
+            installer="$archive"
+          fi
+          test -s "$installer"
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "INSTALLER=$installer" >> "$GITHUB_ENV"
+      - name: Check requirements and install the desktop and tools from the packaged source
+        working-directory: ${{ runner.temp }}
+        run: |
+          prefix="$RUNNER_TEMP/Fyodor Local"
+          bash "$INSTALLER" --check --prefix "$prefix"
+          test ! -e "$prefix"
+          bash "$INSTALLER" --prefix "$prefix" --jobs 3
+          grep -Fxq "version=$RELEASE_VERSION" "$prefix/.fyodor-source-install"
+          grep -Fxq "mode=full" "$prefix/.fyodor-source-install"
+      - name: Exercise the installed tools and verify desktop resources
+        run: |
+          prefix="$RUNNER_TEMP/Fyodor Local"
+          for tool in fyodor fyodor-tui fyodor-bench fyodor-plan fyodor-backend fyodor-train; do
+            test -x "$prefix/bin/$tool"
+          done
+          "$prefix/bin/fyodor-train" --capabilities
+          node scripts/release/smoke-backend.mjs "$prefix/bin"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            app="$prefix/Fyodor.app"
+            codesign --verify --deep --strict "$app"
+            test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = "$RELEASE_VERSION"
+            backend="$app/Contents/Resources/backend"
+          else
+            test -x "$prefix/bin/fyodor-desktop"
+            grep -Fxq "Exec=\"$prefix/bin/fyodor-desktop\"" "$prefix/share/applications/fyodor.desktop"
+            backend="$prefix/lib/Fyodor/backend"
+          fi
+          node scripts/release/smoke-backend.mjs "$backend"
+      - name: Verify uninstall preserves a recoverable copy
+        working-directory: ${{ runner.temp }}
+        run: |
+          prefix="$RUNNER_TEMP/Fyodor Local"
+          bash "$INSTALLER" --uninstall --prefix "$prefix"
+          test ! -e "$prefix"
+          test ! -e "$prefix.fyodor-lock"
+          test -x "$prefix".previous-*/bin/fyodor
+      # The source archive for each OS builds on either architecture.
+      - uses: actions/upload-artifact@v6
+        if: matrix.arch == 'x64'
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
