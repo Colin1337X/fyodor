@@ -12,7 +12,6 @@ backend/benchmarks/**/*.json -text whitespace=cr-at-eol
 backend/benchmarks/**/*.log -text -diff
 backend/benchmarks/**/*.out -text -diff
 backend/benchmarks/**/*.patch -text -diff
-backend/benchmarks/stage*-validation/*.py -text whitespace=cr-at-eol,-blank-at-eof
 # Benchmark corpora and profiler output are byte-exact evidence, including
 # intentional terminal spaces. Do not rewrite their recorded input hashes.
 backend/benchmarks/training-*/**/corpus.txt -text whitespace=-blank-at-eol
@@ -64,7 +63,6 @@ backend/benchmarks/fdpp-direct-20261017/**/processes*.txt -text -diff
 backend/benchmarks/fdpp-partitions-20261017/**/processes*.txt -text -diff
 backend/benchmarks/fdpp-native-pair-20261017/**/processes*.txt -text -diff
 backend/benchmarks/decode-packed-load-20261026/**/processes*.txt -text -diff
-backend/benchmarks/mtp-joint-base-20261114/run_fixture_cpu_v1.py -text
 backend/benchmarks/mtp-joint-base*/**/*.stderr -text -diff
 backend/benchmarks/gpu-memory-budget-20261114/** -text whitespace=cr-at-eol
 backend/benchmarks/gpu-transfer-attribution-20261114/controls/** -text whitespace=cr-at-eol
@@ -72,16 +70,11 @@ backend/benchmarks/mtp-joint-base-v2-20261114/long-correctness/** -text whitespa
 backend/benchmarks/mtp-joint-base-v2-20261114/edge-fixture-*/** -text whitespace=cr-at-eol
 backend/benchmarks/mtp-joint-base-v2-20261114/edge-memcheck-*/** -text whitespace=cr-at-eol
 backend/benchmarks/mtp-joint-base-v2-20261114/monitored-*/** -text whitespace=cr-at-eol
-backend/benchmarks/mtp-joint-base-v2-20261114/run_monitored.py -text
-backend/benchmarks/mtp-cost-20261113/run.py -text whitespace=cr-at-eol
-backend/benchmarks/mtp-joint-base-v2-20261114/run_model_memcheck.py -text
 backend/benchmarks/mtp-joint-base-v2-20261114/model-memcheck-*/** -text whitespace=cr-at-eol
-backend/benchmarks/mtp-joint-base-v2-20261114/run_reference.py -text whitespace=cr-at-eol
 backend/benchmarks/mtp-joint-base-v2-20261114/reference-*/** -text whitespace=cr-at-eol
 backend/benchmarks/mtp-joint-base-v2-20261114/reference-*/*.stderr -diff
 backend/benchmarks/gpu-residency-controls-20261114/controls/** -text whitespace=cr-at-eol
 backend/benchmarks/mtp-joint-base-v2-20261114/llama_guarded.c -text whitespace=cr-at-eol
-backend/benchmarks/mtp-joint-base-v2-20261114/build_guarded_reference.py -text whitespace=cr-at-eol
 backend/benchmarks/joint-decode-profile-20261114/** -text whitespace=cr-at-eol
 
 backend/benchmarks/integer-launch-20261114/** -text whitespace=cr-at-eol
@@ -160,8 +153,6 @@ optcpp/matvec/q4_batch_gate.cu -text whitespace=cr-at-eol
 backend/benchmarks/tui-rate-20261115/** -text whitespace=cr-at-eol
 
 backend/benchmarks/model-q4-batch-gate-20261115/** -text whitespace=cr-at-eol
-backend/benchmarks/q4-batch-gate-20261115/common_pair.py -text
-backend/benchmarks/q4-batch-gate-20261115/probe_pair.py -text
 backend/benchmarks/q4-batch-gate-20261115/timing-pair.json -text
 
 backend/benchmarks/tui-learning-chart-20261115/** -text whitespace=cr-at-eol

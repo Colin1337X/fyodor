@@ -26,11 +26,11 @@ gcc -std=c17 -O3 -Wall -Wextra -Werror `
 Keep the executable with upstream's backend DLLs so its normal backend discovery
 can find CUDA. Linux uses the equivalent matching include/library directories and
 links `-llama -lggml -lggml-base -lm`, with the appropriate shared-library path.
-The C source supports CPU and CUDA. Vulkan comparison through this harness has
-not been implemented; the existing `compare.py` still drives official llama-bench.
+The C source supports CPU and CUDA. This paired driver requires CUDA with
+full offload. Use [compare.mjs](compare.mjs) for official llama-bench.
 
 ```powershell
-python backend/benchmarks/compare_capi.py `
+node backend/benchmarks/compare_capi.mjs `
   --fyodor build-cuda/fyodor-bench.exe `
   --llama-capi .tools/llama-b10809-cuda/fyodor-llama-capi-bench.exe `
   --llama-commit 5266f24da75dc449bd56cbed7addb9c8e4a6a73e `

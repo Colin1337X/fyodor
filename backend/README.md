@@ -549,39 +549,47 @@ curl "$BASE/api/v1/generate" -H "Authorization: Bearer $FYODOR_TOKEN" -H "Conten
 curl "$BASE/openai/v1/chat/completions" -H "Authorization: Bearer $FYODOR_TOKEN" -H "Content-Type: application/json" --data '{"model":"1","messages":[{"role":"user","content":"Hello"}],"max_completion_tokens":64,"stream":false}'
 ```
 
-```python
-import os
-from openai import OpenAI
-
-client = OpenAI(base_url=os.environ["BASE"] + "/openai/v1",
-                api_key=os.environ["FYODOR_TOKEN"])
-model_id = client.models.list().data[0].id
-reply = client.chat.completions.create(
-    model=model_id, messages=[{"role": "user", "content": "Hello"}],
-    max_completion_tokens=64, stream=False)
-print(reply.choices[0].message.content)
-```
-
 ### Anthropic client examples
 
 ```sh
 curl "$BASE/anthropic/v1/messages" -H "x-api-key: $FYODOR_TOKEN" -H "anthropic-version: 2023-06-01" -H "Content-Type: application/json" --data '{"model":"1","messages":[{"role":"user","content":"Hello"}],"max_tokens":64,"stream":false}'
 ```
 
-```python
-import os
-from anthropic import Anthropic
+### Call both interfaces from Node.js
 
-client = Anthropic(base_url=os.environ["BASE"] + "/anthropic",
-                   api_key=os.environ["FYODOR_TOKEN"])
-model_id = client.models.list().data[0].id
-messages = [{"role": "user", "content": "Hello"}]
-print(client.messages.count_tokens(model=model_id, messages=messages).input_tokens)
-reply = client.messages.create(model=model_id, messages=messages, max_tokens=64)
-print(reply.content[0].text)
+Load a text model, then export `BASE` and `FYODOR_TOKEN` in the client shell. Save this example as `chat.mjs` and run `node chat.mjs` with Node.js 22 or newer. It uses built-in `fetch` and the first loaded text model. No SDK installation is needed.
+
+```js
+const { BASE, FYODOR_TOKEN } = process.env;
+if (!BASE || !FYODOR_TOKEN) throw new Error('Set BASE and FYODOR_TOKEN');
+
+async function request(path, body) {
+  const headers = { Authorization: 'Bearer ' + FYODOR_TOKEN };
+  if (path.startsWith('/anthropic/')) headers['anthropic-version'] = '2023-06-01';
+  if (body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(BASE + path, {
+    method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new Error(path + ' returned HTTP ' + response.status);
+  return response.json();
+}
+
+const { data } = await request('/openai/v1/models');
+if (!data.length) throw new Error('Load a text model first');
+const model = data[0].id;
+const messages = [{ role: 'user', content: 'Hello' }];
+const chat = await request('/openai/v1/chat/completions', {
+  model, messages, max_completion_tokens: 64, stream: false,
+});
+console.log(chat.choices[0].message.content);
+
+const count = await request('/anthropic/v1/messages/count_tokens', { model, messages });
+console.log(count.input_tokens);
+const reply = await request('/anthropic/v1/messages', { model, messages, max_tokens: 64 });
+console.log(reply.content[0].text);
 ```
 
-The SDKs are optional **client** dependencies. They were exercised against the local server during verification; the backend itself is still C/CUDA. Wire shapes follow the official [OpenAI Chat reference](https://developers.openai.com/api/reference/resources/chat) and [Anthropic Messages/token-counting reference](https://platform.claude.com/docs/en/api/messages/count_tokens); the supported local subset above is authoritative for this implementation.
+The [supported compatibility subset](#supported-compatibility-subset) describes which fields Fyodor accepts from the [OpenAI Chat API](https://developers.openai.com/api/reference/resources/chat) and [Anthropic Messages API](https://platform.claude.com/docs/en/api/messages/count_tokens).
 
 ## Training
 
@@ -752,7 +760,15 @@ a GGUF alone contains no AdamW moments. CLI Ctrl+C, forced process termination,
 OS shutdown and power loss are not covered by this protocol. Periodic/atomic
 checkpoint publication is still pending. See the [recovery report](benchmarks/TRAINING_RECOVERY_20260924.md).
 
-Add `--metrics run.csv` to create a per-update CSV containing loss, actual processed input tokens, forward/backward/optimizer/whole-step milliseconds, tokens/sec and graph bytes. The appended `microbatches` and `loss_units` columns give sequences/pairs processed and the averaging denominator (supervised tokens, or DPO pairs). Forward/backward times sum all microbatches; graph bytes are their maximum, not their sum. Whole-step time includes zeroing, graph creation/destruction and optimizer work; it excludes dataset preparation, checkpoint/export and logging. Forward includes the loss. DPO tokens count both branches; masked prompt tokens still count as processed work. Timings are monotonic elapsed measurements, not GPU utilization or peak process memory. Progress is flushed through pipes for live desktop telemetry; the UI shows the latest logged tokens/sec and graph MiB. Older trainers leave missing measurements blank. `NYA_TRAIN_PROFILE=1` additionally prints per-graph linear-forward and per-operation backward timings plus graph allocation counts to stderr; diagnostic timing includes instrumentation overhead and is excluded from accepted throughput comparisons. See the [training performance report](benchmarks/TRAINING_20260923.md) and the archived `benchmarks/train_compare.py` for controlled comparisons and limitations.
+Add `--metrics run.csv` to create a per-update CSV containing loss, actual processed input tokens, forward/backward/optimizer/whole-step milliseconds, tokens/sec and graph bytes. The appended `microbatches` and `loss_units` columns give sequences/pairs processed and the averaging denominator (supervised tokens, or DPO pairs). Forward/backward times sum all microbatches; graph bytes are their maximum, not their sum. Whole-step time includes zeroing, graph creation/destruction and optimizer work; it excludes dataset preparation, checkpoint/export and logging. Forward includes the loss. DPO tokens count both branches; masked prompt tokens still count as processed work. Timings are monotonic elapsed measurements, not GPU utilization or peak process memory. Progress is flushed through pipes for live desktop telemetry; the UI shows the latest logged tokens/sec and graph MiB. Older trainers leave missing measurements blank. `NYA_TRAIN_PROFILE=1` additionally prints per-graph linear-forward and per-operation backward timings plus graph allocation counts to stderr; diagnostic timing includes instrumentation overhead and is excluded from accepted throughput comparisons. See the [historical training performance report](benchmarks/TRAINING_20260923.md) for the original measurements.
+
+For a controlled CPU comparison, run the [training comparison driver](benchmarks/train_compare.mjs) from the repository root with Node.js 22 or newer. Supply two native trainer executables and a new output directory.
+
+```sh
+node backend/benchmarks/train_compare.mjs --before OLD_TRAINER --after NEW_TRAINER --workload small --output comparison-cpu
+```
+
+The driver alternates which trainer runs first and checks that losses, exported models and checkpoints match. To compare CUDA results with saved reference measurements, follow the [small benchmark instructions](training/BENCHMARK.md#repeat-the-small-benchmark).
 
 For full-weight continued pretraining use rank zero. Positive rank selects LoRA; the CLI defaults to rank 8 and `alpha=2*rank`:
 
@@ -897,6 +913,14 @@ fyodor-bench -m model.gguf -b cpu -p 512 -n 128 -r 3 --warmup 1
 fyodor-bench -m model.gguf -b cuda -p 512 -n 128 -r 3 --warmup 1 --json
 fyodor-bench -m model.gguf -b cuda -p 0 -n 128 --context 1024 --json
 ```
+
+For a matched CUDA comparison with llama.cpp, build the [upstream C API harness](benchmarks/COMPARISON_CAPI.md) against the same revision as its shared libraries. From the repository root, run the [Node.js comparison driver](benchmarks/compare_capi.mjs) with a fresh output directory.
+
+```sh
+node backend/benchmarks/compare_capi.mjs --fyodor FYODOR_BENCH --llama-capi LLAMA_CAPI_BENCH --llama-commit REVISION --model model.gguf --output comparison-cuda
+```
+
+The driver runs each executable twice, reversing the order on the second pass. It records raw output, hashes and GPU telemetry, and checks F32 KV precision, resident Fyodor execution and full upstream GPU offload.
 
 The benchmark times synthetic token-ID transformer execution. Model load, tokenizer, session allocation, warmup, sampling, text rendering and HTTP are excluded. Use at least one warmup to exclude lazy CPU row-scratch allocation and CUDA graph instantiation. pp evaluates a fresh prompt and produces logits only at the final position; tg evaluates every token with logits, starting from an empty cache unless `--context` supplies an untimed prefix. Each repetition resets the prefix and reuses allocations/weights. EOS does not shorten runs. Warmup is a count of complete workloads. Results report the arithmetic mean of per-run token rates, sample standard deviation, total measured elapsed time, mean workload latency and per-token latency. A provider/plan change during a run fails the benchmark rather than silently reporting fallback as acceleration.
 

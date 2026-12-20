@@ -21,6 +21,7 @@ import { basename, extname, join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
+import { mirrorStatus, mirrorTarget, publishMirror } from './mirror.mjs';
 
 const src = import.meta.dirname,
   root =
@@ -34,7 +35,6 @@ const file = (name) => join(cache, name);
 const scanners = {
   c: 'c_scan.mjs',
   cs: 'cs_scan.mjs',
-  py: 'py_scan.mjs',
   web: 'web_scan.mjs',
   extra: 'extra.mjs',
   pwsh: 'pwsh_scan.ps1',
@@ -43,7 +43,6 @@ const scanners = {
 const formats = {
   c: ['.c', '.h', '.cpp', '.cu', '.inc'],
   cs: ['.cs'],
-  py: ['.py'],
   web: ['.js', '.mjs', '.rs'],
   extra: ['.ptx', '.sass', '.comp', '.cmd', '.cmake'],
   pwsh: ['.ps1'],
@@ -214,19 +213,47 @@ async function snapshot(destination = join(src, 'snapshot.json.gz')) {
 }
 
 let version = state().version || '',
-  phase = 'stopped';
-function publish(status) {
-  phase = status;
+  phase = 'stopped',
+  mirrored;
+function heartbeat(path, status, published = version) {
   write(
-    file('live.css'),
+    path,
     ':root{--atlas-build:v' +
-      version +
+      published +
       ';--atlas-phase:' +
-      phase +
+      status +
       ';--atlas-time:' +
       Math.floor(Date.now() / 1000) +
       '}\n',
   );
+}
+function publish(status) {
+  phase = status;
+  heartbeat(file('live.css'), phase);
+  // A removable drive may go away. Keep the main graph and desktop available,
+  // and retry the export on the next heartbeat without reindexing anything.
+  let dest;
+  try {
+    dest = existsSync(file('mirror.json')) && read('mirror').target;
+    if (mirrored && dest !== mirrored.target) {
+      heartbeat(file(mirrorStatus(mirrored.target)), 'stopped', mirrored.version);
+      mirrored = undefined;
+    }
+    if (!dest) return;
+    if (version && (phase === 'ready' || phase === 'stopped') &&
+        (mirrored?.version !== version || !existsSync(dest))) {
+      const html = readFileSync(output, 'utf8');
+      if (!html.includes('data-version="' + version + '"')) throw Error('Incomplete atlas publication');
+      publishMirror(root, dest, html);
+      mirrored = { target: dest, version };
+      log('Mirrored', version, dest);
+    }
+    heartbeat(file(mirrorStatus(dest)), phase);
+  } catch (error) {
+    console.error('Atlas mirror:', error.message);
+    if (typeof dest === 'string') heartbeat(file(mirrorStatus(dest)), 'error');
+    mirrored = undefined;
+  }
 }
 async function build(force, refresh) {
   const previous = state();
@@ -425,6 +452,7 @@ async function main([command = 'build', ...args]) {
         ? readFileSync(file('live.css'), 'utf8').match(/--atlas-phase:(\w+)/)?.[1]
         : '',
     );
+    if (existsSync(file('mirror.json'))) log('Mirror', read('mirror').target);
     return;
   }
   if (command === 'stop') {
@@ -437,6 +465,22 @@ async function main([command = 'build', ...args]) {
   }
   if (!existsSync(join(src, 'node_modules/web-tree-sitter')))
     throw new Error('Run npm ci --prefix scripts/function_atlas --ignore-scripts');
+  if (command === 'mirror') {
+    if (args[0] === 'off') {
+      if (existsSync(file('mirror.json'))) unlinkSync(file('mirror.json'));
+      log('Mirror disabled. The last HTML stays available offline.');
+      return;
+    }
+    const { target } = mirrorTarget(root, args[0]);
+    save('mirror', { target });
+    await start();
+    await main(['build']);
+    const expected = state().version;
+    if (!existsSync(target) || !readFileSync(target, 'utf8').includes('data-version="' + expected + '"'))
+      throw Error('Mirror was not published. See ' + file('watch.log'));
+    log('Mirroring', expected, target);
+    return;
+  }
   if (command === 'snapshot') return snapshot(args[0]);
   if (command === 'watch') return exclusive(observe);
   if (command === 'start') await start();
@@ -463,7 +507,7 @@ async function main([command = 'build', ...args]) {
       });
   } else
     throw new Error(
-      'Usage: node scripts/function_atlas/atlas.mjs [build|start|watch|stop|status] [--open] or snapshot [destination.json.gz]',
+      'Usage: node scripts/function_atlas/atlas.mjs [build|start|watch|stop|status] [--open], mirror <absolute-path|off> or snapshot [destination.json.gz]',
     );
   if (args.includes('--open')) {
     await until(() => existsSync(output), 'Waiting for graph.');

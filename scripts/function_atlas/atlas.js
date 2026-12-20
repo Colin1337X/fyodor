@@ -1,6 +1,8 @@
 "use strict";
 
 const embedded = window.parent !== window || new URLSearchParams(location.search).get("embedded") === "1";
+const mirror = document.querySelector('meta[name="fyodor-mirror"]');
+const sourceRoot = mirror?.content || "./";
 document.documentElement.classList.toggle("embedded", embedded);
 function tellHost(event, details = {}) {
   // A sandboxed frame can have an opaque origin. Only send public graph metadata,
@@ -48,7 +50,6 @@ const ic = (k) =>
   '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="' + shapes[k] + '"/></svg>';
 const colors = {
   C: "#65b8ff",
-  Python: "#52debc",
   JavaScript: "#ffd36b",
   CUDA: "#a5de78",
   "C++": "#9d9aff",
@@ -795,35 +796,33 @@ function overview() {
   const byName = new Map();
   const specs = {
     C: [207, 251, 159],
-    Python: [932, 329, 118],
-    JavaScript: [519, 148, 111],
+    JavaScript: [539, 162, 124],
     CUDA: [274, 531, 83],
-    External: [644, 391, 120],
+    External: [672, 419, 128],
     "C++": [437, 385, 60],
-    "C#": [987, 99, 44],
-    Rust: [766, 116, 64],
-    PowerShell: [915, 558, 59],
+    "C#": [983, 111, 44],
+    Rust: [813, 145, 74],
+    PowerShell: [944, 382, 69],
     PTX: [94, 495, 51],
-    CMake: [677, 589, 43],
+    CMake: [850, 571, 43],
     GLSL: [511, 557, 38],
     SASS: [126, 601, 37],
     Batch: [455, 642, 35],
   };
   const portrait = {
     C: [151, 186, 125],
-    Python: [441, 653, 98],
     JavaScript: [413, 151, 99],
     CUDA: [99, 477, 70],
     External: [326, 432, 108],
     "C++": [172, 366, 46],
     "C#": [181, 797, 38],
     Rust: [508, 318, 50],
-    PowerShell: [210, 675, 58],
+    PowerShell: [410, 647, 71],
     PTX: [72, 623, 47],
-    CMake: [294, 800, 42],
+    CMake: [281, 788, 42],
     GLSL: [452, 818, 35],
     SASS: [76, 752, 36],
-    Batch: [292, 591, 33],
+    Batch: [207, 613, 33],
   };
   const links = new Map(),
     wires = new Map();
@@ -1434,6 +1433,8 @@ function watchHost() {
 function startLive() {
   // A small local stylesheet is readable in a file URL without a server or a network request.
   if (location.protocol !== "file:" || !location.pathname.endsWith("/fyodor-function-atlas.html")) return;
+  if (mirror && mirror.dataset.target !== new URL(location.pathname, location.href).href) return;
+  const status = sourceRoot + ".tools/function-atlas/" + (mirror?.dataset.status || "live.css");
   let checking = false,
     timer;
   function check() {
@@ -1441,7 +1442,7 @@ function startLive() {
     checking = true;
     const sheet = document.createElement("link");
     sheet.rel = "stylesheet";
-    sheet.href = "./.tools/function-atlas/live.css?t=" + Date.now();
+    sheet.href = status + "?t=" + Date.now();
     const finish = (delay) => {
       sheet.remove();
       checking = false;
@@ -1650,7 +1651,7 @@ function detail() {
     source +
     "</p>" +
     (f && !embedded
-      ? '<a class="btn" href="./' +
+      ? '<a class="btn" href="' + enc(sourceRoot) +
         f.p.split("/").map(encodeURIComponent).join("/") +
         '" target="_blank" rel="noopener">' +
         ic("link") +
@@ -1785,13 +1786,13 @@ function help() {
     " definitions in " +
     fmt(F.length) +
     " source files from the working tree, including tests, archived benchmark sources and vendored SQLite. Git-ignored build folders, tools, binary artifacts, inactive patch text and installed dependency trees are excluded from the definition count. File-scope calls have their own source nodes. The scope filters apply to both ends of repository calls.</p>" +
-    "<p>Tree-sitter reads source text, including archived Python, using precompiled WebAssembly grammars. PowerShell supplies its syntax tree. CMake, shaders and assembly use language-specific matching. Conditional paths, generated variants, overloaded methods and symbol references are static estimates. Reference counts reflect source locations. The unresolved list keeps indirect or ambiguous dispatch visible. It is excluded from the overview links. A lack of indexed references does not prove code is unused.</p>" +
+    "<p>Tree-sitter reads source text using precompiled WebAssembly grammars. PowerShell supplies its syntax tree. CMake, shaders and assembly use language-specific matching. Conditional paths, generated variants, overloaded methods and symbol references are static estimates. Reference counts reflect source locations. The unresolved list keeps indirect or ambiguous dispatch visible. It is excluded from the overview links. A lack of indexed references does not prove code is unused.</p>" +
     "<h3>External calls and callbacks</h3><p>The dependencies tab includes APIs, runtimes, builtins and libraries. Choose “Calls into Fyodor” for recognized callbacks. “Calls within library” shows vendored SQLite internals and the first layer of calls in matched library bodies. " +
     fmt(foreign) +
     " external symbols have source locations from available llama.cpp, GGML, MTMD, Tauri or Rust package sources. Matched source code can differ from a compiled library. Unavailable bodies end at the named API. HTTP routes and Tauri command names identify cross-language dispatch.</p>" +
     (embedded
       ? "<h3>Updates</h3><p>The installed app includes an offline snapshot. During development, the local watcher refreshes this view as the source changes. Use Copy location to find a definition in your checkout.</p>"
-      : "<h3>Automatic updates</h3><p>Run <code>scripts/Start-Function-Atlas.cmd</code> in this checkout to start the local file watcher. Saved changes rebuild the affected graphs. The open page checks for updates while visible and restores your selection. If an update fails, check <code>.tools/function-atlas/watch.log</code>. A copy opened elsewhere works as a snapshot.</p><p>Source links work with this file in the repository root. The map and search work offline anywhere.</p>") +
+      : "<h3>Automatic updates</h3><p>Run <code>scripts/Start-Function-Atlas.cmd</code> in the checkout to start the local file watcher. It refreshes the repository page and its configured mirror. Visible tabs check for changes and restore your selection. If an update fails, check <code>.tools/function-atlas/watch.log</code>.</p><p>Source links open files in the checkout. The graph and search work offline even if the watcher stops.</p>") +
     "<p>Download the data to inspect every node, edge type and call site.</p><details><summary>Parser notes (" +
     D.issues.length +
     ")</summary>" +

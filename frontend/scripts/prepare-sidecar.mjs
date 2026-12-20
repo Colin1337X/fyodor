@@ -1,6 +1,7 @@
 import {copyFile,mkdir,stat,readFile,readdir,unlink,rmdir} from 'node:fs/promises';
 import {resolve,dirname,basename} from 'node:path';
 import process from 'node:process';
+import {checkResource,checkResourceTree} from '../../scripts/package_resources.mjs';
 const root=resolve(import.meta.dirname,'../..'),ext=process.platform==='win32'?'.exe':'';
 const destination=resolve(root,'frontend/src-tauri/resources/backend');
 await mkdir(destination,{recursive:true});
@@ -13,6 +14,7 @@ for(const [stem,env] of [['fyodor-backend','FYODOR_BACKEND_BIN'],['fyodor-train'
   let source;
   for(const file of candidates)if(await exists(file)){source=file;break;}
   if(!source)throw new Error(`Build ${stem} or set ${env} to a valid native executable.`);
+  checkResource(source);
   await copyFile(source,resolve(destination,stem+ext));
   nativeSources.push(source);
   console.log(`Prepared ${stem} from ${source}`);
@@ -39,6 +41,7 @@ for(const file of await readdir(companions,{withFileTypes:true})){
     throw Error('Move the previous companion runtime out of the generated sidecar directory before packaging.');
   if(file.isFile() && ['fyodor_agent.py','fyodor_desktop_tools.py','neutrino_fyodor.py'].includes(file.name))await unlink(resolve(companions,file.name));
 }
+checkResourceTree(destination);
 for(const name of ['fyodor_agent.mjs','fyodor_desktop_tools.mjs','fyodor_desktop_win32.cs', 'Fyodor-Companion.ps1','neutrino_fyodor.mjs'])
   await copyFile(resolve(root,'scripts',name),resolve(companions,name));
 // Only remove known generated CUDA compiler resources in this exact bundle

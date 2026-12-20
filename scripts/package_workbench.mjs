@@ -6,6 +6,7 @@ import {
 } from 'node:fs';
 import { basename, delimiter, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { checkResource, checkResourceTree } from './package_resources.mjs';
 
 const repo = resolve(import.meta.dirname, '..');
 const kit = join(repo, '.tools/w64devkit/bin');
@@ -20,6 +21,7 @@ Assemble an unsigned Windows workbench.
   -h, --help      Show this help`;
 
 function stage(source, folder, name = basename(source)) {
+  checkResource(source);
   mkdirSync(folder, { recursive: true });
   copyFileSync(source, join(folder, name));
 }
@@ -81,17 +83,19 @@ async function packageWorkbench({ root, out, desktop, server, 'no-companions': n
     /^(?:venv|\.venv|__pycache__|node(?:\.exe)?)$|\.py[co]?$/i.test(name))) {
     throw new Error('Use a clean output folder. A previous companion runtime is still present.');
   }
+  if (existsSync(out)) checkResourceTree(out);
   const binaries = readdirSync(server);
   if (!binaries.includes('llama-server.exe')) throw new Error('Missing llama-server.exe');
 
   // A pre-migration CLI still launches the old scripts, even if the new files
   // are present. Check the literal paths compiled into both launchers.
-  if (!noCompanions) {
-    for (const name of ['fyodor.exe', 'fyodor-tui.exe']) {
-      const binary = readFileSync(join(root, 'cuda23', name));
-      if (!['fyodor_agent.mjs', 'neutrino_fyodor.mjs'].every(file => binary.includes(file))) {
-        throw new Error('Rebuild cuda23/' + name + ' with NYA_ENABLE_COMPANIONS=ON before packaging.');
-      }
+  for (const name of ['fyodor.exe', 'fyodor-tui.exe']) {
+    const binary = readFileSync(join(root, 'cuda23', name));
+    if (['fyodor_agent.py', 'neutrino_fyodor.py'].some(file => binary.includes(file))) {
+      throw new Error('Rebuild cuda23/' + name + ' to remove the previous companion runtime.');
+    }
+    if (!noCompanions && !['fyodor_agent.mjs', 'neutrino_fyodor.mjs'].every(file => binary.includes(file))) {
+      throw new Error('Rebuild cuda23/' + name + ' with NYA_ENABLE_COMPANIONS=ON before packaging.');
     }
   }
 

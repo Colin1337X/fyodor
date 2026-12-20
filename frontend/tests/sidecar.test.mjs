@@ -5,6 +5,15 @@ import {resolve,dirname,basename} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 
+async function prepareScripts(root,script){
+  await mkdir(dirname(script),{recursive:true});
+  await mkdir(resolve(root,'scripts'));
+  await copyFile(new URL('../scripts/prepare-sidecar.mjs',import.meta.url),script);
+  await copyFile(new URL('../../scripts/package_resources.mjs',import.meta.url),resolve(root,'scripts/package_resources.mjs'));
+  for(const name of companions)await writeFile(resolve(root,'scripts',name),name);
+}
+const companions=['fyodor_agent.mjs','fyodor_desktop_tools.mjs','fyodor_desktop_win32.cs', 'Fyodor-Companion.ps1','neutrino_fyodor.mjs'];
+
 // Packaging fixtures are inert bytes: never launch a backend or load a DLL.
 test('native trainer packages alone and removes previously generated adapters',async()=>{
   const root=await mkdtemp(resolve(tmpdir(),'fyodor-native-sidecar-'));
@@ -12,11 +21,7 @@ test('native trainer packages alone and removes previously generated adapters',a
     const script=resolve(root,'frontend/scripts/prepare-sidecar.mjs');
     const destination=resolve(root,'frontend/src-tauri/resources/backend');
     const extension=process.platform==='win32'?'.exe':'';
-    await mkdir(dirname(script),{recursive:true});
-    await copyFile(new URL('../scripts/prepare-sidecar.mjs',import.meta.url),script);
-    const companions=['fyodor_agent.mjs','fyodor_desktop_tools.mjs','fyodor_desktop_win32.cs', 'Fyodor-Companion.ps1','neutrino_fyodor.mjs'];
-    await mkdir(resolve(root,'scripts'));
-    for(const name of companions)await writeFile(resolve(root,'scripts',name),name);
+    await prepareScripts(root,script);
     const backend=resolve(root,'backend'+extension),trainer=resolve(root,'trainer'+extension);
     await writeFile(backend,'backend fixture');
     await writeFile(trainer,'trainer fixture');
@@ -39,6 +44,16 @@ test('native trainer packages alone and removes previously generated adapters',a
     assert.match(result.stderr,/previous companion runtime/);
     assert.equal(await readFile(runtime,'utf8'),'keep');
     await rm(runtime);
+    for(const name of ['companions/plugins/helper.py','old-modules/custom.PYD','python311.dll']){
+      const local=resolve(destination,name);
+      await mkdir(dirname(local),{recursive:true});
+      await writeFile(local,'keep');
+      result=run();
+      assert.notEqual(result.status,0);
+      assert.match(result.stderr,/Python resource/);
+      assert.equal(await readFile(local,'utf8'),'keep');
+      await rm(local);
+    }
     const bridge=resolve(destination,'fyodor-train-bridge'+extension),old=resolve(destination,'training');
     await assert.rejects(stat(bridge),{code:'ENOENT'});
     await assert.rejects(stat(old),{code:'ENOENT'});
@@ -68,11 +83,7 @@ test('CUTLASS packaging requires its license and removes stale artifacts', {skip
   const root=await mkdtemp(resolve(tmpdir(),'fyodor-sidecar-test-'));
   try {
     const script=resolve(root,'frontend/scripts/prepare-sidecar.mjs');
-    await mkdir(dirname(script),{recursive:true});
-    await copyFile(new URL('../scripts/prepare-sidecar.mjs',import.meta.url),script);
-    const companions=['fyodor_agent.mjs','fyodor_desktop_tools.mjs','fyodor_desktop_win32.cs', 'Fyodor-Companion.ps1','neutrino_fyodor.mjs'];
-    await mkdir(resolve(root,'scripts'));
-    for(const name of companions)await writeFile(resolve(root,'scripts',name),name);
+    await prepareScripts(root,script);
     const backend=resolve(root,'backend.exe'),trainer=resolve(root,'trainer.exe');
     const library=resolve(root,'fyodor-cutlass.dll'),license=resolve(root,'CUTLASS-LICENSE.txt');
     for(const [path,content] of [[backend,'backend fixture'],[trainer,'trainer fixture'],[library,'DLL fixture']])await writeFile(path,content);

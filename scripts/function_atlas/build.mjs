@@ -14,7 +14,6 @@ const labels = {
   '.h': 'C',
   '.inc': 'C',
   '.cu': 'CUDA',
-  '.py': 'Python',
   '.rs': 'Rust',
   '.ps1': 'PowerShell',
   '.cmake': 'CMake',
@@ -28,7 +27,7 @@ function describe(p) {
   const lang = p.startsWith('integration/llama/') && p.endsWith('.inc') ? 'C++' : labels[extname(p)];
   const scope = p.includes('/vendor/')
     ? 'Vendored'
-    : /^(backend\/benchmarks|saved-results)\//.test(p)
+    : /^(backend\/benchmarks\/[^/]+\/|saved-results\/)/.test(p)
       ? 'Archive'
       : p.includes('/tests/') || basename(p).startsWith('test_')
         ? 'Tests'
@@ -122,7 +121,7 @@ export function assemble({ files, branch, rev, snapshot }, load) {
     if (!kinds.includes(kind)) kinds.push(kind);
     edges.push([from, to, line, kinds.indexOf(kind)]);
   }
-  for (const group of ['c', 'web', 'py', 'pwsh', 'extra', 'cs']) {
+  for (const group of ['c', 'web', 'pwsh', 'extra', 'cs']) {
     const d = load(group),
       offset = nodes.length;
     for (const [p, start, end, name, kind] of d.defs) {

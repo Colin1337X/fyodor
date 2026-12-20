@@ -1,5 +1,26 @@
 # Runtime benchmark evidence
 
+## Running current comparisons
+
+Use Node.js 22 or later from the repository root to drive the native executables.
+Choose a new output directory for each run.
+
+| Comparison | Driver |
+| --- | --- |
+| Fyodor and official llama-bench | [compare.mjs](compare.mjs) |
+| Paired CUDA runs with the llama.cpp C API | [compare_capi.mjs](compare_capi.mjs) · [instructions](COMPARISON_CAPI.md) |
+| Two native training builds with loss and output checks | [train_compare.mjs](train_compare.mjs) |
+
+```sh
+node backend/benchmarks/train_compare.mjs --before old/fyodor-train --after build/fyodor-train --workload small tail --output new-training-results
+```
+
+The dated reports below retain their original measurements and commands. To
+reproduce an older experiment, use the [original benchmark tree at 447973a](https://github.com/Colin1337X/fyodor/tree/447973a4bf57aeaa588f00403bd85e46e5a90be6/backend/benchmarks).
+Historical script names refer to that revision. The three current drivers
+replace the general comparison tools. The one-off experiment scripts and
+their environment launchers remain in Git history.
+
 **Current measured comparison:** [October 11 inference and PyTorch scorecard](SCORECARD.md).
 Older results below retain their original configurations and are historical.
 
@@ -99,10 +120,10 @@ Build `fyodor-bench` with normal CMake. It times synthetic token-ID inference, e
 ```sh
 fyodor-bench -m model.gguf -b cpu -p 512 -n 128 -r 3 --warmup 1 --json
 fyodor-bench -m model.gguf -b cuda -p 0 -n 128 --context 1024 -r 3 --warmup 1 --json
-python backend/benchmarks/compare.py --fyodor build-cuda/fyodor-bench.exe --llama /path/to/llama-bench.exe --model /path/to/model.gguf --backend cuda --batch 512 --output /new/results/directory
+node backend/benchmarks/compare.mjs --fyodor build-cuda/fyodor-bench.exe --llama /path/to/llama-bench.exe --model /path/to/model.gguf --backend cuda --batch 512 --output /new/results/directory
 ```
 
-For the CPU comparison add `--backend cpu --batch 32` and use the CPU llama binary. The helper creates a new directory, runs both engines serially, sets six threads and identical configured batch limits, preserves commands/hash/environment/outputs, and samples resources. Python is development tooling only; the C engine and benchmark do not require it. Resource sampling adds small supervisory overhead. Select a reference executable containing the requested backend and inspect its reported backend. See the official [llama-bench documentation](https://github.com/ggml-org/llama.cpp/tree/master/tools/llama-bench).
+For the CPU comparison use `--backend cpu --batch 32` and the CPU llama binary. The helper creates a new directory, runs both engines serially, sets six threads and identical configured batch limits, preserves commands, hashes, environment and outputs, and samples resources. Resource sampling adds small supervisory overhead. Select a reference executable containing the requested backend and inspect its reported backend. See the official [llama-bench documentation](https://github.com/ggml-org/llama.cpp/tree/master/tools/llama-bench).
 
 Useful controls: `NYA_CPU_ISA=scalar|avx2|avx512`, `NYA_CPU_THREADS=1..64`, `NYA_CPU_BATCH=1..512` (default 32), `NYA_CUDA_BATCH=1..512` (default 512, reduced on budget pressure), `NYA_CUDA_GRAPHS=0|1`, `NYA_CUDA_REFERENCE=1`. Keep thread count fixed when isolating ISA effects. Reference CUDA uses generic decode matvec, original attention reductions and disabled FMA; fast mode permits FMA, with no unsafe fast-math.
 

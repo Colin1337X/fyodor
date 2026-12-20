@@ -48,8 +48,10 @@ test('a stale server in the output cannot mask a missing source executable', t =
 test('Companion-free staging omits companions and rejects leftover scripts', t => {
   const { root, put, reject } = fixture(t);
   put('server/llama-server.exe');
+  put('cuda23/fyodor.exe');
+  put('cuda23/fyodor-tui.exe');
   // Stop at the first missing native binary after launchers have been copied.
-  reject(/fyodor\.exe/, ['--no-companions']);
+  reject(/fyodor-train\.exe/, ['--no-companions']);
   const out = join(root, 'new folder');
   assert.equal(existsSync(join(out, 'Start-Fyodor-CLI.cmd')), true);
   assert.equal(existsSync(join(out, 'Start-Fyodor-Companion.cmd')), false);
@@ -88,6 +90,7 @@ test('stale launchers and local companion runtimes fail before staging', t => {
   put('cuda23/fyodor.exe', 'fyodor_agent.py neutrino_fyodor.py');
   const marker = put('new folder/Start-Fyodor-CLI.cmd', 'unmodified');
   reject(/Rebuild cuda23\/fyodor\.exe/);
+  reject(/Rebuild cuda23\/fyodor\.exe/, ['--no-companions']);
   for (const path of ['node.exe','venv/config','__pycache__/old.pyc','fyodor_agent.py']) {
     const file = put('new folder/backend/companions/' + path);
     reject(/previous companion runtime/);
@@ -95,4 +98,26 @@ test('stale launchers and local companion runtimes fail before staging', t => {
     rmSync(join(dirname(marker), 'backend'), { recursive: true });
   }
   assert.equal(readFileSync(marker, 'utf8'), 'unmodified');
+});
+
+test('workbench refuses nested modules and interpreter DLLs without deleting local files', t => {
+  const { put, reject } = fixture(t);
+  for (const path of ['backend/companions/tools/custom.py', 'backend/llama-server/python313.dll',
+                      'llama/python3.zip', 'lib/libpython3.11.so.1.0', 'lib/site-packages/keep.txt']) {
+    const file = put('new folder/' + path);
+    reject(/Python resource/);
+    assert.equal(readFileSync(file, 'utf8'), 'fixture');
+    rmSync(file);
+  }
+});
+
+test('split staging never copies an interpreter from a DLL source directory', t => {
+  const { root, put, reject } = fixture(t);
+  put('server/llama-server.exe');
+  for (const name of ['fyodor','fyodor-tui','fyodor-train','fyodor-backend','fyodor-plan','fyodor-bench']) {
+    put('cuda23/' + name + '.exe');
+  }
+  put('split/desktop-snow/backend/python312.dll');
+  reject(/Python resource.*python312\.dll/, ['--no-companions']);
+  assert.equal(existsSync(join(root, 'new folder/backend/python312.dll')), false);
 });

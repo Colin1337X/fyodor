@@ -53,7 +53,8 @@ static void sample(HANDLE h, BOOL done) {
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     DWORD pid = strtoul(argv[1], NULL, 10), interval = strtoul(argv[2], NULL, 10);
-    if (!pid || interval < 10 || interval > 20) return 2;
+    /* compare.mjs samples once a second. The split benchmark keeps 10..20 s. */
+    if (!pid || (interval != 1 && (interval < 10 || interval > 20))) return 2;
     HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) { fprintf(stderr, "OpenProcess failed (%lu)\n", GetLastError()); return 1; }
     LARGE_INTEGER start, now, freq;

@@ -8,13 +8,25 @@ While the watcher runs, a local Vite session or a desktop app launched from the 
 
 On this Windows machine, double-click [Start-Function-Atlas.cmd](../Start-Function-Atlas.cmd) to start the watcher and open the graph. Running the launcher again reuses the same watcher. The process stays active until you stop it or sign out. No service, login task or web server is installed.
 
-Keep the HTML in the repository root for source links and live updates. The watcher groups saves, reindexes changed language groups and atomically replaces the HTML. Visible tabs check a local status stylesheet every two seconds. The page restores the selected function by path, name, kind and nearest line. Copies of the HTML elsewhere work as offline snapshots. A background reconciliation checks optional library sources and missed events every 90 seconds.
+The watcher groups saves, reindexes changed language groups and atomically replaces the HTML. Visible tabs check a local status stylesheet every two seconds. The page restores the selected function by path, name, kind and nearest line. A background reconciliation checks optional library sources and missed events every 90 seconds.
+
+### Standalone mirror
+
+To publish a second live HTML file on another drive, choose an existing folder and an unused filename matching the example. Move any earlier manual copy aside first.
+
+```powershell
+node scripts/function_atlas/atlas.mjs mirror E:\fyodor-function-atlas.html
+```
+
+This starts or reuses the same watcher. It records the destination in the checkout’s ignored `.tools/function-atlas/mirror.json` and keeps both HTML files up to date across watcher restarts. Open the mirror directly in a browser. The map, search and exports work offline. Source links point to this checkout. If the drive disconnects, the desktop and repository page keep updating and the watcher retries the mirror on its next heartbeat.
+
+After signing in again, start the watcher from the launcher or run `node scripts/function_atlas/atlas.mjs start`. Use `node scripts/function_atlas/atlas.mjs mirror off` to stop publishing the second file and keep its last snapshot. A copy moved to another location stays offline. The mirror includes the absolute checkout path and can include untracked sources, so keep it local.
 
 The repository contains the viewer and scanners, so their functions also appear in the graph. Edits to the watcher itself take effect after a restart. Use the watcher only with a trusted checkout. The watcher runs the scanner scripts in this directory as your user.
 
 ## Setup and controls
 
-A fresh checkout needs Git, Node.js 22 or later, npm and PowerShell. The scanners read C, C++, C#, CUDA, JavaScript, Rust and archived Python as text through precompiled WebAssembly grammars. Both building the atlas and watching for edits work without a Python interpreter or a native compiler. From the repository root, install the local dependencies once and start the watcher.
+A fresh checkout needs Git, Node.js 22 or later, npm and PowerShell. The scanners read C, C++, C#, CUDA, JavaScript and Rust as text through precompiled WebAssembly grammars. From the repository root, install the local dependencies once and start the watcher.
 
 ```powershell
 npm ci --prefix scripts/function_atlas --ignore-scripts

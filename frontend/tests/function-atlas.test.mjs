@@ -18,6 +18,12 @@ test('offline atlas uses the shared viewer and a complete compressed graph', () 
   const graph = JSON.parse(gunzipSync(Buffer.from(payload, 'base64')));
   assert.ok(graph.nodes.some(([name]) => name === 'openFunctionAtlas'));
   assert.ok(graph.nodes.some(([name]) => name === 'atlas_update'));
+  assert.ok(graph.nodes.some(([name]) => name === 'publishMirror'));
+  assert.ok(graph.files.every(([path]) => !/\.py$/i.test(path)));
+  for (const name of ['compare', 'compare_capi', 'train_compare']) {
+    assert.ok(graph.files.some(([path, language, scope]) =>
+      path === 'backend/benchmarks/' + name + '.mjs' && language === 'JavaScript' && scope === 'Project'));
+  }
   assert.ok(graph.edges.some(([, , , k]) => graph.kinds[k] === 'dependency'));
   assert.ok(graph.files.every(([path]) => !/^(?:[A-Z]:|[\/\\])/.test(path)));
   for (const [from, to, , kind] of graph.edges) {
