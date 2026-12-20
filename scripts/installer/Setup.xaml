@@ -1,0 +1,102 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Fyodor Setup" WindowStartupLocation="CenterScreen" SizeToContent="WidthAndHeight"
+        ResizeMode="CanMinimize" FontFamily="Segoe UI" FontSize="14" Background="#FDFEFF"
+        Foreground="#142D46" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="#203952"/>
+      <Setter Property="BorderBrush" Value="#CBD7E3"/>
+      <Setter Property="Padding" Value="16,0"/>
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="7" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value="0.80"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.66"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.48"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+  </Window.Resources>
+  <Viewbox x:Name="Viewport" StretchDirection="DownOnly">
+    <Grid Width="762" Height="468" Background="#FDFEFF">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Grid ClipToBounds="True">
+        <Grid.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0.85,1">
+            <GradientStop Color="#0C1D36" Offset="0"/>
+            <GradientStop Color="#153A5B" Offset=".57"/>
+            <GradientStop Color="#438399" Offset="1"/>
+          </LinearGradientBrush>
+        </Grid.Background>
+        <Canvas IsHitTestVisible="False">
+          <Path Stroke="#94D5F0" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                Data="M26,64h1 M51,143h1 M196,94h1 M130,32h1 M22,213h1 M174,267h1 M80,274h1 M213,211h1 M188,22h1"/>
+          <Path Stroke="#C8EEF8" StrokeThickness="1" Data="M39,253h8 M43,249v8 M184,54h6 M187,51v6"/>
+          <Path Fill="#5990AA" Data="M0,326 L43,284 58,301 97,263 154,318 209,284 236,310 236,468 0,468 Z"/>
+          <Path Fill="#BCD9E4" Data="M55,305 L97,263 131,296 101,281 88,300 94,282 Z"/>
+          <Path Fill="#315F82" Data="M0,388 L54,332 69,336 145,242 191,295 211,309 238,334 238,468 0,468 Z"/>
+          <Path Fill="#8BB7CF" Data="M145,242 L191,295 211,309 238,334 238,412 172,331 184,342 151,296 Z"/>
+          <Path Fill="#E7F6FF" Data="M91,310 L145,242 191,295 163,279 151,269 157,302 140,272 119,304 122,289 Z"/>
+          <Path Fill="#1D4265" Data="M0,298 L45,343 58,341 121,398 197,347 236,314 236,468 0,468 Z"/>
+          <Path Fill="#102C4B" Data="M0,341 L48,371 126,405 180,382 235,365 235,469 0,469 Z"/>
+          <Path Fill="#0C213C" Data="M0,437 Q91,412 151,419 L234,401 234,468 0,468 Z"/>
+        </Canvas>
+        <StackPanel Margin="0,60,0,0" VerticalAlignment="Top" HorizontalAlignment="Center">
+          <Image x:Name="Logo" Width="96" Height="96" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <TextBlock Text="Fyodor" FontWeight="SemiBold" Foreground="White" FontSize="32" HorizontalAlignment="Center" Margin="0,9,0,0"/>
+          <TextBlock x:Name="Version" Foreground="#B8D8EC" HorizontalAlignment="Center" Margin="0,3,0,0"/>
+        </StackPanel>
+        <TextBlock Text="Windows  x64" Foreground="#BCCFE2" FontSize="12" VerticalAlignment="Bottom"
+                   HorizontalAlignment="Center" Margin="0,0,0,19"/>
+      </Grid>
+      <Grid Grid.Column="1">
+        <Grid Margin="34,31,34,86">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+          <TextBlock x:Name="Heading" Text="Install Fyodor" FontSize="27" FontWeight="SemiBold"/>
+          <TextBlock x:Name="Intro" Grid.Row="1" Margin="0,8,0,0" LineHeight="21" Foreground="#475F77"
+                     Text="Get the desktop workspace, command-line tools and native training engine for your Windows account."/>
+          <Grid Grid.Row="2" Margin="0,26,0,0">
+            <StackPanel x:Name="Options">
+              <Label Target="{Binding ElementName=Destination}" Content="Installation _folder" Foreground="#142D46" FontWeight="SemiBold" Padding="0,0,0,8"/>
+              <DockPanel>
+                <Button x:Name="Browse" DockPanel.Dock="Right" Content="_Browse…" Margin="9,0,0,0" Padding="12,0"/>
+                <Border BorderBrush="#BBCBDC" BorderThickness="1" CornerRadius="6" Background="White" Padding="10,0">
+                  <TextBox x:Name="Destination" VerticalContentAlignment="Center" BorderThickness="0" Background="Transparent"
+                           Foreground="#163453" AutomationProperties.Name="Installation folder"/>
+                </Border>
+              </DockPanel>
+              <TextBlock x:Name="Footprint" FontSize="12" Margin="0,7,0,22" Foreground="#526B80"/>
+              <CheckBox x:Name="Shortcut" Content="Create a _desktop shortcut" VerticalContentAlignment="Center" Foreground="#142D46"/>
+              <TextBlock Margin="0,16,0,0" Foreground="#526B80" FontSize="13" LineHeight="19"
+                         Text="A Start menu shortcut is included. The desktop uses Microsoft Edge WebView2. You can choose a local model after setup."/>
+            </StackPanel>
+            <StackPanel x:Name="Status" Visibility="Collapsed">
+              <ProgressBar x:Name="Meter" Height="7" Maximum="100" Background="#DDEAF7" Foreground="#1370CB" BorderThickness="0"/>
+              <TextBlock x:Name="Message" Margin="0,14,0,0" LineHeight="21" Foreground="#425D78"/>
+            </StackPanel>
+          </Grid>
+        </Grid>
+        <Border Background="#F2F6FA" VerticalAlignment="Bottom" BorderBrush="#DFE6EE" BorderThickness="0,1,0,0" Height="76">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,34,0">
+            <Button x:Name="CancelButton" Content="Cancel" MinWidth="86"/>
+            <Button x:Name="Apply" Content="_Install Fyodor" IsDefault="True" MinWidth="126" Margin="10,0,0,0"
+                    Background="#1364BD" BorderBrush="#1364BD" Foreground="White"/>
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Grid>
+  </Viewbox>
+</Window>

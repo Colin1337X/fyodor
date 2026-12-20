@@ -1,0 +1,303 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace FyodorSetup
+{
+    internal static class Package
+    {
+        const string Marker = ".fyodor-install.manifest";
+        const string Header = "Fyodor installation v1";
+        const string Remover = "Uninstall.exe";
+
+        // Neither a forged manifest nor a zip entry can nominate arbitrary files.
+        // Keep this list in sync with the portable build. Never own a workspace.
+        static readonly string[] Files = {
+            "backend/companions/Fyodor-Companion.ps1", "backend/companions/fyodor_agent.mjs",
+            "backend/companions/fyodor_desktop_tools.mjs", "backend/companions/fyodor_desktop_win32.cs",
+            "backend/companions/neutrino_fyodor.mjs", "backend/CUDA-LICENSE.txt",
+            "backend/fyodor-backend.exe", "backend/fyodor-bench.exe", "backend/fyodor-plan.exe",
+            "backend/fyodor-train.exe", "backend/fyodor-tui.exe", "backend/fyodor.exe",
+            "backend/nvrtc-builtins64_131.dll", "backend/nvrtc64_130_0.dll", "backend/theme-licenses.txt",
+            "fyodor-desktop.exe", "LICENSE.txt", "README.txt", "Start-Fyodor-CLI.cmd",
+            "Start-Fyodor-Companion.cmd", "Start-Fyodor-TUI.cmd", "Start-Fyodor.cmd",
+            "THIRD-PARTY-NOTICES.txt", Remover
+        };
+
+        static void Require(bool ok, string message)
+        {
+            if (!ok) throw new InvalidDataException(message);
+        }
+
+        static void Report(Action<int, string> progress, int percent, string text)
+        {
+            if (progress != null) progress(percent, text);
+        }
+
+        static string Root(string path)
+        {
+            Require(!String.IsNullOrWhiteSpace(path) && path.Length > 3 && Char.IsLetter(path[0])
+                && path[1] == ':' && (path[2] == '\\' || path[2] == '/'),
+                "Choose an absolute installation folder on a local drive.");
+            path = path.Replace('/', '\\').TrimEnd('\\');
+            Require(path.Length > 3 && path.IndexOf(':', 2) < 0 && Path.GetFullPath(path) == path,
+                "Choose a folder below the drive root without relative components.");
+            foreach (string part in path.Substring(3).Split('\\'))
+                Require(part.Length > 0 && !part.EndsWith(".") && !part.EndsWith(" "),
+                    "The folder name has an invalid ending.");
+            CheckPath(path);
+            return path;
+        }
+
+        // Check existing parents as well as the final component. File.Exists
+        // alone misses broken links and suppresses access errors.
+        static void CheckPath(string path)
+        {
+            DirectoryInfo info = new DirectoryInfo(path);
+            if (info.Parent != null) CheckPath(info.Parent.FullName);
+            try
+            {
+                Require((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0,
+                    "Setup cannot follow a link or junction at " + path);
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+
+        static string At(string root, string relative)
+        {
+            string file = Path.Combine(root, relative.Replace('/', '\\'));
+            CheckPath(file);
+            return file;
+        }
+
+        static string Digest(Stream input)
+        {
+            using (SHA256 sha = SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
+        }
+
+        static string HashFile(string path)
+        {
+            using (Stream stream = File.OpenRead(path)) return Digest(stream);
+        }
+
+        static Dictionary<string, string> Inventory(string root)
+        {
+            string marker = At(root, Marker);
+            if (!File.Exists(marker)) return null;
+            const string invalid = "The Fyodor installation manifest is damaged or incompatible.";
+            Require(new FileInfo(marker).Length <= 16384, invalid);
+            string[] lines = File.ReadAllLines(marker);
+            Require(lines.Length == Files.Length + 1 && lines[0] == Header, invalid);
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            for (int i = 1; i < lines.Length; ++i)
+            {
+                string[] pair = lines[i].Split('\t');
+                Require(pair.Length == 2 && Array.IndexOf(Files, pair[1]) >= 0
+                    && !result.ContainsKey(pair[1]) && pair[0].Length == 64, invalid);
+                foreach (char c in pair[0]) Require(Uri.IsHexDigit(c), invalid);
+                result.Add(pair[1], pair[0]);
+            }
+            return result;
+        }
+
+        public static bool IsInstalled(string destination)
+        {
+            try { return Inventory(Root(destination)) != null; }
+            catch (IOException) { return false; }
+            catch (InvalidDataException) { return false; }
+            catch (ArgumentException) { return false; }
+            catch (NotSupportedException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        static Stream Resource(string name)
+        {
+            Stream data = typeof(Package).Assembly.GetManifestResourceStream(name);
+            Require(data != null && data.Length > 0, "Setup is missing " + name);
+            return data;
+        }
+
+        static void Copy(Stream input, string target, long length, List<string> lines, string name)
+        {
+            using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write))
+            {
+                input.CopyTo(output);
+                Require(output.Length == length, "Incomplete file " + name);
+                output.Flush(true);
+            }
+            lines.Add(HashFile(target) + "\t" + name);
+        }
+
+        static void Stage(string stage, Action<int, string> progress)
+        {
+            Report(progress, 2, "Verifying package");
+            Directory.CreateDirectory(At(stage, "backend/companions"));
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var lines = new List<string> { Header };
+            using (Stream data = Resource("Fyodor.zip"))
+            {
+                Require(Digest(data) == BuildInfo.PackageSha256, "The package failed its integrity check.");
+                data.Position = 0;
+                using (var zip = new ZipArchive(data, ZipArchiveMode.Read))
+                {
+                    string prefix = null;
+                    long total = 0;
+                    foreach (ZipArchiveEntry entry in zip.Entries)
+                    {
+                        string path = entry.FullName;
+                        int split = path.IndexOf('/');
+                        int type = (entry.ExternalAttributes >> 16) & 0xF000;
+                        Require(split > 0 && path.Substring(0, split).IndexOfAny(Path.GetInvalidFileNameChars()) < 0
+                            && !path.StartsWith(".") && seen.Add(path)
+                            && (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) == 0
+                            && (type == 0 || type == 0x8000 || type == 0x4000),
+                            "Invalid or duplicate entry in the package.");
+                        if (prefix == null) prefix = path.Substring(0, split + 1);
+                        Require(path.StartsWith(prefix, StringComparison.Ordinal), "Multiple package roots.");
+                        string name = path.Substring(prefix.Length);
+                        if (name == "" || name == "backend/" || name == "backend/companions/")
+                        {
+                            Require(entry.Length == 0, "Invalid package directory.");
+                            continue;
+                        }
+                        Require(name != Remover && Array.IndexOf(Files, name) >= 0
+                            && entry.Length > 0 && entry.Length <= 536870912L - total,
+                            "Unexpected package entry " + name);
+                        total += entry.Length;
+                        using (Stream input = entry.Open()) Copy(input, At(stage, name), entry.Length, lines, name);
+                        Report(progress, 5 + 65 * (lines.Count - 1) / Files.Length, "Extracting " + entry.Name);
+                    }
+                }
+            }
+            Require(lines.Count == Files.Length, "The package is incomplete.");
+            using (Stream data = Resource(Remover)) Copy(data, At(stage, Remover), data.Length, lines, Remover);
+            File.WriteAllLines(At(stage, Marker), lines, new UTF8Encoding(false));
+        }
+
+        // Remove only known temporary files. Never recursively delete a folder.
+        static void Clean(string root, bool scratch, bool keepRoot = false)
+        {
+            try
+            {
+                if (scratch)
+                {
+                    foreach (string name in Files) File.Delete(At(root, name));
+                    File.Delete(At(root, Marker));
+                }
+                foreach (string name in new string[] { "backend/companions", "backend", "" })
+                {
+                    if (keepRoot && name == "") break;
+                    string dir = name == "" ? Root(root) : At(root, name);
+                    if (Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length == 0)
+                        Directory.Delete(dir, false);
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (InvalidDataException) { }
+        }
+
+        public static void Install(string destination, Action<int, string> progress)
+        {
+            Apply(Root(destination), false, progress);
+        }
+
+        public static void Uninstall(string destination, Action<int, string> progress)
+        {
+            Apply(Root(destination), true, progress);
+        }
+
+        static void Apply(string root, bool remove, Action<int, string> progress)
+        {
+            Require(!File.Exists(root), "Select a folder, not a file.");
+            var previous = Inventory(root);
+            string oldMarker = previous == null ? null : HashFile(At(root, Marker));
+            if (previous == null)
+            {
+                Require(!remove, "No Fyodor installation was found here.");
+                Require(!Directory.Exists(root) || Directory.GetFileSystemEntries(root).Length == 0,
+                    "Choose a new or empty folder for Fyodor.");
+            }
+            string parent = Path.GetDirectoryName(root);
+            string temp = Path.Combine(parent, ".fyodor-" + Guid.NewGuid().ToString("N"));
+            string stage = temp + ".new", backup = temp + ".old";
+            var rollback = new Stack<Action>();
+            bool keepBackup = false, freshInPlace = false;
+            try
+            {
+                if (!remove) Stage(stage, progress);
+                if (!remove && !Directory.Exists(root))
+                {
+                    Report(progress, 90, "Installing Fyodor");
+                    CheckPath(root);
+                    Directory.Move(stage, root);
+                }
+                else
+                {
+                    // Commit the marker last. Revert completed operations in reverse
+                    // order if any file is locked, changed or inaccessible.
+                    Directory.CreateDirectory(At(backup, "backend/companions"));
+                    freshInPlace = previous == null;
+                    if (!remove) Directory.CreateDirectory(At(root, "backend/companions"));
+                    var names = new List<string>(Files) { Marker };
+                    int index = 0;
+                    foreach (string item in names)
+                    {
+                        string name = item;
+                        Report(progress, (remove ? 0 : 70) + (++index * (remove ? 98 : 28) / names.Count),
+                            (remove ? "Removing " : "Installing ") + Path.GetFileName(name));
+                        string target = At(root, name), saved = At(backup, name);
+                        if (name == Marker)
+                            Require(oldMarker == (File.Exists(target) ? HashFile(target) : null),
+                                "The installation changed during setup. Please try again.");
+                        if (File.Exists(target))
+                        {
+                            if (remove && name == Remover && String.Equals(target, typeof(Package).Assembly.Location,
+                                StringComparison.OrdinalIgnoreCase)) continue;
+                            bool owned = previous != null && (name == Marker || HashFile(target) == previous[name]);
+                            if (!owned && remove) continue;
+                            Require(owned, "A local file would be overwritten: " + target);
+                            if (remove) File.Move(target, saved);
+                            else File.Replace(At(stage, name), target, saved);
+                            rollback.Push(delegate {
+                                CheckPath(saved);
+                                CheckPath(target);
+                                if (remove) File.Move(saved, target);
+                                else File.Replace(saved, target, null);
+                            });
+                        }
+                        else if (!remove)
+                        {
+                            File.Move(At(stage, name), target);
+                            rollback.Push(delegate { CheckPath(target); File.Move(target, At(stage, name)); });
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                while (rollback.Count != 0)
+                {
+                    try { rollback.Pop()(); }
+                    catch { keepBackup = true; }
+                }
+                if (keepBackup) throw new IOException("Rollback was incomplete. Recovery files are in " + backup);
+                if (freshInPlace) Clean(root, false, true);
+                throw;
+            }
+            finally
+            {
+                Clean(stage, true);
+                if (!keepBackup) Clean(backup, true);
+            }
+            if (remove) Clean(root, false);
+            Report(progress, 100, remove ? "Fyodor removed" : "Fyodor installed");
+        }
+    }
+}

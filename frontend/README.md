@@ -29,7 +29,7 @@ the [removable adapter documentation](../CUDA/cutlass/README.md).
 
 ## Installers
 
-`npm run desktop:build` produces formats supported by the current host: NSIS/MSI on Windows, DMG/app on macOS, and AppImage/deb/rpm on Linux. Build on each target platform with its matching C executable.
+On Windows, `npm run desktop:build` builds the desktop executable with Tauri bundling disabled. The [custom Windows installer](../scripts/installer/README.md) packages the complete portable distribution for one user. It includes the desktop, terminal, CLI and trainer. Build on each target platform with its matching C executable. macOS and Linux use the native Tauri bundle formats for those platforms.
 
 On Windows, the backend and trainer are supervised child processes with `CREATE_NO_WINDOW`; they do not open separate console windows. Launch the desktop with `--verbose` or `FYODOR_VERBOSE=1` to capture detailed backend diagnostics in the Logs view. The child readiness line and authentication token are consumed internally. Closing the desktop requests a safe training stop, waits for checkpoint/model saving, then shuts down the inference sidecar. A failed training save keeps the window open with the error log.
 
