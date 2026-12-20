@@ -26,6 +26,12 @@ option(NYA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(NYA_ENABLE_IPO "Enable checked interprocedural optimization" OFF)
 option(NYA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
+if(APPLE)
+    # Strict POSIX mode otherwise hides the Darwin types and file locks used
+    # by SQLite and the macOS system headers included by our native tools.
+    add_compile_definitions(_DARWIN_C_SOURCE=1)
+endif()
+
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
 endif()
