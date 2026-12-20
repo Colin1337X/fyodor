@@ -7,6 +7,7 @@
 /* Target attributes keep advanced instructions out of baseline code. Unsupported
    compilers/architectures return NULL and retain the portable scalar kernels. */
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#include <cpuid.h>
 #include <immintrin.h>
 static float cpu_half(const unsigned char *p)
 {
@@ -89,7 +90,10 @@ nya_cpu_dot_function nya_cpu_select_dot(const char **name)
     if (selection && !strcmp(selection, "scalar")) return NULL;
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
     __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("f16c")) {
+    /* Apple Clang does not consistently accept "f16c" as a builtin feature.
+       Keep the OS-aware AVX2 check and query the F16C hardware bit directly. */
+    unsigned int eax, ebx, ecx, edx;
+    if (__builtin_cpu_supports("avx2") && __get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & (1u << 29))) {
         if ((!selection || !strcmp(selection, "avx512")) && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw")) {
             *name = "avx512"; return cpu_avx512;
         }
