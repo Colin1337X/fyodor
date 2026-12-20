@@ -16,6 +16,7 @@ import {contextWorkspace,contextIdentity} from './context-workspace.js';
 import {appearanceControls,syncAppearanceColors} from './appearance-controls.js';
 import {icon, navigationMarkup,navigationGroups} from './icons.js';
 import {installSwitcher} from './switcher.js';
+import {installAdvancedOptions,openFunctionAtlas} from './function-atlas.js';
 import {switcherItems} from './switcher-data.js';
 import {installModelInspector} from './model-inspector.js';
 import {messageBody} from './message.js';
@@ -113,6 +114,7 @@ installSwitcher({button:document.querySelector('#open-switcher'),api:backend,get
     else if(item.kind==='action'){
       if(item.id==='new-chat'){newChat();render();}
       else if(item.id==='settings')openSettings();
+      else if(item.id==='atlas')openFunctionAtlas();
       else if(item.id==='jobs')jobs.show();
       else if(item.id==='memory')inspectMemory();
       else if(item.id==='load')void load();
@@ -335,6 +337,7 @@ function openSettings(){
   const a=window.fyodorAppearance.get(),d=document.querySelector('#settings');
   connectionSettings(d,s,profiles,backend,render);
   d.querySelector('.settings-grid').insertAdjacentHTML('afterend',`<section class="settings-section"><h3>Appearance</h3><div class="theme-grid">${window.fyodorAppearance.themes.map(t=>`<button type="button" data-theme-choice="${t}" aria-pressed="${a.theme===t}">${window.fyodorAppearance.label(t)}</button>`).join('')}</div><label class="check"><input id="compact-density" type="checkbox" ${a.compact?'checked':''}>Compact spacing</label><p class="fine-print">Appearance changes apply immediately and persist on this device. <a href="/theme-licenses.txt" target="_blank" rel="noopener">Theme licenses</a></p>${appearanceControls(a)}</section>`);
+  installAdvancedOptions(d);
   syncAppearanceColors(a);
   d.showModal();
   d.scrollTop=0;

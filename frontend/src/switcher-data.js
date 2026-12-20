@@ -82,6 +82,13 @@ export function switcherItems(groups, chats) {
     },
     {
       kind: "action",
+      id: "atlas",
+      label: "Function atlas",
+      detail: "Advanced options",
+      keywords: "codebase graph functions language external dependencies visualization",
+    },
+    {
+      kind: "action",
       id: "sidebar",
       label: "Toggle sidebar",
       detail: "Navigation",

@@ -2,6 +2,12 @@
 
 The frontend is pure vanilla HTML, CSS, and JavaScript. Tauri 2 only supplies the cross-platform window, native file picker, installers, and C sidecar supervision. Inference requests travel directly from the webview to the authenticated loopback HTTP API.
 
+## Function atlas
+
+Open **Settings → Advanced options → Function atlas** or search for **Function atlas** in the quick switcher. Closing the graph takes you back to the same workspace and preserves unsaved settings. The app loads the bundled graph on demand, even when no model or source checkout is available.
+
+The [checkout watcher](../scripts/function_atlas/README.md) updates an open graph when source files change. A desktop build outside the repository can follow a checkout using the absolute path in `FYODOR_ATLAS_ROOT`. The Vite development server provides updates only to a local, same-origin browser tab.
+
 ## Development
 
 ```sh

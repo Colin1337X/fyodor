@@ -1,6 +1,7 @@
 // A single stroke system keeps controls legible at small sizes. All paths are
 // static application data; no model output is ever treated as SVG markup.
 const paths = {
+  atlas: '<circle cx="5" cy="6" r="3"/><circle cx="19" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8 6h8M6.5 8.6l4 6.8m7-6.8-4 6.8"/>',
   workflows: '<rect x="3" y="3" width="6" height="6" rx="2"/><rect x="15" y="15" width="6" height="6" rx="2"/><path d="M9 6h9v9M6 9v9h9"/>',
   agents: '<rect x="4" y="7" width="16" height="14" rx="4"/><path d="M12 3v4M8 12h.01M16 12h.01M8 17h8M1 12h3m16 0h3"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',

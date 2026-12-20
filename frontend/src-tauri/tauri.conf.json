@@ -6,7 +6,7 @@
   "build": {"beforeDevCommand":"npm run dev","devUrl":"http://localhost:5173","beforeBuildCommand":"npm run build","frontendDist":"../dist"},
   "app": {
     "windows": [{"title":"Fyodor","width":1280,"height":800,"minWidth":720,"minHeight":560,"center":true}],
-    "security": {"csp":"default-src 'self'; connect-src http://127.0.0.1:* https: http:; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' asset: data:"}
+    "security": {"csp":"default-src 'self'; connect-src http://127.0.0.1:* https: http:; style-src 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; font-src 'self'; img-src 'self' asset: data:"}
   },
   "bundle": {
     "active": true,

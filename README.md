@@ -10,6 +10,8 @@ The backend is written in C, with CPU execution and an optional Vulkan provider.
 
 See [backend/README.md](backend/README.md) for the architecture, supported models, CPU/Vulkan builds, API, configuration, ownership rules, tests, and current limitations.
 
+Open **Settings → Advanced options → Function atlas** in Fyodor to explore the codebase by language, follow callers and callees, and inspect dependencies. The [atlas guide](scripts/function_atlas/README.md) covers live updates and the standalone HTML report.
+
 [Native Fyodor](backend/training/README.md) powers desktop and command-line training. Run `fyodor train --capabilities` to check CPU and CUDA availability. Train a small decoder from scratch or adapt a supported GGUF with continued pretraining, SFT, DPO or LoRA.
 
 [Native QLoRA](backend/training/QLORA.md) trains a standalone GGUF adapter over a frozen quantized base on CUDA. Set separate GPU and host budgets for packed weights. Use a native `.ckpt` checkpoint to resume training.

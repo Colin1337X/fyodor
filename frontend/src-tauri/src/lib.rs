@@ -10,6 +10,8 @@ use std::{
 };
 use tauri::{Manager, RunEvent};
 
+mod atlas;
+
 type Logs = Arc<Mutex<VecDeque<String>>>;
 
 // A GUI-owned sidecar still uses stdin/stdout pipes, but never creates a second
@@ -929,6 +931,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            atlas::atlas_update,
             backend_connection,
             launch_companion,
             runtime_logs,
