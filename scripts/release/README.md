@@ -1,0 +1,44 @@
+# Fyodor for Linux and macOS
+
+Choose a file from [GitHub Releases](https://github.com/Colin1337X/fyodor/releases/latest). Run `uname -m` in a terminal if you are unsure which CPU you have.
+
+| System | Download |
+| --- | --- |
+| Ubuntu 24.04 on x86_64 | `linux-x64.deb` |
+| Ubuntu 24.04 on aarch64 | `linux-arm64.deb` |
+| Linux with compatible system libraries | `linux-x64.tar.gz` or `linux-arm64.tar.gz` |
+| Apple silicon Mac | `macos-arm64.dmg` |
+| Intel Mac | `macos-x64.dmg` |
+| Command line and terminal UI | The matching `-tools.tar.gz` for your OS and CPU |
+
+The desktop includes its own backend and trainer. Both the desktop and the tools use CPU inference and training. Bring your own model weights. The optional agent and Neutrino integrations need Node.js 22 or later. Neutrino, llama.cpp and GPU runtimes are separate.
+
+## Linux
+
+On Ubuntu, install the downloaded Debian package with `sudo apt install ./Fyodor-0.3.0-linux-x64.deb`, substituting your filename. Open Fyodor from the applications menu or run `fyodor-desktop`.
+
+For a local install without a package manager, extract the desktop tarball and run `./bin/fyodor-desktop` inside the extracted folder. Keep `bin` and `lib` together. The archive uses the host GTK 3 and WebKitGTK 4.1 libraries. The binaries are built on Ubuntu 24.04 and may require newer libraries than older distributions provide.
+
+## macOS
+
+Use macOS 14 or later. Open the disk image, drag Fyodor to Applications and eject the image. The application and tools are ad-hoc signed. They have no Apple Developer ID signature or notarization, so Gatekeeper may prevent opening a downloaded copy.
+
+## Terminal tools
+
+Extract the tools archive. Open a terminal in its top-level directory and keep the executables and `companions` folder together.
+
+```sh
+./fyodor doctor
+./fyodor train --capabilities
+./fyodor tui
+```
+
+The doctor lists optional llama.cpp components as missing unless you install them separately. You can use the native trainer and terminal workspace without them.
+
+## Rebuilding the release
+
+Run [Linux and macOS packages](../../.github/workflows/release-unix.yml) from the Actions tab on the revision you want to package. Choose both platforms or limit the run to one OS. Each job builds on its target architecture and uploads an artifact for review. The workflow has read-only repository access and does not publish automatically.
+
+The workflow tests the extracted command-line archive by training and loading a tiny model and exercising the agent. It also checks the packaged trainer and authenticated local API. Linux jobs start the desktop with a virtual display and check which backend it launches. Mac jobs mount the finished image and verify signatures and CPU architecture.
+
+When publishing, include the build revision and checksums for all downloadable packages. The [Windows setup program](../installer/README.md) has its own build process.
