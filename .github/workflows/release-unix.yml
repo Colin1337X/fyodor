@@ -62,6 +62,10 @@ jobs:
             -DNYA_ENABLE_MLX=OFF -DNYA_ENABLE_ROCM=OFF -DNYA_ENABLE_VULKAN=OFF
           cmake --build build-cpu --parallel 3 --target \
             fyodor fyodor-tui fyodor-bench fyodor-plan fyodor-backend fyodor-train
+      - name: Build the portable Taffy companion
+        run: |
+          node integration/llama/build_taffy.mjs --output build-cpu/taffy --jobs 3 --portable
+          echo "FYODOR_TAFFY_DIR=$GITHUB_WORKSPACE/build-cpu/taffy" >> "$GITHUB_ENV"
       - name: Package and exercise command-line tools
         run: bash scripts/release/package-tools.sh
       - name: Stage desktop resources in the clean runner checkout

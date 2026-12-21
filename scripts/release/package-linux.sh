@@ -12,7 +12,7 @@ work=$(mktemp -d)
 stage="$work/stage"
 dpkg-deb --raw-extract "${packages[0]}" "$stage"
 backend="$stage/usr/lib/Fyodor/backend"
-chmod 755 "$backend"/fyodor-{backend,train}
+chmod 755 "$backend"/fyodor-{backend,train} "$backend/taffy/libtaffy.so"
 dpkg-deb --build --root-owner-group "$stage" "dist/$ASSET.deb"
 test "$(dpkg-deb -f "dist/$ASSET.deb" Architecture)" = "$deb_arch"
 test "$(dpkg-deb -f "dist/$ASSET.deb" Version)" = "$RELEASE_VERSION"

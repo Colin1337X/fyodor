@@ -2,10 +2,14 @@ package ai.fyodor.remote;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -36,6 +40,7 @@ import org.json.JSONObject;
 
 /** Native WSS chat client. Credentials are never placed in preferences or saved view state. */
 public final class MainActivity extends Activity implements RemoteClient.Listener {
+    private static final String RELEASES = "https://github.com/Colin1337X/fyodor/releases/latest";
     private static final int BG = 0xfff3f7fc, INK = 0xff172b46, MUTED = 0xff536783;
     private static final int BLUE = 0xff216acc, PALE = 0xffe6effd, WHITE = 0xffffffff;
     private static final int GREEN = 0xff1b7550, RED = 0xffb3313e, LINE = 0xffd4deec;
@@ -202,6 +207,7 @@ public final class MainActivity extends Activity implements RemoteClient.Listene
         status = text(error == null ? "" : error, 14, RED, false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(panel, status, 12);
+        add(panel, action("Get updates on GitHub", false, this::openReleases), 12);
     }
 
     private void connect() {
@@ -441,6 +447,27 @@ public final class MainActivity extends Activity implements RemoteClient.Listene
             }).show();
     }
 
+    private void openReleases() {
+        // This browser request has no access to the gateway token or chat state.
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES));
+        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            new AlertDialog.Builder(this).setTitle("Open this address in a browser")
+                .setMessage(RELEASES).setPositiveButton("OK", null).show();
+        }
+    }
+
+    private String updateLabel() {
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return "Get updates on GitHub · Installed " + version;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return "Get updates on GitHub";
+        }
+    }
+
     private void openMenu() {
         PopupMenu popup = new PopupMenu(this, menu);
         popup.getMenu().add("Refresh models").setEnabled(chatId == null && listId == null)
@@ -465,6 +492,9 @@ public final class MainActivity extends Activity implements RemoteClient.Listene
                     conversations.clear(); chat = new JSONArray(); prefs.edit().remove(endpoint).apply(); render();
                 }).show();
             return true;
+        });
+        popup.getMenu().add(updateLabel()).setOnMenuItemClickListener(item -> {
+            openReleases(); return true;
         });
         popup.getMenu().add("Disconnect").setOnMenuItemClickListener(item -> {
             remote.close(); onDisconnect(null); return true;

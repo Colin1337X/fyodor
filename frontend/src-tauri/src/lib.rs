@@ -11,6 +11,7 @@ use std::{
 use tauri::{Manager, RunEvent};
 
 mod atlas;
+mod updates;
 
 type Logs = Arc<Mutex<VecDeque<String>>>;
 
@@ -933,6 +934,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             atlas::atlas_update,
+            updates::check_release,
+            updates::download_release,
             backend_connection,
             launch_companion,
             runtime_logs,

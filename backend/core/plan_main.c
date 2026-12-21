@@ -1,4 +1,5 @@
 #include "placement.h"
+#include "companion.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,8 +10,8 @@
 static int run(int argc, char **argv)
 {
     char result[6144], error[512];
-    if (argc < 2 || argc > 4 || (argc == 4 && strcmp(argv[3],"llama-fyodor") && !nya_compute_backend_known(argv[3]))) {
-        fputs("Usage: fyodor-plan MODEL.gguf [POSITIONS [cpu|cuda|vulkan|rocm|mlx|llama-fyodor]]\n",stderr);
+    if (argc < 2 || argc > 4 || (argc == 4 && !nya_companion_engine(argv[3]) && !nya_compute_backend_known(argv[3]))) {
+        fputs("Usage: fyodor-plan MODEL.gguf [POSITIONS [cpu|cuda|vulkan|rocm|mlx|taffy]]\n",stderr);
         return 2;
     }
     unsigned long capacity = 0;

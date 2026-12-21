@@ -1,4 +1,5 @@
 #include "placement.h"
+#include "companion.h"
 #include "fyodor_decode.h"
 #include "file.h"
 #include "format.h"
@@ -401,9 +402,9 @@ static const char *split_issue(const placement *p)
     if (!p->device.total || p->device.available > p->device.total)
         return "FYODOR_SPLIT requires live VRAM from a single visible, unmapped CUDA device.";
     if (p->device.required > p->device.available)
-        return "Insufficient VRAM for the selected llama-fyodor split, FP16 KV and reserve.";
+        return "Insufficient VRAM for the selected Taffy split, FP16 KV and reserve.";
     if (p->host.required > p->host.available)
-        return "Insufficient RAM for the selected llama-fyodor split, FP16 KV and reserve.";
+        return "Insufficient RAM for the selected Taffy split, FP16 KV and reserve.";
     return NULL;
 }
 
@@ -550,7 +551,7 @@ int nya_plan_json_request(const char *path, uint32_t n, const char *compute,
         snprintf(error,error_capacity,"FFN offloading requires a native CPU target.");
         return -1;
     }
-    int companion = !strcmp(compute,"llama-fyodor");
+    int companion = nya_companion_engine(compute);
     if (companion) compute = "cpu";
     int fallback = !nya_compute_backend_compiled(compute);
     if (fallback) compute = "cpu";
@@ -646,7 +647,7 @@ int nya_plan_json_request(const char *path, uint32_t n, const char *compute,
         "\"tensors\":%" PRIu64 ",\"q4_k_bytes\":%" PRIu64 ",\"q6_k_bytes\":%" PRIu64
         ",\"q5_0_bytes\":%" PRIu64 ",\"ram_working_set_bytes\":%" PRIu64
         ",\"ram\":%s,\"vram\":%s,\"supported\":%s,\"fit\":%s,\"reason\":\"%s%s\"}",
-        companion?"llama-fyodor":"nya",p.gpu_layers?"cuda":compute,policy,info.architecture,name,quant,c?c->context_length:0,n,
+        companion?NYA_TAFFY_ENGINE:"nya",p.gpu_layers?"cuda":compute,policy,info.architecture,name,quant,c?c->context_length:0,n,
         p.local,p.global,c?c->sliding_window:0,p.page,companion?"f16":kv,
         size,p.weights,p.allocated,p.active,p.host.scratch+p.device.scratch,c?c->tokenizer.vocabulary_size:0,
         info.tensor_count,p.types[12],p.types[14],p.types[6],p.host.required-p.inactive_experts,host,device,supported?"true":"false",fit,

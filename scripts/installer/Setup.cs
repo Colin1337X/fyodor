@@ -181,7 +181,7 @@ namespace FyodorSetup
                 (binary ? "" : "   ·   Compiling requires additional temporary disk space.");
             Find<TextBlock>("Requirements").Text = binary ?
                 "Use the included Windows x64 binaries. No compiler or dependency downloads are required. Supports CPU and compatible NVIDIA GPUs." :
-                "Requires CMake 3.25+, MinGW-w64, Node.js 22.12+, npm, Rust MSVC, VS 2022 C++ Build Tools and the Windows SDK. Setup downloads build dependencies. " +
+                "Requires CMake 3.25+, Git, MinGW-w64 C/C++, Node.js 22.12+, npm, Rust MSVC, VS 2022 C++ Build Tools and the Windows SDK. Setup downloads build dependencies. " +
                 (genericBuild.IsChecked == true ? "Uses generic CPU settings. " : "Tunes for this CPU. ") +
                 "Without CUDA 13 headers, the build is CPU-only.";
         }

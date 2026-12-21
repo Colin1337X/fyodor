@@ -196,12 +196,15 @@ test('busy controls lock settings and companion mode excludes native options whi
     assert.match(deploymentMarkup(s),/data-encoder-load disabled/);
   }
   const s=state({kv_type:'q4_0',draft_model_id:'33',gpu_ffn_layers:'12'});
-  s.engine='llama-fyodor';
-  assert.deepEqual(inferenceOptions(s),{});
-  assert.deepEqual(placementOptions(s),{});
-  assert.equal(inferenceFields(s),'');
-  assert.doesNotMatch(deploymentMarkup(s),/data-load-draft/);
-  assert.match(deploymentMarkup(s),/data-encoder-load/);
+  for (const engine of ['taffy','llama-fyodor']) {
+    s.engine=engine;
+    assert.deepEqual(inferenceOptions(s),{});
+    assert.deepEqual(placementOptions(s),{});
+    assert.equal(inferenceFields(s),'');
+    assert.doesNotMatch(deploymentMarkup(s),/data-load-draft/);
+    assert.match(deploymentMarkup(s),/Taffy uses greedy decoding/);
+    assert.match(deploymentMarkup(s),/data-encoder-load/);
+  }
 });
 
 test('decode receipt belongs to its target and memory inspector separates measured KV and draft metrics',()=>{

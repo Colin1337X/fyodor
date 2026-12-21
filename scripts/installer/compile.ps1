@@ -119,6 +119,9 @@ try {
     $make = Get-BuildTool 'mingw32-make.exe' $toolHint
     $gcc = Join-Path (Split-Path -Parent $make) 'gcc.exe'
     if (![IO.File]::Exists($gcc)) { $gcc = Get-BuildTool 'gcc.exe' $toolHint }
+    $gxx = Join-Path (Split-Path -Parent $gcc) 'g++.exe'
+    if (![IO.File]::Exists($gxx)) { throw 'Install MinGW-w64 with g++ to compile Taffy.' }
+    $null = Get-BuildTool 'git.exe' 'Install Git for Windows to build Taffy.'
     $machine = & $gcc -dumpmachine
     if ($LASTEXITCODE -or $machine -notmatch '^x86_64-.*mingw32$') { throw $toolHint }
     $cmake = Get-BuildTool 'cmake.exe' 'Install CMake 3.25 or newer and add it to PATH.'
@@ -190,6 +193,24 @@ try {
     Invoke-BuildTool $cmake $options 'CMake configuration failed. Check the MinGW and SDK paths.'
     Invoke-BuildTool $cmake (@('--build', $native, '--parallel', '2', '--target') + $names) 'Native compilation failed. Check the compiler diagnostics and available disk space.'
 
+    Write-SetupStep 'Building Taffy from the pinned llama.cpp revision'
+    $env:FYODOR_TAFFY_DIR = "$native\taffy"
+    $previousPath = $env:Path
+    $previousCC = $env:CC
+    $previousCXX = $env:CXX
+    try {
+        $env:CC = $gcc
+        $env:CXX = $gxx
+        $env:Path = "$(Split-Path -Parent $gcc);$env:Path"
+        $argsTaffy = @("$root\integration\llama\build_taffy.mjs", '--output', $env:FYODOR_TAFFY_DIR, '--jobs', '3')
+        if (!$flags) { $argsTaffy += '--portable' }
+        Invoke-BuildTool $node $argsTaffy 'Taffy build failed. Check Git, MinGW C++ and access to codeload.github.com.'
+    } finally {
+        $env:Path = $previousPath
+        $env:CC = $previousCC
+        $env:CXX = $previousCXX
+    }
+    Assert-X64Executable "$native\taffy\taffy.dll"
     Write-SetupStep 'Verifying the native executables and testing the backend and trainer'
     foreach ($name in $names) { Assert-X64Executable "$native\$name.exe" }
     Invoke-BuildTool $node @("$root\scripts\release\smoke-backend.mjs", $native) 'The newly compiled backend or trainer failed its smoke test.'
@@ -232,10 +253,11 @@ try {
         throw "The desktop executable does not match Fyodor $version. Clear FYODOR_BUILD_CACHE and retry."
     }
 
-    Write-SetupStep 'Staging the seven locally built executables'
+    Write-SetupStep 'Staging the desktop, native tools and Taffy'
     # Setup owns this disposable folder. A failure causes the entire stage
     # to be discarded before it can touch an installed copy or its manifest.
     foreach ($name in $names) { [IO.File]::Copy("$native\$name.exe", "$stage\backend\$name.exe", $true) }
+    [IO.File]::Copy("$native\taffy\taffy.dll", "$stage\backend\taffy\taffy.dll", $true)
     [IO.File]::Copy($desktop, "$stage\fyodor-desktop.exe", $true)
 } catch {
     $detail = $_.Exception.Message -replace '[\r\n]+',' '

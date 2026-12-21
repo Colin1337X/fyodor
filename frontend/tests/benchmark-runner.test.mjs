@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {trialEvidence, runTrials, percentile, comparisonIssue, importEvidence, matrixMarkup} from '../src/benchmark-runner.js';
-import {parseBenchmark} from '../src/benchmark.js';
+import {benchmarkMarkup,parseBenchmark} from '../src/benchmark.js';
+import {taffyStatus} from '../src/engines.js';
 
 const response = {text:'private',tokens:16,prompt_tokens:4,metrics:{
   engine:'nya',compute:'cpu',execution:'cpu-paged',page_size:32,kv_type:'f32',
@@ -33,7 +34,23 @@ test('benchmark runs sequential requests, validates structured choices and retai
   assert.equal(results.length,2);
   assert.equal(results[0].delivery_gaps_ms.length,1);
   await assert.rejects(runTrials(api,{...config,engine:'llama-fyodor'},signal,()=>{},[]),/engine did not/);
-  assert.equal(requests[2].engine,'llama-fyodor');
+  assert.equal(requests[2].engine,'taffy');
+});
+
+test('Taffy benchmarks target the reported backend and preserve raw evidence from older engines',async()=>{
+  const signal=new AbortController().signal;
+  for (const [caps,id] of [[{taffy:true,llama_fyodor:true},'taffy'],[{llama_fyodor:true},'llama-fyodor']]) {
+    const attempts=[];
+    const api={async generate(payload) {
+      assert.equal(payload.engine,id);
+      return {...response,metrics:{...response.metrics,engine:id}};
+    }};
+    await runTrials(api,{...config,engine:'taffy',taffy:taffyStatus(caps)},signal,()=>{},attempts);
+    assert.equal(attempts[0].engine,id);
+    const html=benchmarkMarkup([{engine:id,model:'m.gguf',backend:'cpu',results:[],repetitions:1}]);
+    assert.match(html,/Taffy/);
+    assert.doesNotMatch(html,/llama-fyodor/);
+  }
 });
 
 test('cancelling only the active benchmark aborts subsequent trials',async()=>{

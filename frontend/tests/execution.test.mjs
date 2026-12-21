@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {placementMarkup,placementTarget,planStatus,recentModels} from '../src/placement.js';
 import {redact} from '../src/activity.js';
-import {engineControl} from '../src/workspace.js';
+import {engineControl,workspaceMarkup} from '../src/workspace.js';
+import {engineLabel,restoreEngine,taffyStatus} from '../src/engines.js';
 import {readCompletionStream} from '../src/stream.js';
 
 test('Native streaming requires both terminal frames and preserves usage and actual execution',async()=>{
@@ -44,21 +45,46 @@ test('Logs and exports redact bearer tokens, key fields, launcher readiness and 
   assert.doesNotMatch(redact(text,['secret5']),/secret/);
   assert.equal(redact('10 tokens and no key'),'10 tokens and no key');
 });
-test('Engine selection exposes unavailable companion or CPU requirement and escapes untrusted reasons',()=>{
-  assert.equal(placementTarget({compute:'cpu',engine:'llama-fyodor'}),'llama-fyodor');
+test('Saved local engines migrate to Taffy without selecting the standalone llama.cpp server',()=>{
+  for (const id of ['llama-fyodor','taffy']) {
+    assert.equal(restoreEngine(id),'taffy');
+    assert.equal(engineLabel(id),'Taffy');
+    assert.equal(placementTarget({compute:'cpu',engine:id}),'taffy');
+  }
+  for(const bad of ['llama.cpp','llama-server','llama','<x>',null,{},['taffy']])
+    assert.equal(restoreEngine(bad),'nya');
+  assert.equal(engineLabel('llama.cpp'),'llama.cpp');
+  assert.deepEqual(taffyStatus(),{available:false,split:false,id:'taffy',reason:''});
+  assert.deepEqual(taffyStatus({llama_fyodor:true,llama_fyodor_split:true}),
+    {available:true,split:true,id:'llama-fyodor',reason:''});
+  assert.deepEqual(taffyStatus({llama_fyodor:true,taffy:false,taffy_error:'unavailable',taffy_split:true}),
+    {available:false,split:false,id:'taffy',reason:'unavailable'});
+  assert.equal(taffyStatus({taffy:'false',llama_fyodor:true}).available,false);
+  assert.equal(taffyStatus({llama_fyodor:false,llama_fyodor_error:'llama-fyodor offline'}).reason,'Taffy offline');
+});
+test('Engine selection exposes unavailable Taffy or CPU requirement and escapes untrusted reasons',()=>{
   assert.equal(placementTarget({compute:'cpu',engine:'nya'}),'cpu');
   assert.equal(placementTarget({compute:'cuda',engine:'nya'}),'cuda');
-  const missing=engineControl({engine:'nya',forkAvailable:false,forkReason:'<script>incompatible'});
-  assert.match(missing,/llama-fyodor"[^>]*disabled/);
+  const missing=engineControl({engine:'nya',taffy:taffyStatus({taffy:false,taffy_error:'<script>incompatible'})});
+  assert.match(missing,/taffy"[^>]*disabled/);
   assert.match(missing,/&lt;script&gt;incompatible/);
-  assert.match(engineControl({forkAvailable:true,selected:1,runtime:{models:[{model_id:1,compute:'cuda'}]}}),/Select CPU/);
-  assert.match(engineControl({engine:'llama-fyodor',forkAvailable:true}),/llama-fyodor" selected/);
-  assert.match(engineControl({engine:'llama-fyodor',forkAvailable:true,forkSplit:true}),/CPU \+ CUDA split/);
+  const taffy=taffyStatus({taffy:true,taffy_split:true});
+  assert.match(engineControl({taffy,selected:1,runtime:{models:[{model_id:1,compute:'cuda'}]}}),/Select CPU/);
+  assert.match(engineControl({engine:'llama-fyodor',taffy}),/taffy" selected/);
+  assert.match(engineControl({engine:'taffy',taffy}),/CPU \+ CUDA split/);
+  // Recover a saved engine even before loading the first model.
+  const empty=workspaceMarkup({engine:'taffy',taffy:taffyStatus(),models:[],chats:[]});
+  assert.match(empty,/value="nya"[^>]*>nya/);
+  assert.match(empty,/value="taffy" selected disabled>Taffy/);
+  assert.doesNotMatch(empty,/llama-fyodor/);
 })
 test('Companion previews identify split policy and separate KV pools',()=>{
   const plan={engine:'llama-fyodor',supported:true,compute:'cuda',gpu_layers:60,split:'host-ffn',
     ubatch:512,ram:{kv:0},vram:{kv:1073741824}};
   assert.match(placementMarkup(plan),/GPU attention · CPU feed-forward/);
+  assert.match(placementMarkup({...plan,engine:'taffy'}),/GPU attention · CPU feed-forward/);
+  assert.match(placementMarkup(plan),/Taffy/);
+  assert.doesNotMatch(placementMarkup(plan),/llama-fyodor/);
   assert.match(placementMarkup(plan),/GPU KV/);
   assert.match(placementMarkup({...plan,gpu_layers:29,split:'29'}),/Last 29 layers on GPU/);
 });

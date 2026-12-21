@@ -12,15 +12,18 @@ async function check(server, model, engine, env) {
     server.request('/api/v1/' + route, { data, origin, status, timeout: 20_000 });
   const request = (route, data) => json(post(route, data));
   const capabilities = await json(server.request('/api/v1/capabilities', { origin }));
+  for (const suffix of ['', '_split', '_error'])
+    assert.equal(capabilities['taffy' + suffix], capabilities['llama_fyodor' + suffix]);
   const model_id = (await request('model/load', { path: model })).model.id;
   const generation = { model_id, prompt: 'The capital of France is', temperature: 0, seed: 42 };
   if (engine === 'incompatible') {
-    assert.equal(capabilities.llama_fyodor, false);
+    assert.equal(capabilities.taffy, false);
+    await text(await post('generate', { ...generation, engine: 'taffy', max_tokens: 2 }, 409));
     await text(await post('generate', { ...generation, engine: 'llama-fyodor', max_tokens: 2 }, 409));
     console.log('Companion unavailable, checking native recovery');
     engine = 'nya';
   }
-  if (engine === 'llama-fyodor') assert.ok(capabilities.llama_fyodor, capabilities.llama_fyodor_error);
+  if (engine !== 'nya') assert.ok(capabilities.taffy, capabilities.taffy_error);
   generation.engine = engine;
   const result = await request('generate', { ...generation, max_tokens: 6 });
   const stream = { ...generation, stream: true, generation_id: 'test-stream' };
@@ -31,8 +34,9 @@ async function check(server, model, engine, env) {
   const final = JSON.parse(events.pop());
   assert.equal(events.map(line => JSON.parse(line).choices[0].delta.content).join(''), result.text);
   assert.equal(final.usage.completion_tokens, result.generated_tokens);
-  assert.equal(final.metrics.engine, engine);
-  assert.equal(result.metrics.engine, engine);
+  const canonical = engine === 'llama-fyodor' ? 'taffy' : engine;
+  assert.equal(final.metrics.engine, canonical);
+  assert.equal(result.metrics.engine, canonical);
   const key = engine === 'nya' ? 'NYA_PAGE_SIZE' : 'FYODOR_LLAMA_PAGE_SIZE';
   if (Number(env[key])) {
     assert.ok(final.metrics.paged_attention_calls > 0);
@@ -75,8 +79,8 @@ async function check(server, model, engine, env) {
 }
 
 const [binary, model, engine = 'nya'] = process.argv.slice(2);
-if (!binary || !model || !['nya', 'llama-fyodor', 'incompatible'].includes(engine) || process.argv.length > 5) {
-  console.log('Usage: node backend/tests/stream_http.mjs BACKEND MODEL [nya|llama-fyodor|incompatible]');
+if (!binary || !model || !['nya', 'taffy', 'llama-fyodor', 'incompatible'].includes(engine) || process.argv.length > 5) {
+  console.log('Usage: node backend/tests/stream_http.mjs BACKEND MODEL [nya|taffy|incompatible]');
   process.exitCode = process.argv.includes('--help') ? 0 : 2;
 } else {
   const env = { ...process.env, NYA_COMPUTE: 'cpu' };

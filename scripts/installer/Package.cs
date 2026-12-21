@@ -11,7 +11,10 @@ namespace FyodorSetup
     internal static class Package
     {
         const string Marker = ".fyodor-install.manifest";
-        const string Header = "Fyodor installation v2";
+        const string Header = "Fyodor installation v3";
+        const string PreviousHeader = "Fyodor installation v2";
+        const string Taffy = "backend/taffy/taffy.dll";
+        const string TaffyLicense = "backend/taffy/LICENSE.txt";
         const string LegacyHeader = "Fyodor installation v1";
         const string FontNotice = "backend/font-licenses.txt";
         const string Remover = "Uninstall.exe";
@@ -27,7 +30,7 @@ namespace FyodorSetup
             "backend/nvrtc-builtins64_131.dll", "backend/nvrtc64_130_0.dll", "backend/theme-licenses.txt", FontNotice,
             "fyodor-desktop.exe", "LICENSE.txt", "README.txt", "Start-Fyodor-CLI.cmd",
             "Start-Fyodor-Companion.cmd", "Start-Fyodor-TUI.cmd", "Start-Fyodor.cmd",
-            "THIRD-PARTY-NOTICES.txt", Remover
+            "THIRD-PARTY-NOTICES.txt", Taffy, TaffyLicense, Remover
         };
 
         static void Require(bool ok, string message)
@@ -95,15 +98,18 @@ namespace FyodorSetup
             const string invalid = "The Fyodor installation manifest is damaged or incompatible.";
             Require(new FileInfo(marker).Length <= 16384, invalid);
             string[] lines = File.ReadAllLines(marker);
-            // v1 owned exactly the same files except the new typeface notice.
-            bool legacy = lines.Length == Files.Length && lines[0] == LegacyHeader;
-            Require(legacy || (lines.Length == Files.Length + 1 && lines[0] == Header), invalid);
+            // v1 predates the font notice. Neither v1 nor v2 owned Taffy.
+            bool legacy = lines.Length == Files.Length - 2 && lines[0] == LegacyHeader;
+            bool previous = lines.Length == Files.Length - 1 && lines[0] == PreviousHeader;
+            Require(legacy || previous || (lines.Length == Files.Length + 1 && lines[0] == Header), invalid);
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 1; i < lines.Length; ++i)
             {
                 string[] pair = lines[i].Split('\t');
                 Require(pair.Length == 2 && Array.IndexOf(Files, pair[1]) >= 0
-                    && (!legacy || pair[1] != FontNotice) && !result.ContainsKey(pair[1]) && pair[0].Length == 64, invalid);
+                    && (!legacy || pair[1] != FontNotice)
+                    && (!(legacy || previous) || (pair[1] != Taffy && pair[1] != TaffyLicense))
+                    && !result.ContainsKey(pair[1]) && pair[0].Length == 64, invalid);
                 foreach (char c in pair[0]) Require(Uri.IsHexDigit(c), invalid);
                 result.Add(pair[1], pair[0]);
             }
@@ -137,7 +143,7 @@ namespace FyodorSetup
             }
         }
 
-        // Source compilation can replace only the desktop and six tools. Never
+        // Source compilation can replace the desktop, six tools and Taffy. Never
         // move an extra build artifact into a new installation with the folder.
         static void CheckSourceOutput(string stage, Dictionary<string, string> payload)
         {
@@ -148,12 +154,13 @@ namespace FyodorSetup
                 string file = At(stage, name);
                 expected.Add(file);
                 Require(new FileInfo(file).Length > 0, "Empty build output " + name);
-                if (!name.EndsWith(".exe", StringComparison.Ordinal))
+                if (name != Taffy && !name.EndsWith(".exe", StringComparison.Ordinal))
                     Require(HashFile(file) == payload[name], "The build modified " + name);
             }
             expected.Add(At(stage, "backend"));
             expected.Add(At(stage, "backend/companions"));
-            foreach (string dir in new[] { stage, At(stage, "backend"), At(stage, "backend/companions") })
+            expected.Add(At(stage, "backend/taffy"));
+            foreach (string dir in new[] { stage, At(stage, "backend"), At(stage, "backend/companions"), At(stage, "backend/taffy") })
                 foreach (string path in Directory.GetFileSystemEntries(dir))
                     Require(expected.Remove(path), invalid);
             Require(expected.Count == 0, invalid);
@@ -163,6 +170,7 @@ namespace FyodorSetup
         {
             Report(progress, 2, "Verifying package");
             Directory.CreateDirectory(At(stage, "backend/companions"));
+            Directory.CreateDirectory(At(stage, "backend/taffy"));
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var payload = new Dictionary<string, string>(StringComparer.Ordinal);
             using (Stream data = Resource("Fyodor.zip"))
@@ -184,7 +192,7 @@ namespace FyodorSetup
                             && (type == 0 || type == 0x8000 || type == 0x4000),
                             "Invalid or duplicate entry in the package.");
                         string name = path.Substring(prefix.Length);
-                        if (name == "" || name == "backend/" || name == "backend/companions/")
+                        if (name == "" || name == "backend/" || name == "backend/companions/" || name == "backend/taffy/")
                         {
                             Require(entry.Length == 0, "Invalid package directory.");
                             continue;
@@ -196,7 +204,7 @@ namespace FyodorSetup
                         string file = At(stage, name);
                         using (Stream input = entry.Open()) Copy(input, file, entry.Length, name);
                         // The final executable hashes are taken after compilation.
-                        payload.Add(name, name.EndsWith(".exe", StringComparison.Ordinal) ? null : HashFile(file));
+                        payload.Add(name, name == Taffy || name.EndsWith(".exe", StringComparison.Ordinal) ? null : HashFile(file));
                         Report(progress, 5 + (buildMode == 0 ? 65 : 35) * payload.Count / Files.Length, "Extracting " + entry.Name);
                     }
                 }
@@ -226,7 +234,7 @@ namespace FyodorSetup
                     foreach (string name in Files) File.Delete(At(root, name));
                     File.Delete(At(root, Marker));
                 }
-                foreach (string name in new string[] { "backend/companions", "backend", "" })
+                foreach (string name in new string[] { "backend/companions", "backend/taffy", "backend", "" })
                 {
                     if (keepRoot && name == "") break;
                     string dir = name == "" ? Root(root) : At(root, name);
@@ -283,8 +291,21 @@ namespace FyodorSetup
                     // Commit the marker last. Revert completed operations in reverse
                     // order if any file is locked, changed or inaccessible.
                     Directory.CreateDirectory(At(backup, "backend/companions"));
+                    Directory.CreateDirectory(At(backup, "backend/taffy"));
                     freshInPlace = previous == null;
-                    if (!remove) Directory.CreateDirectory(At(root, "backend/companions"));
+                    if (!remove)
+                    {
+                        Directory.CreateDirectory(At(root, "backend/companions"));
+                        string taffy = At(root, "backend/taffy");
+                        if (!Directory.Exists(taffy))
+                        {
+                            Directory.CreateDirectory(taffy);
+                            rollback.Push(delegate {
+                                CheckPath(taffy);
+                                if (Directory.GetFileSystemEntries(taffy).Length == 0) Directory.Delete(taffy);
+                            });
+                        }
+                    }
                     var names = new List<string>(Files) { Marker };
                     int index = 0;
                     int start = remove ? 0 : buildMode == 0 ? 70 : 86;

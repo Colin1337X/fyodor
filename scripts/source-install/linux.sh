@@ -45,6 +45,8 @@ fy_platform_bundle() {
   install -m 755 "$CARGO_TARGET_DIR/release/fyodor-desktop" "$desktop"
   install -m 755 "$resources/fyodor-backend" "$resources/fyodor-train" "$backend/"
   install -m 644 "$resources/companions/"*.mjs "$backend/companions/"
+  cp -R "$resources/taffy" "$backend/"
+  chmod 755 "$backend/taffy/libtaffy.so"
   install -m 644 "$source/LICENSE" "$source/frontend/public/theme-licenses.txt" \
     "$source/frontend/public/font-licenses.txt" "$backend/"
   install -m 644 "$source/frontend/src-tauri/icons/128x128@2x.png" "$stage/$icon"

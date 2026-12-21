@@ -7,6 +7,7 @@ import logoUrl from '../app-icon.svg?url';
 import './clay.css';
 import './execution.css';
 import {previewModel,recentModels} from './placement.js';
+import {engineLabel,restoreEngine,taffyStatus} from './engines.js';
 import {installJobs,redact} from './activity.js';
 import './benchmark.css';
 import {benchmarkView, getBenchmarkJob, importEvidence as parseBenchmark} from './benchmark-runner.js';
@@ -21,6 +22,8 @@ import {appearanceControls,syncAppearanceColors} from './appearance-controls.js'
 import {icon, navigationMarkup,navigationGroups} from './icons.js';
 import {installSwitcher} from './switcher.js';
 import {installAdvancedOptions,openFunctionAtlas} from './function-atlas.js';
+import {installUpdates} from './updates.js';
+import {version as desktopVersion} from '../package.json' with {type:'json'};
 import {switcherItems} from './switcher-data.js';
 import {installModelInspector} from './model-inspector.js';
 import {messageBody} from './message.js';
@@ -63,7 +66,7 @@ function restoreSettings(defaults, value){
 }
 const {profiles,active:activeProvider}=restoreProviders(persisted);
 const s={
-  view:persisted.view||"workspace",engine:"nya",health:null,runtime:null,baseUrl:"",actionBusy:false,models:[],selected:persisted.selected||null,
+  view:persisted.view||"workspace",engine:restoreEngine(persisted.engine),taffy:taffyStatus(),health:null,runtime:null,baseUrl:"",actionBusy:false,models:[],selected:persisted.selected||null,
   recents:recentModels(persisted.recents),hideHistory:persisted.hideHistory===true,
   chats:persisted.chats||[],active:persisted.active||null,params:restoreSettings(defaults,persisted.params),
   provider:activeProvider,
@@ -81,7 +84,7 @@ const id=()=>crypto.randomUUID?.()||Date.now()+Math.random()+"";
 const mid=m=>m.id??m.model_id;
 const mname=m=>m.name||m.path?.split(/[\\/]/).pop()||`model ${mid(m)}`;
 const root=document.querySelector("#app");
-function save(){try{localStorage.setItem("fyodor-state",JSON.stringify({view:s.view,recents:s.recents,hideHistory:s.hideHistory,selected:s.selected,chats:s.chats,active:s.active,params:s.params,...savedProviders(s.provider,profiles),agent:s.agent,training:s.training}))}catch{toast("Session storage is full; export chats to keep a copy.","error")}}
+function save(){try{localStorage.setItem("fyodor-state",JSON.stringify({view:s.view,engine:s.engine,recents:s.recents,hideHistory:s.hideHistory,selected:s.selected,chats:s.chats,active:s.active,params:s.params,...savedProviders(s.provider,profiles),agent:s.agent,training:s.training}))}catch{toast("Session storage is full; export chats to keep a copy.","error")}}
 const sanitize=text=>redact(text,[profiles.openai.apiKey,profiles[LLAMA].apiKey,ui.localToken]);
 function log(message,source="ui"){message=sanitize(message);s.appLogs.push(`[${new Date().toLocaleTimeString()}] [${source}] ${message}`);if(s.appLogs.length>400)s.appLogs.shift()}
 function toast(text,kind=""){const node=document.querySelector("#toast");if(!node)return;node.textContent=text;node.className="show "+kind;clearTimeout(toast.timer);toast.timer=setTimeout(()=>node.className="",2600)}
@@ -143,14 +146,14 @@ function syncHeader(){
   document.querySelector("#view-title").textContent=meta[s.view][0];document.querySelector("#view-meta").textContent=meta[s.view][1];
   document.querySelector("#global-model").innerHTML=modelOptions();
   const server=s.provider.type===LLAMA;
-  document.querySelector("#provider-pill").textContent=server?'llama.cpp':s.provider.type==="local"?s.engine.toUpperCase():"OpenAI API";
+  document.querySelector("#provider-pill").textContent=server?'llama.cpp':s.provider.type==="local"?(s.engine==='taffy'?'Taffy':'NYA'):"OpenAI API";
   const endpointView=s.provider.type!=='local'&&['chat','playground','tavern'].includes(s.view);
   document.querySelector('#footer-engine').textContent=endpointView ? (server?'llama.cpp · local server':'OpenAI-compatible endpoint') :
-    !s.health?'disconnected':s.engine==='nya'?'nya · C runtime':'llama-fyodor';
+    !s.health?'disconnected':s.engine==='nya'?'nya · C runtime':'Taffy';
   document.querySelector(".stage>header .load-model").hidden=s.provider.type!=="local"||s.view==='workspace'||s.view==='models';
   document.querySelectorAll('.rail [data-view]').forEach(n=>n.setAttribute('aria-current',n.dataset.view===s.view?'page':'false'));
   const activeRuntime=s.runtime?.models?.find(m=>m.model_id===s.selected);
-  const activeDevice=activeRuntime && s.engine==='llama-fyodor' && s.forkAvailable && s.forkSplit
+  const activeDevice=activeRuntime && s.engine==='taffy' && s.taffy.split
     ?'CPU + CUDA':activeRuntime?.compute?.toUpperCase()||'no active compute';
   const activity=s.busy?' · generating':s.actionBusy?' · loading':s.trainStatus.running?' · training':'';
   document.querySelector('#footer-stat').textContent=endpointView ? (s.provider.model?'Endpoint model selected':'Choose a model in Settings')+activity :
@@ -222,7 +225,7 @@ function chatView(){
     const n=document.createElement('div');n.className='error-banner';n.textContent=ui.error;viewRoot.querySelector('.message-list').append(n);
   }
   const composer=viewRoot.querySelector('.composer');
-  composer.insertAdjacentHTML('beforeend',`<details class="generation-controls"><summary>Generation settings · ${local?esc(s.engine):server?'llama.cpp':'Endpoint'}</summary>${local?engineControl(s)+inferenceFields(s):''}<div class="config-grid">${[['temperature','Temperature',0,5,.01],['top_p','Top P',.01,1,.01],['top_k','Top K',0,1000000,1],['max_tokens','Max tokens',1,4096,1]].map(([key,label,min,max,step])=>`<label>${label}<input data-param="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(s.params[key])}"></label>`).join('')}</div></details>`);
+  composer.insertAdjacentHTML('beforeend',`<details class="generation-controls"><summary>Generation settings · ${local?esc(engineLabel(s.engine)):server?'llama.cpp':'Endpoint'}</summary>${local?engineControl(s)+inferenceFields(s):''}<div class="config-grid">${[['temperature','Temperature',0,5,.01],['top_p','Top P',.01,1,.01],['top_k','Top K',0,1000000,1],['max_tokens','Max tokens',1,4096,1]].map(([key,label,min,max,step])=>`<label>${label}<input data-param="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(s.params[key])}"></label>`).join('')}</div></details>`);
   if(active)viewRoot.querySelector('#typing').textContent=ui.request.partial||'Generating response…';
   const list=viewRoot.querySelector('.message-list');
   list.scrollTop=top??list.scrollHeight;
@@ -344,12 +347,13 @@ function openSettings(){
   connectionSettings(d,s,profiles,backend,render);
   d.querySelector('.settings-grid').insertAdjacentHTML('afterend',`<section class="settings-section"><h3>Appearance</h3><div class="theme-grid">${window.fyodorAppearance.themes.map(t=>`<button type="button" data-theme-choice="${t}" aria-pressed="${a.theme===t}">${window.fyodorAppearance.label(t)}</button>`).join('')}</div><label class="check"><input id="compact-density" type="checkbox" ${a.compact?'checked':''}>Compact spacing</label><p class="fine-print">Appearance changes apply immediately and persist on this device. <a href="/theme-licenses.txt" target="_blank" rel="noopener">Theme licenses</a> · <a href="/font-licenses.txt" target="_blank" rel="noopener">Font licenses</a></p>${appearanceControls(a)}</section>`);
   installAdvancedOptions(d);
+  installUpdates(d,desktopVersion);
   syncAppearanceColors(a);
   d.showModal();
   d.scrollTop=0;
 }
 function paintRanges(){
-  if(s.provider.type==='local'&&s.engine==='llama-fyodor'){
+  if(s.provider.type==='local'&&s.engine==='taffy'){
     viewRoot.querySelectorAll('[data-param=temperature],[data-param=top_p],[data-param=top_k],[data-param=draft_model_id],[data-param=speculative_tokens],[data-preset]').forEach(n=>n.disabled=true);
   }
   document.querySelectorAll('input[type="range"]').forEach(n=>{n.style.setProperty("--pct",(n.value-n.min)/(n.max-n.min)*100+"%")})}
@@ -363,9 +367,8 @@ async function refresh(){
     s.encoder=caps?.embeddings ? (await backend.encoder().catch(()=>null))?.model : null;
     s.nativeStreaming=caps?.native_streaming===true;
     s.nativeCancel=caps?.native_cancel===true;
-    s.forkAvailable=caps?.llama_fyodor===true;
-    s.forkSplit=caps?.llama_fyodor_split===true;
-    s.forkReason=typeof caps?.llama_fyodor_error==='string'?sanitize(caps.llama_fyodor_error):'';
+    s.taffy=taffyStatus(caps);
+    s.taffy.reason=sanitize(s.taffy.reason);
     s.health=h;s.models=m.models||[];s.runtime=r;s.baseUrl=c.baseUrl;
     for(const model of s.models) if(model.generation_error)model.generation_error=sanitize(model.generation_error);
     if(!s.models.some(m=>mid(m)===s.selected&&m.generation_supported))s.selected=s.models.find(m=>m.generation_supported)?.id||null;
@@ -373,7 +376,7 @@ async function refresh(){
     document.body.classList.add("connected");document.querySelector("#engine-state").textContent="engine online";
     document.querySelector("#footer-engine").textContent="nya · C runtime";document.querySelector("#footer-stat").textContent=s.models.length+" models";
   } catch(error) {
-    s.health=null;s.runtime=null;s.nativeStreaming=false;s.nativeCancel=false;s.forkAvailable=false;s.forkReason='Local engine offline.';s.models=[];s.selected=null;s.encoder=null;document.body.classList.remove("connected");
+    s.health=null;s.runtime=null;s.nativeStreaming=false;s.nativeCancel=false;s.taffy={...taffyStatus(),reason:'Local engine offline.'};s.models=[];s.selected=null;s.encoder=null;document.body.classList.remove("connected");
     document.querySelector("#engine-state").textContent="engine offline";document.querySelector("#footer-engine").textContent="disconnected";log(error.message,"engine");
   }
   render();
@@ -448,7 +451,7 @@ async function tavernGeneration(messages,settings,onUpdate){
 }
 
 function memoryPreview(settings){
-  previewModel({...settings,api:backend,forkAvailable:s.forkAvailable,
+  previewModel({...settings,api:backend,taffy:s.taffy,
     getOptions:()=>placementOptions(s),
     onDisableFfn:s.engine==='nya'&&s.params.gpu_ffn_layers!=='0'?()=>{
       s.params.gpu_ffn_layers='0';
@@ -459,7 +462,7 @@ function memoryPreview(settings){
 function inspectMemory(){
   const model=s.models.find(m=>mid(m)===s.selected);
   if(!model?.path){toast('Choose a local model to inspect memory.');return;}
-  const compute=s.engine==='llama-fyodor'?s.engine:s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute;
+  const compute=s.engine==='taffy'?s.engine:s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute;
   try {
     memoryPreview({path:model.path,current:true,compute,usage:ui.usage?.get(model.id)});
   } catch(error) {toast(sanitize(error.message),'error');}
@@ -470,7 +473,7 @@ async function load(recent){
     const path=recent||(window.__TAURI_INTERNALS__?await chooseModel():window.prompt("Local model path (for example D:/Models/model.gguf)")?.trim());
     if(!path)return;
     if(/\.gguf$/i.test(path))memoryPreview({path,onLoad:()=>registerModel(path),
-      compute:s.engine==='llama-fyodor'?s.engine:undefined});
+      compute:s.engine==='taffy'?s.engine:undefined});
     else await registerModel(path);
   } catch(error){toast(sanitize(error.message),'error');}
 }
@@ -527,11 +530,11 @@ async function agentCompletion(messages){
 async function localCompletion(prompt,onUpdate,params=s.params){
   if(!s.models.find(m=>mid(m)===s.selected)?.generation_supported)throw new Error("Select a local text model first");
   const payload={model_id:s.selected,prompt,...generationOptions(params)};
-  if(s.engine==='llama-fyodor'){
-    if(!s.forkAvailable)throw Error(s.forkReason||'Companion unavailable. Choose nya in Models.');
+  if(s.engine==='taffy'){
+    if(!s.taffy.available)throw Error(s.taffy.reason||'Taffy unavailable. Choose nya in Models.');
     if(s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute!=='cpu')
-      throw Error('Select CPU as the base provider in Models. The companion manages its own GPU placement.');
-    Object.assign(payload,{engine:s.engine,temperature:0,top_p:1,top_k:1});
+      throw Error('Select CPU as the base provider in Models. Taffy manages its own GPU placement.');
+    Object.assign(payload,{engine:s.taffy.id,temperature:0,top_p:1,top_k:1});
   }else Object.assign(payload,inferenceOptions(s));
   if(!s.nativeStreaming){
     if(s.params.localStop.trim())throw Error('This engine cannot apply your saved stop sequences. Clear them in Playground or connect an updated backend.');
@@ -806,7 +809,7 @@ document.addEventListener("change",event=>{
   if(event.target.matches('[data-engine]')){
     const engine=event.target.value;
     if(s.busy||s.actionBusy||getBenchmarkJob().running){event.target.value=s.engine;toast('Wait for the current job to finish.');return;}
-    if(engine==='nya'||(engine==='llama-fyodor'&&s.forkAvailable))s.engine=engine;
+    if(engine==='nya'||(engine==='taffy'&&s.taffy.available))s.engine=engine;
     render();
     const controls=document.querySelector('.generation-controls');
     if(controls)controls.open=true;

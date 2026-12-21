@@ -1,4 +1,5 @@
 import {escapeHtml as esc} from './message.js';
+import {engineLabel,isTaffy} from './engines.js';
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const format = n => count(n) ? n.toLocaleString() : '—';
@@ -45,7 +46,7 @@ function measured(usage,limit) {
     values.push(['Sequence / model limit',format(usage.prompt+usage.output)+' / '+format(limit)]);
   if(usage.stop) values.push(['Stop reason',usage.stop]);
   if (m) {
-    values.push(['Engine',m.engine],['Execution',m.execution],['KV precision',m.kv_type],['Host KV',bytes(m.host_kv_bytes)],
+    values.push(['Engine',engineLabel(m.engine)],['Execution',m.execution],['KV precision',m.kv_type],['Host KV',bytes(m.host_kv_bytes)],
       ['Device KV',bytes(m.device_kv_bytes)],['Device weights',bytes(m.device_weights_bytes)],['Device scratch',bytes(m.device_scratch_bytes)]);
     if (Number.isFinite(m.ttft_ms)) values.push(['First token',m.ttft_ms.toFixed(1)+' ms']);
     if (Number.isFinite(m.tokens_per_second)) values.push(['Decode',m.tokens_per_second.toFixed(2)+' tok/s']);
@@ -62,14 +63,14 @@ export function placementMarkup(plan, baseline, usage) {
     return `<dl class="plan-fields"><div><dt>Architecture</dt><dd>${esc(plan.architecture||'Unknown')}</dd></div>
       <div><dt>GGUF file</dt><dd>${bytes(plan.file_bytes)}</dd></div></dl><p class="fine-print">No allocation estimate is available for this architecture.</p>`;
   const fields = [
-    ['Engine', plan.engine], ['Provider', plan.compute?.toUpperCase()],
+    ['Engine', engineLabel(plan.engine)], ['Provider', plan.compute?.toUpperCase()],
     ['Architecture', plan.architecture], ['Quantization', plan.quantization],
     ['GGUF file', bytes(plan.file_bytes)], ['KV precision', plan.kv_type?.toUpperCase()],
     ['Context limit', format(plan.context_limit)], ['Planned tokens', format(plan.context_length)],
     ['Active KV payload', bytes(plan.active_kv_bytes)], ['Allocated KV', bytes(plan.kv_bytes)],
     ['Global layers', format(plan.global_layers)], ['Sliding layers', format(plan.local_layers)],
   ];
-  if (plan.engine==='llama-fyodor' && count(plan.gpu_layers) && plan.gpu_layers>0) {
+  if (isTaffy(plan.engine) && count(plan.gpu_layers) && plan.gpu_layers>0) {
     fields[1]=['Provider','CPU + CUDA'];
     fields.push(['Placement',plan.split==='host-ffn'?'GPU attention · CPU feed-forward':`Last ${format(plan.gpu_layers)} layers on GPU`],
       ['GPU KV',bytes(plan.vram?.kv)],['CPU KV',bytes(plan.ram?.kv)],['Microbatch',format(plan.ubatch)]);
@@ -106,10 +107,10 @@ export function recentModels(paths) {
 }
 
 export function placementTarget(plan) {
-  return plan.engine==='llama-fyodor'?'llama-fyodor':plan.compute;
+  return isTaffy(plan.engine)?'taffy':plan.compute;
 }
 
-export function previewModel({api, path, current, usage, compute, forkAvailable, onLoad, getOptions=()=>({}), onDisableFfn}) {
+export function previewModel({api, path, current, usage, compute, taffy, onLoad, getOptions=()=>({}), onDisableFfn}) {
   const dialog = document.createElement('dialog');
   dialog.id='placement';
   dialog.setAttribute('aria-labelledby','plan-title');
@@ -120,7 +121,7 @@ export function previewModel({api, path, current, usage, compute, forkAvailable,
       ${current ? '<p class="fine-print">Fit estimates apply to a fresh load. Free memory already reflects loaded models.</p>' : ''}
       <p class="fine-print">Adjust provider and token capacity for a what-if estimate. Each run uses its prompt length plus the requested output limit.</p>
       <form id="plan-options" hidden>
-        <label>Engine and provider<select name="provider"><option value="cpu">nya · CPU</option><option value="cuda">nya · CUDA</option>${forkAvailable?'<option value="llama-fyodor">llama-fyodor</option>':''}</select></label>
+        <label>Engine and provider<select name="provider"><option value="cpu">nya · CPU</option><option value="cuda">nya · CUDA</option>${taffy?.available?'<option value="taffy">Taffy</option>':''}</select></label>
         <label>Context tokens<input name="tokens" type="number" required min="1" step="1" max="4294967295"></label>
         <button>Preview</button><button type="reset">Reset</button>
       </form>
@@ -182,7 +183,8 @@ export function previewModel({api, path, current, usage, compute, forkAvailable,
       // explicit zero also disables an environment split for this first plan.
       const options=getOptions();
       const initial=!selected && options.gpu_ffn_layers===0 ? {gpu_ffn_layers:0} : {};
-      const request=compute=>api.plan({path,compute,context_length:context,...(compute==='cpu'?options:initial)},controller.signal);
+      const request=target=>api.plan({path,compute:isTaffy(target)?taffy?.id||'taffy':target,
+        context_length:context,...(target==='cpu'?options:initial)},controller.signal);
       let plan=await request(selected);
       if (!dialog.open || controller.signal.aborted) return;
       if (!selected && plan.supported && placementTarget(plan)==='cpu' && Object.keys(options).length)
@@ -192,8 +194,8 @@ export function previewModel({api, path, current, usage, compute, forkAvailable,
         throw Error('The backend returned an invalid memory plan.');
       result=plan;
       const target=placementTarget(plan);
-      if (selected==='llama-fyodor' && target!==selected)
-        throw Error('The companion estimate is unavailable. Switch to nya in Models for a native estimate.');
+      if (isTaffy(selected) && target!=='taffy')
+        throw Error('The Taffy estimate is unavailable. Switch to nya in Models for a native estimate.');
       if (!baseline && plan.context_length && plan.compute) {
         baseline=plan;
         if (![...provider.options].some(option=>option.value===target)) provider.add(new Option(target.toUpperCase(),target));

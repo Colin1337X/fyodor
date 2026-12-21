@@ -10,18 +10,18 @@ Choose a file from [GitHub Releases](https://github.com/Colin1337X/fyodor/releas
 | Apple silicon Mac | `macos-arm64.dmg` |
 | Intel Mac | `macos-x64.dmg` |
 | Command line and terminal UI | The matching `-tools.tar.gz` for your OS and CPU |
-| Build locally on Linux, x86_64 or aarch64 | `Fyodor-0.4.1-linux-source-installer.sh` |
-| Build locally on macOS, Intel or Apple silicon | `Fyodor-0.4.1-macos-source-installer.zip` |
+| Build locally on Linux, x86_64 or aarch64 | `Fyodor-0.4.2-linux-source-installer.sh` |
+| Build locally on macOS, Intel or Apple silicon | `Fyodor-0.4.2-macos-source-installer.zip` |
 
 The [source installer guide](../source-install/README.md) covers build dependencies, CPU detection, tools-only installs and restoring a previous version. Each source installer compiles on the destination computer.
 
-The desktop includes its own backend and trainer. Both the desktop and the tools use CPU inference and training. Bring your own model weights. The optional agent and Neutrino integrations need Node.js 22 or later. Neutrino, llama.cpp and GPU runtimes are separate.
+The desktop includes its own backend and trainer. Both the desktop and the tools use CPU inference and training. Bring your own model weights. The optional agent and Neutrino integrations need Node.js 22 or later. Taffy, the patched llama.cpp CPU engine, is included. Neutrino, standalone upstream llama.cpp tools and GPU runtimes are separate.
 
 In **Models**, select a KV cache format and optionally pair a compatible draft or Gemma 4 MTP assistant with the main model. Load Nomic Embed v2 MoE Q8_0 as a separate text encoder. The [Tavern guide](../../docs/TAVERN.md) covers roleplay, card exchange and offline fonts. The [remote gateway](../remote/README.md) is distributed separately.
 
 ## Linux
 
-On Ubuntu, install the downloaded Debian package with `sudo apt install ./Fyodor-0.4.1-linux-x64.deb`, substituting your filename. Open Fyodor from the applications menu or run `fyodor-desktop`.
+On Ubuntu, install the downloaded Debian package with `sudo apt install ./Fyodor-0.4.2-linux-x64.deb`, substituting your filename. Open Fyodor from the applications menu or run `fyodor-desktop`.
 
 For a local install without a package manager, extract the desktop tarball and run `./bin/fyodor-desktop` inside the extracted folder. Keep `bin` and `lib` together. The archive uses the host GTK 3 and WebKitGTK 4.1 libraries. The binaries are built on Ubuntu 24.04 and may require newer libraries than older distributions provide.
 
@@ -39,7 +39,7 @@ Extract the tools archive. Open a terminal in its top-level directory and keep t
 ./fyodor tui
 ```
 
-The doctor lists optional llama.cpp components as missing unless you install them separately. You can use the native trainer and terminal workspace without them.
+Run `fyodor doctor` to check Taffy. The standalone llama.cpp server and chat tools remain optional. You can use the native trainer and terminal workspace without them.
 
 ## Rebuilding the release
 

@@ -86,7 +86,7 @@ export function payload(method, path, body) {
 // diagnostic, local filename, token, socket address or arbitrary HTTP header.
 const publicKeys = new Set((
   'ok version status engine_version uptime_seconds native_streaming native_stop_sequences embeddings ' +
-  'llama_fyodor llama_fyodor_split kv_types models model id file_size format format_version ' +
+  'taffy taffy_split llama_fyodor llama_fyodor_split kv_types models model id file_size format format_version ' +
   'tensor_count metadata_count architecture inference_supported generation_supported draft_supported ' +
   'capabilities compiled cpu cuda vulkan rocm mlx limits request_bytes output_bytes generation_tokens ' +
   'model_id compute context_length embedding_length layers attention_heads kv_heads vocabulary_size ' +

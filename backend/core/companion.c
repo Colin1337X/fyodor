@@ -11,6 +11,12 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <limits.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 static const char *configured_split(void)
@@ -19,36 +25,75 @@ static const char *configured_split(void)
     return value && *value && strcmp(value,"0") ? value : NULL;
 }
 
+/* Only resolve the bundled module beside the running executable. Never
+   search the working directory, PATH or the loader's default library list.
+   A bad explicit override must fail visibly, without trying another engine. */
+static void *open_taffy(const char **error)
+{
+    const char *bad_path = "Set FYODOR_TAFFY_LIBRARY to an absolute path to a trusted Taffy library.";
+    *error = "The bundled Taffy engine could not load. Repair Fyodor or set FYODOR_TAFFY_LIBRARY and restart.";
+#ifdef _WIN32
+    wchar_t wide[32768];
+    DWORD n = GetEnvironmentVariableW(L"FYODOR_TAFFY_LIBRARY", wide, 32768);
+    if (!n) n = GetEnvironmentVariableW(L"FYODOR_LLAMA_LIBRARY", wide, 32768);
+    if (!n) {
+        n = GetModuleFileNameW(NULL, wide, 32768);
+        if (!n || n >= 32768) return NULL;
+        wchar_t *leaf = wcsrchr(wide, L'\\');
+        if (!leaf || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, NYA_TAFFY_MODULE, -1,
+                                          leaf+1, (int)(32768 - (leaf+1-wide)))) return NULL;
+        n = (DWORD)wcslen(wide);
+    } else {
+        if (n < 3 || n >= 32768 || wide[1] != L':' || (wide[2] != L'\\' && wide[2] != L'/')) {
+            *error = bad_path;
+            return NULL;
+        }
+        *error = "The configured Taffy library or one of its dependencies could not load.";
+    }
+    for (DWORD i = 0; i < n; ++i) if (wide[i] == L'/') wide[i] = L'\\';
+    return (void *)LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+    const char *path = getenv("FYODOR_TAFFY_LIBRARY");
+    if (!path || !*path) path = getenv("FYODOR_LLAMA_LIBRARY");
+    if (path && *path) {
+        if (*path != '/') {
+            *error = bad_path;
+            return NULL;
+        }
+        *error = "The configured Taffy library or one of its dependencies could not load.";
+        return nya_vendor_open(path, NULL);
+    }
+    char file[PATH_MAX];
+#ifdef __APPLE__
+    char executable[PATH_MAX];
+    uint32_t size = sizeof(executable);
+    if (_NSGetExecutablePath(executable, &size) || !realpath(executable, file)) return NULL;
+#else
+    ssize_t n = readlink("/proc/self/exe", file, sizeof(file));
+    if (n <= 0 || (size_t)n >= sizeof(file)) return NULL;
+    file[n] = '\0';
+#endif
+    char *leaf = strrchr(file, '/');
+    if (*file != '/' || !leaf || (size_t)(leaf+1-file) + sizeof(NYA_TAFFY_MODULE) > sizeof(file)) return NULL;
+    memcpy(leaf+1, NYA_TAFFY_MODULE, sizeof(NYA_TAFFY_MODULE));
+    return nya_vendor_open(file, NULL);
+#endif
+}
+
 void nya_companion_open(nya_companion *c)
 {
     memset(c, 0, sizeof(*c));
-    c->error = "Set FYODOR_LLAMA_LIBRARY to the absolute path of the trusted Fyodor fork library and restart.";
-#ifdef _WIN32
-    wchar_t wide[32768];
-    char path[3 * 32768];
-    DWORD n = GetEnvironmentVariableW(L"FYODOR_LLAMA_LIBRARY", wide, 32768);
-    if (n < 3 || n >= 32768 || wide[1] != L':' || (wide[2] != L'\\' && wide[2] != L'/')) return;
-    /* LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR requires native path separators. */
-    for (DWORD i = 0; i < n; ++i) if (wide[i] == L'/') wide[i] = L'\\';
-    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, path, sizeof(path), NULL, NULL)) return;
-#else
-    const char *path = getenv("FYODOR_LLAMA_LIBRARY");
-    if (!path || *path != '/') return;
-#endif
-    c->library = nya_vendor_open(path, NULL);
-    if (!c->library) {
-        c->error = "The configured fork library or one of its dependencies could not be loaded.";
-        return;
-    }
+    c->library = open_taffy(&c->error);
+    if (!c->library) return;
     fy_companion_query query = NULL;
-    const char *reason = "Incompatible companion. Build the Fyodor fork with LLAMA_FYODOR_DECODE and CPU support.";
+    const char *reason = "Incompatible Taffy library. Install the matching Taffy build with CPU support.";
     if (!nya_vendor_symbol(c->library, "llama_fyodor_companion_v1", &query, sizeof(query))) {
         const fy_companion_api *api = query();
         if (api && api->struct_size == sizeof(*api) && api->abi == FY_COMPANION_ABI &&
             api->decode_abi == fy_decode_abi() && (api->capabilities & FY_COMPANION_GREEDY_CPU_F16) &&
             api->start && api->shutdown && api->run) {
             if (configured_split() && !(api->capabilities & FY_COMPANION_SPLIT_F16)) {
-                reason = "FYODOR_SPLIT requires a split-capable CUDA companion. Unset it for CPU execution.";
+                reason = "FYODOR_SPLIT requires a CUDA build of Taffy. Unset it for CPU execution.";
             } else if (!api->start()) {
                 c->api = api;
                 c->error = NULL;
@@ -97,12 +142,12 @@ static int32_t companion_sample(void *user, float *logits, uint32_t vocabulary, 
 static const char *companion_error(int32_t status)
 {
     switch (status) {
-        case FY_COMPANION_INVALID: return "Invalid companion settings. Select page size 0, 16, 32 or 64.";
-        case FY_COMPANION_MODEL: return "The fork could not load this GGUF or its vocabulary or context differs.";
-        case FY_COMPANION_CONTEXT: return "The fork could not allocate or validate the requested context.";
-        case FY_COMPANION_NO_DISPATCH: return "The requested fork attention kernel did not run. Check the model and page size.";
-        case FY_COMPANION_ABORT: return "Companion generation was interrupted or output validation failed.";
-        default: return "Companion inference failed.";
+        case FY_COMPANION_INVALID: return "Invalid Taffy settings. Select page size 0, 16, 32 or 64.";
+        case FY_COMPANION_MODEL: return "Taffy could not load this GGUF or its vocabulary or context differs.";
+        case FY_COMPANION_CONTEXT: return "Taffy could not allocate or validate the requested context.";
+        case FY_COMPANION_NO_DISPATCH: return "The requested Taffy attention kernel did not run. Check the model and page size.";
+        case FY_COMPANION_ABORT: return "Taffy generation was interrupted or output validation failed.";
+        default: return "Taffy inference failed.";
     }
 }
 
@@ -121,13 +166,13 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
     const char *policy = configured_split();
     int split = policy != NULL, host_ffn = split && !strcmp(policy,"host-ffn");
     if (split && (!companion->api || !(companion->api->capabilities & FY_COMPANION_SPLIT_F16))) {
-        snprintf(error, capacity, "FYODOR_SPLIT requires a split-capable CUDA companion.");
+        snprintf(error, capacity, "FYODOR_SPLIT requires a CUDA build of Taffy.");
         return -1;
     }
     if (!companion->api || !c || !model->generation_supported || strcmp(nya_compute_name(c->compute), "cpu") ||
         r->temperature != 0 || r->draft_model || r->soft_token_spans || !r->max_tokens ||
         !r->max_output_bytes || r->max_output_bytes == SIZE_MAX || nya_llm_output_init(&d.output, r->stream)) {
-        snprintf(error, capacity, "The fork requires a CPU-loaded text model, greedy sampling, FP16 KV and no draft.");
+        snprintf(error, capacity, "Taffy requires a CPU-loaded text model, greedy sampling, FP16 KV and no draft.");
         return -1;
     }
     uint64_t size;
@@ -147,7 +192,7 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
     d.previous = prompt[count - 1];
     out->text = malloc(r->max_output_bytes + 1);
     if (!out->text) {
-        snprintf(error, capacity, "Companion output allocation failed.");
+        snprintf(error, capacity, "Taffy output allocation failed.");
         goto failed;
     }
     out->text[0] = '\0';
@@ -166,7 +211,7 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
         (result.base.abi != FY_COMPANION_ABI || result.base.struct_size != sizeof(result) ||
          result.base.page_size || result.base.paged_heads || !result.device_weights_bytes ||
          !result.device_kv_bytes || result.device_kv_bytes > result.base.kv_bytes)))) {
-        snprintf(error, capacity, "The fork did not confirm CUDA split weights and FP16 KV placement.");
+        snprintf(error, capacity, "Taffy did not confirm CUDA split weights and FP16 KV placement.");
         goto failed;
     }
     if (status || !out->generated_tokens || (out->stop_reason == NYA_GENERATION_STOP_LENGTH &&
@@ -181,7 +226,7 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
     free(prompt);
     out->target_steps = count + out->generated_tokens - 1;
     nya_generation_metrics *m = &out->metrics;
-    m->engine = "llama-fyodor";
+    m->engine = NYA_TAFFY_ENGINE;
     m->compute = split ? "cuda" : "cpu";
     m->execution = split ? (host_ffn ? "cuda-attn-cpu-ffn" : "cpu-cuda-layers") :
         result.base.paged_heads ? "cpu-paged" : out->generated_tokens > 1 ? "cpu-standard" : "prefill-only";

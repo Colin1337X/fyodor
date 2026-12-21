@@ -57,7 +57,7 @@ check_arch() {
 }
 
 # Sign inside out. Resources and their signatures must be final before signing the app.
-for name in fyodor-backend fyodor-train; do
+for name in fyodor-backend fyodor-train taffy/libtaffy.dylib; do
   file="$backend/$name"
   chmod 755 "$file"
   check_arch "$file"
@@ -86,7 +86,7 @@ executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Conten
 [[ -n "$executable" && "$executable" != */* ]] || fail "Invalid CFBundleExecutable."
 check_arch "$app/Contents/MacOS/$executable"
 codesign --verify --deep --strict "$app"
-for name in fyodor-backend fyodor-train; do
+for name in fyodor-backend fyodor-train taffy/libtaffy.dylib; do
   check_arch "$backend/$name"
   codesign --verify --strict "$backend/$name"
 done

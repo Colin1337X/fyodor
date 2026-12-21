@@ -6,9 +6,13 @@ A desktop AI workspace with an independent native model backend.
 
 The [Linux and macOS source installers](scripts/source-install/README.md) check your CPU and compile Fyodor locally. Choose the full desktop or just the command-line tools. Use `--check` to preview the build settings.
 
+**Taffy** is the bundled CPU build of Fyodor’s patched llama.cpp engine. Select it in Models or use `fyodor chat --engine taffy --model model.gguf --prompt "Hello"`. The native engine remains the default in the desktop. Existing `llama-fyodor` requests still work. See [Taffy builds](integration/llama/README.md) for the pinned revision and CUDA overrides.
+
+Open **Settings → Updates → Check for updates** to find the latest desktop release. Fyodor checks GitHub on request, selects the package for this installation and verifies the download before showing its location. [Update instructions](docs/UPDATES.md) cover regular, portable and source installations.
+
 The [four-model llama.cpp comparison](docs/FOUR_MODEL_PARITY.md) covers the 31B model, MTP, image projector and Nomic embeddings running together at 65,536 input tokens. It checks output parity and speed against upstream separately from the 30 tok/s goal.
 
-See the [31B CPU/CUDA split and 64K measurements](docs/SPLIT_64K.md) for the optional llama-fyodor engine, Windows launch instructions and reproducible hardware benchmark.
+See the [31B CPU/CUDA split and 64K measurements](docs/SPLIT_64K.md) for the optional CUDA build of Taffy, Windows launch instructions and reproducible hardware benchmark.
 
 The backend is written in C, with CPU execution and an optional Vulkan provider. Both compile without a CUDA directory or toolkit. Tauri can launch the backend while the frontend communicates directly over authenticated local HTTP.
 

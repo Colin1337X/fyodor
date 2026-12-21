@@ -2,6 +2,22 @@
 
 [Revision manifest](manifest.json) · [Local fork patch](fyodor.patch) · [Execution log](../../docs/DECODE_EXECUTION.md)
 
+## Bundled Taffy engine
+
+Select **Taffy** for greedy text generation with a CPU-loaded model and FP16 KV. It uses the patched llama.cpp engine and Fyodor’s C attention adapter. The installed backend finds the library in its adjacent `taffy` directory. Taffy is the public name for the former `llama-fyodor` engine. The C entry point `llama_fyodor_companion_v1` stays unchanged so compatible older builds can still load.
+
+To build just that directory, run this from the Fyodor source root with Node.js 22+, Git, CMake 3.25+, a C17 and C++17 toolchain, and Make or Ninja. Windows uses x64 MinGW-w64 with `gcc.exe`, `g++.exe` and `mingw32-make.exe` on PATH.
+
+```sh
+node integration/llama/build_taffy.mjs --output build/taffy --jobs 2 --portable
+```
+
+The script verifies the [upstream archive](https://codeload.github.com/ggml-org/llama.cpp/tar.gz/0c4e8c850d34eaa7e6db4760ed764a3ade667f28) and the reviewed patch before compiling in a private temporary directory. For offline builds set `FYODOR_TAFFY_ARCHIVE` to a local copy of the archive. Its SHA-256 is `264c8b3ddd9af1faf55fd02141b9df6c9b9fd2a7548faf319a76a83733a8676d`. When updating upstream, review the new archive and update both the manifest and the independent archive pin in `build_taffy.mjs`.
+
+Use `--portable` for redistribution. On x64 it explicitly disables GGML’s default AVX, AVX2 and related compiler settings. Omit the flag for CPU tuning on the current device. The library links GGML and Fyodor decode statically. Keep the generated `LICENSE.txt` with `taffy.dll` on Windows, `libtaffy.so` on Linux or `libtaffy.dylib` on macOS. The bundle is CPU-only. A CUDA split requires a separate compatible build.
+
+## Research and benchmark builds
+
 The [four-model parity test](../../docs/FOUR_MODEL_PARITY.md) builds the same MTP driver against [upstream CUDA libraries](stock/README.md) and the [optimized CPU backend](zen/README.md). The audit checks raw tokens and commit groups before it compares rates.
 
 For CUDA attention with host feed-forward weights or a GPU layer suffix, see the [64K benchmark and desktop instructions](../../docs/SPLIT_64K.md). The split uses FP16 flash attention and a separate CUDA companion build.
@@ -24,11 +40,11 @@ The first command prepares the source pair and writes `integration.json` with C 
 
 To add the native CUDA diagnostic, use the same bootstrap command with `--cuda`. Set `NYA_CUDA_INCLUDE_DIR`, `NYA_NVRTC_INCLUDE_DIR` and `NYA_CUDA_NVRTC_LIBRARY` to the runtime SDK include paths and NVRTC DLL if discovery needs help. Both llama.cpp builds use CPU AVX2, FP16 KV and six threads unless `--threads` overrides the trial count of workers. Both use shared libraries, Release flags and matching compiler options. The control uses upstream code throughout. The fork build defines `LLAMA_FYODOR_DECODE` as the absolute path to `backend/decode`. Only the timed C driver is external to the two trees. The libraries do not require a server.
 
-## Load the optional companion
+## Override the bundled engine for development
 
 ```powershell
 $env:NYA_COMPUTE = 'cpu'
-$env:FYODOR_LLAMA_LIBRARY = 'E:\fyodor-run\fork\bin\libllama.dll'
+$env:FYODOR_TAFFY_LIBRARY = 'E:\fyodor-run\fork\bin\libllama.dll'
 $env:FYODOR_LLAMA_PAGE_SIZE = '32'
 $env:FYODOR_BACKEND_BIN = 'E:/fyodor-run/c23/fyodor-backend.exe'
 $env:FYODOR_TRAIN_BIN = 'E:/fyodor-run/c23/fyodor-train.exe'
@@ -46,7 +62,7 @@ Only select a trusted, absolute library path. Keep its matching GGML libraries a
 4. The upstream CUDA dispatcher in `ggml/src/ggml-cuda/ggml-cuda.cu` has no new custom kernel. Offloaded attention and unsupported layouts use upstream operations. Paged trial verification checks dispatch counters and rejects complete fallback. The companion checks counter progress per decode step. The counter is process-wide and is intended for a single active sequence.
 5. The optional ABI entry point in `src/fyodor-companion.inc` delivers logits to the native callback. The matched trial driver instead uses the same deterministic argmax on all controls.
 
-C++ remains in llama.cpp model builders, GGML CPU scheduling and kernels, graph construction, tokenizer, cache ownership, sampling, the two adapters and upstream accelerated backends. The matched build omits the optional common library, tools, examples and servers. All llama.cpp and GGML code remains subject to its upstream [MIT license](https://github.com/ggml-org/llama.cpp/blob/0c4e8c850d34eaa7e6db4760ed764a3ade667f28/LICENSE). Keep that license and applicable third-party notices with redistributed libraries. The native CPU installer excludes the companion.
+C++ remains in llama.cpp model builders, GGML CPU scheduling and kernels, graph construction, tokenizer, cache ownership, sampling, the two adapters and upstream accelerated backends. The matched build omits the optional common library, tools, examples and servers. All llama.cpp and GGML code remains subject to its upstream [MIT license](https://github.com/ggml-org/llama.cpp/blob/0c4e8c850d34eaa7e6db4760ed764a3ade667f28/LICENSE). Keep that license and applicable third-party notices with redistributed libraries.
 
 ## Refresh upstream
 

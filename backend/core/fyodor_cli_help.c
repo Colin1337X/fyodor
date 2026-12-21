@@ -34,11 +34,14 @@ static const command_help tools[] = {
      "  fyodor train --mode sft --compute cuda --qlora --base model.gguf\n"
      "       --data pairs.tsv --output adapter.gguf --checkpoint run.ckpt"},
     {"chat", "--model MODEL.gguf [--prompt TEXT] [--tokens N]\n"
-             "       [--context N] [--threads N] [--engine llama.cpp]\n"
+             "       [--context N] [--threads N] [--engine taffy|llama.cpp]\n"
              "       [--device cpu|host-ffn] [--raw] [--stats]",
-     "Chat with a local GGUF using the llama.cpp companion.",
+     "Chat with a local GGUF using Taffy or standalone llama.cpp.",
      "Omit --prompt for interactive chat. Use --raw for completion.\n"
-     "  fyodor chat --model model.gguf --prompt \"Explain attention\" --tokens 128"},
+     "Taffy uses four threads and greedy sampling. --device host-ffn needs\n"
+     "a CUDA-capable Taffy library. The separate llama.cpp client remains\n"
+     "the default where installed.\n"
+     "  fyodor chat --engine taffy --model model.gguf --prompt \"Explain attention\" --tokens 128"},
     {"serve", "--model MODEL.gguf [--port N] [--context N] [--device cpu|host-ffn]",
      "Start the optional llama.cpp server on loopback.",
      "  fyodor serve --model model.gguf --port 8080"},
@@ -47,8 +50,8 @@ static const command_help tools[] = {
      "  fyodor inspect model.gguf"},
     {"plan", "MODEL.gguf [POSITIONS [PROVIDER]]",
      "Estimate memory for a context and provider.",
-     "Providers include cpu, cuda, vulkan, rocm, mlx and llama-fyodor.\n"
-     "  fyodor plan model.gguf 65536 llama-fyodor"},
+     "Providers include cpu, cuda, vulkan, rocm, mlx and taffy.\n"
+     "  fyodor plan model.gguf 65536 taffy"},
     {"bench", "-m MODEL [-b PROVIDER] [-p PREFILL] [-n DECODE]\n"
               "       [-r REPEATS] [--warmup N] [--context N] [--json]",
      "Measure native prefill and decode rates.",

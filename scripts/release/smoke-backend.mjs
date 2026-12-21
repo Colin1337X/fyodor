@@ -24,6 +24,10 @@ try {
     NYA_CPU_THREADS: '1',
     CUDA_VISIBLE_DEVICES: '-1',
   };
+  // A configured development fork must never mask a missing bundled library.
+  for (const key of ['FYODOR_TAFFY_LIBRARY','FYODOR_LLAMA_LIBRARY','FYODOR_SPLIT']) delete env[key];
+  const taffy = { win32:'taffy.dll', darwin:'libtaffy.dylib', linux:'libtaffy.so' }[process.platform];
+  for (const file of [taffy,'LICENSE.txt']) accessSync(resolve(process.argv[2], 'taffy', file), constants.R_OK);
   const training = JSON.parse(execFileSync(trainer, ['--capabilities'], {
     cwd, env, encoding: 'utf8', windowsHide: true, timeout: 30_000,
   }));
@@ -45,6 +49,7 @@ try {
     for (const control of ['draft_model_id', 'speculative_tokens', 'embedding_load', 'embedding_unload'])
       assert.ok(capabilities.native_controls?.includes(control), `Missing native control ${control}`);
     assert.equal(capabilities.embeddings, true);
+    assert.equal(capabilities.taffy, true, capabilities.taffy_error || 'Missing bundled Taffy engine');
     const encoder = await json(server.request('/api/v1/embedding', { origin }));
     assert.equal(encoder.ok, true);
     assert.equal(encoder.model, null, 'A fresh release must start with an empty encoder slot');
@@ -61,4 +66,4 @@ try {
 } finally {
   rmSync(cwd, { recursive: true, force: true, maxRetries: 3 });
 }
-console.log('Packaged trainer, CPU backend, cache formats, speculative controls, encoder status and shutdown passed.');
+console.log('Packaged Taffy, trainer, CPU backend, cache formats, speculative controls, encoder status and shutdown passed.');

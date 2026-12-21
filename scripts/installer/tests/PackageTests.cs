@@ -12,7 +12,7 @@ namespace FyodorSetup
         internal static readonly string[] Executables = {
             "fyodor-desktop.exe", "backend/fyodor.exe", "backend/fyodor-tui.exe",
             "backend/fyodor-bench.exe", "backend/fyodor-plan.exe",
-            "backend/fyodor-train.exe", "backend/fyodor-backend.exe"
+            "backend/fyodor-train.exe", "backend/fyodor-backend.exe", "backend/taffy/taffy.dll"
         };
         internal static string Fault;
         internal static int Calls;
@@ -41,7 +41,7 @@ namespace FyodorSetup
     {
         const string Marker = ".fyodor-install.manifest";
         const string Legacy = "0.3.0";
-        const string Previous = BuildInfo.Previous;
+        static readonly string Previous = BuildInfo.Previous;
         const string Current = BuildInfo.Release;
         const string Desktop = "fyodor-desktop.exe";
         const string FontNotice = "backend/font-licenses.txt";
@@ -97,7 +97,10 @@ namespace FyodorSetup
             }
             else
             {
-                Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong manifest");
+                if (version == Previous)
+                    Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong v2 manifest");
+                else
+                    Check(lines.Length == 28 && lines[0] == "Fyodor installation v3", "Wrong v3 manifest");
                 Verify(dir, FontNotice, version + ":" + FontNotice);
             }
             foreach (var line in lines.Skip(1))
@@ -126,16 +129,16 @@ namespace FyodorSetup
             Write(Root, Database, "outside the application");
             Package.Install(App, Progress);
             Check(SourceBuild.Calls == 0, "Prebuilt setup ran the compiler");
-            // Reconstruct 0.3.0's actual inventory before exercising any update.
-            // 0.4.0 already owns the font notice and uses the current v2 format.
-            if (String.Equals(Previous, Legacy))
-            {
-                string manifest = Path.Combine(App, Marker);
-                string[] lines = File.ReadAllLines(manifest).Where(line => !line.EndsWith("\t" + FontNotice)).ToArray();
-                lines[0] = "Fyodor installation v1";
-                File.WriteAllLines(manifest, lines);
-                File.Delete(Path.Combine(App, FontNotice));
-            }
+            // Reconstruct the actual previous manifest without Taffy.
+            string manifest = Path.Combine(App, Marker);
+            string[] lines = File.ReadAllLines(manifest)
+                .Where(line => !line.Contains("\tbackend/taffy/") && (Previous != Legacy || !line.EndsWith("\t" + FontNotice))).ToArray();
+            lines[0] = Previous == Legacy ? "Fyodor installation v1" : "Fyodor installation v2";
+            File.WriteAllLines(manifest, lines);
+            if (Previous == Legacy) File.Delete(Path.Combine(App, FontNotice));
+            File.Delete(Path.Combine(App, "backend/taffy/LICENSE.txt"));
+            File.Delete(Path.Combine(App, "backend/taffy/taffy.dll"));
+            Directory.Delete(Path.Combine(App, "backend/taffy"));
             VerifyPackage(App, Previous);
             Check(reports > 0, "Install did not report progress");
             Write(App, Database, "private database");

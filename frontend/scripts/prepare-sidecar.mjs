@@ -33,6 +33,21 @@ for(const entry of await readdir(destination,{withFileTypes:true})){
     if(item.isFile() && obsolete.includes(item.name))await unlink(resolve(training,item.name));
   if(!(await readdir(training)).length)await rmdir(training);
 }
+// Package the exact platform library and its notices. Never copy a compiler tree.
+if (process.env.FYODOR_TAFFY_DIR) {
+  const dir=resolve(process.env.FYODOR_TAFFY_DIR);
+  const name={win32:'taffy.dll',darwin:'libtaffy.dylib',linux:'libtaffy.so'}[process.platform];
+  const target=resolve(destination,'taffy');
+  await mkdir(target,{recursive:true});
+  for(const entry of await readdir(target,{withFileTypes:true}))
+    if(!entry.isFile()||![name,'LICENSE.txt'].includes(entry.name))
+      throw Error('Unexpected file in Taffy output: '+entry.name);
+  for(const item of [name,'LICENSE.txt']){
+    const file=resolve(dir,item);
+    if(!(await exists(file)))throw Error('Missing Taffy runtime file '+file);
+    await copyFile(file,resolve(target,item));
+  }
+}
 // The separate Companion tools still ship alongside the native executables.
 const companions=resolve(destination,'companions');
 await mkdir(companions,{recursive:true});

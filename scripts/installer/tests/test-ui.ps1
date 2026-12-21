@@ -19,7 +19,7 @@ function Invoke-FyodorTestWindow([string]$Executable, [int]$TimeoutMs = 120000) 
 }
 function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
     $compiled = @('fyodor-desktop.exe', 'backend/fyodor.exe', 'backend/fyodor-bench.exe',
-        'backend/fyodor-tui.exe', 'backend/fyodor-plan.exe', 'backend/fyodor-backend.exe', 'backend/fyodor-train.exe')
+        'backend/fyodor-tui.exe', 'backend/fyodor-plan.exe', 'backend/fyodor-backend.exe', 'backend/fyodor-train.exe', 'backend/taffy/taffy.dll')
     $inventory = Get-Content -LiteralPath (Join-Path $Destination '.fyodor-install.manifest') -Encoding UTF8
     $verified = 0
     $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $Archive).FullName)

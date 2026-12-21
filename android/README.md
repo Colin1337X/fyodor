@@ -13,6 +13,22 @@ must trust its issuing CA through the system or the device's user CA store.
    start a conversation or resume one. **Menu** includes reply length, history
    removal and disconnect.
 
+## Update the app
+
+Tap **Get updates on GitHub** on the connection screen or in **Menu** during
+a chat. The menu shows the installed version. This opens the
+[latest Fyodor release](https://github.com/Colin1337X/fyodor/releases/latest)
+in your browser without sending your gateway address, token or messages.
+There are no background update checks.
+
+Download the new `Fyodor-<version>-android.apk`, verify its SHA-256 digest
+against `SHA256SUMS.txt` and open the APK. Choose **Update** to keep the
+existing app data. If Android reports a conflicting signing identity, check
+that you downloaded an official release before proceeding. See the
+[signing notes](#signed-android-releases) for debug installations.
+
+## Connection and local history
+
 The client requires WSS and checks certificates and hostnames. The token is
 never written to preferences. Chat history is kept in memory for the session
 by default. Saving recent chats is optional and stores up to 12 conversations

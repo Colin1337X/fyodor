@@ -45,6 +45,10 @@ try {
             throw "Expected a single portable archive root named $prefix"
         }
     }
+    foreach ($file in 'taffy.dll','LICENSE.txt') {
+        $entry = $zip.GetEntry($prefix + 'backend/taffy/' + $file)
+        if (!$entry -or !$entry.Length) { throw "Missing Taffy component $file" }
+    }
     foreach ($notice in 'font-licenses.txt','theme-licenses.txt') {
         $entry = $zip.GetEntry($prefix + 'backend/' + $notice)
         if (!$entry -or !$entry.Length) { throw "Missing portable notice backend/$notice" }

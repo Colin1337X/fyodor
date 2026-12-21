@@ -62,8 +62,8 @@ fy_platform_bundle() {
     "$source/frontend/public/font-licenses.txt" "$resources/"
 
   # Sign each sidecar before sealing the app's resources. No keychain identity is needed.
-  chmod 755 "$backend/fyodor-backend" "$backend/fyodor-train"
-  for file in "$app/Contents/MacOS/$executable" "$backend/fyodor-backend" "$backend/fyodor-train"; do
+  chmod 755 "$backend/fyodor-backend" "$backend/fyodor-train" "$backend/taffy/libtaffy.dylib"
+  for file in "$app/Contents/MacOS/$executable" "$backend/fyodor-backend" "$backend/fyodor-train" "$backend/taffy/libtaffy.dylib"; do
     [[ -f "$file" && -x "$file" && ! -L "$file" ]] || fail "Missing executable $file."
     [[ $(lipo -archs "$file") == "$arch" ]] || fail "Expected a native $arch executable at $file."
     if [[ "$file" == "$backend/"* ]]; then

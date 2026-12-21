@@ -181,6 +181,12 @@ int main(int argc, char **argv)
         strstr(response_text,"\"openai\":{\"streaming\":true") && strstr(response_text,"\"anthropic\":{\"streaming\":false"));
     CHECK(strstr(response_text,"\"native_streaming\":true") && strstr(response_text,"\"native_cancel\":true"));
     CHECK(strstr(response_text,"\"llama_fyodor\":false"));
+    CHECK(strstr(response_text,"\"taffy\":false") && strstr(response_text,"\"taffy_split\":false"));
+    CHECK(strstr(response_text,"\"taffy_error\":\"\"") && strstr(response_text,"\"llama_fyodor_error\":\"\""));
+    CHECK(call(&server,"POST","/api/v1/generate","{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"taffy\"}",1,409) == 0);
+    CHECK(strstr(response_text,"\"companion_unavailable\""));
+    CHECK(call(&server,"POST","/api/v1/models/plan","{\"path\":\"missing.gguf\",\"compute\":\"taffy\"}",1,409) == 0);
+    CHECK(call(&server,"POST","/api/v1/models/plan","{\"path\":\"missing.gguf\",\"compute\":\"llama-fyodor\"}",1,409) == 0);
     CHECK(call(&server,"POST","/api/v1/generate","{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"llama-fyodor\"}",1,409) == 0);
     CHECK(strstr(response_text,"\"companion_unavailable\""));
     CHECK(call(&server,"POST","/api/v1/generate","{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"unknown\"}",1,400) == 0);

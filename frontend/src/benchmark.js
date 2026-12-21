@@ -1,4 +1,5 @@
 import { escapeHtml as esc } from './message.js';
+import { engineLabel } from './engines.js';
 const providerNames=new Map([['native','Native'],['cublas-f32','cuBLAS F32'],['cutlass-3xtf32','CUTLASS 3×TF32'],['rocblas-f32','rocBLAS F32'],['mlx-f32','MLX F32']]);
 // Import actual fyodor-bench output, never generate sample performance numbers.
 // Bounded input and explicit schema checks keep untrusted files out of markup.
@@ -26,7 +27,7 @@ export function parseBenchmark(text) {
   return data;
 }
 function providerLabel(d) {
-  return providerNames.get(d.prefill_implementation) || d.engine || 'Provider not reported';
+  return providerNames.get(d.prefill_implementation) || engineLabel(d.engine) || 'Provider not reported';
 }
 function memoryLabel(d) {
   if (d.device_memory_after) d={...d,device_weights_bytes:d.device_memory_after.weights_bytes,device_kv_bytes:d.device_memory_after.kv_bytes,device_scratch_bytes:d.device_memory_after.scratch_bytes};
@@ -36,6 +37,6 @@ function memoryLabel(d) {
   return `<p class="muted">Device allocations: ${fields.map(([key,label])=>`${label} ${(d[key]/1048576).toFixed(1)} MiB`).join(' · ')}</p>`;
 }
 export function benchmarkMarkup(records) {
-  return `    ${records.map(d => `<section class="panel benchmark-result"><header><div><label>${esc(d.backend.toUpperCase())} · ${esc(d.execution || d.engine || '')}</label><h2>${esc(d.model.split(/[\\/]/).pop())}</h2></div><span class="provider-tag">${esc(d.repetitions)} repetitions</span></header><p class="muted">${esc(d.machine || 'Machine not reported')} · batch ${esc(d.prefill_batch ?? d.batch ?? 'not reported')} · ${esc(d.kv_type || 'f32')} KV · ${esc(providerLabel(d))}</p>${memoryLabel(d)}<div class="table-scroll"><table><thead><tr><th>Workload</th><th>Tokens/s</th><th>Std. dev.</th><th>ms/token</th><th>Prefix</th></tr></thead><tbody>${d.results.map(r => `<tr><td>${esc(r.test)}</td><td>${r.tokens_per_second.toFixed(2)}</td><td>± ${r.stddev.toFixed(2)}</td><td>${r.ms_per_token.toFixed(3)}</td><td>${esc(r.prefix_tokens || 0)}</td></tr>`).join('')}</tbody></table></div></section>`).join('')}
+  return `    ${records.map(d => `<section class="panel benchmark-result"><header><div><label>${esc(d.backend.toUpperCase())} · ${esc(engineLabel(d.execution || d.engine || ''))}</label><h2>${esc(d.model.split(/[\\/]/).pop())}</h2></div><span class="provider-tag">${esc(d.repetitions)} repetitions</span></header><p class="muted">${esc(d.machine || 'Machine not reported')} · batch ${esc(d.prefill_batch ?? d.batch ?? 'not reported')} · ${esc(d.kv_type || 'f32')} KV · ${esc(providerLabel(d))}</p>${memoryLabel(d)}<div class="table-scroll"><table><thead><tr><th>Workload</th><th>Tokens/s</th><th>Std. dev.</th><th>ms/token</th><th>Prefix</th></tr></thead><tbody>${d.results.map(r => `<tr><td>${esc(r.test)}</td><td>${r.tokens_per_second.toFixed(2)}</td><td>± ${r.stddev.toFixed(2)}</td><td>${r.ms_per_token.toFixed(3)}</td><td>${esc(r.prefix_tokens || 0)}</td></tr>`).join('')}</tbody></table></div></section>`).join('')}
     ${records.length ? '' : '<p class="quiet-empty">No measurements imported. Results stay in this window.</p>'}`;
 }

@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { WebSocket } from 'ws'
 import { configuration, createGateway } from './gateway.mjs'
 import { testTLS } from './test-tls.mjs'
-import { payload, requestLimit } from './protocol.mjs'
+import { payload, requestLimit, sanitize } from './protocol.mjs'
 
 const env = {
   FYODOR_TOKEN: randomBytes(32).toString('hex'),
@@ -38,6 +38,14 @@ test('only inference routes with plain text bodies pass', () => {
   assert.equal(payload('POST', '/api/v1/model/info', { model_id: 1 }), '{"model_id":1}')
   for (const path of ['/api/v1/embeddings', '/v1/embeddings'])
     assert.ok(payload('POST', path, { model: 'embedding', input: ['hello', 'world'] }))
+})
+
+test('Taffy and legacy availability remain public while local diagnostics remain private', () => {
+  const flags = { taffy: true, taffy_split: false, llama_fyodor: true, llama_fyodor_split: false }
+  assert.deepEqual(sanitize({ ...flags, taffy_error: 'private diagnostic',
+    llama_fyodor_error: 'private diagnostic', taffy_library: 'local file' }, []), flags)
+  for (const engine of ['taffy', 'llama-fyodor'])
+    assert.throws(() => payload('POST', '/api/v1/generate', { ...prompt, engine }), { status: 400 })
 })
 
 test('generation settings are typed, bounded and confined to generation', () => {

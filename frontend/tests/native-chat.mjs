@@ -153,10 +153,16 @@ export async function testNativeChat({evaluate,reload,call,sessionId,output,prof
     }
     console.log(`Imported ${mode} report · ${displayed.rows.length} displayed rows · ${displayed.blockers.length} blockers · ${gate}.`);
   }
-  if(process.env.FYODOR_LLAMA_LIBRARY){
-    await click('button[data-view=models]');
-    assert.ok(await evaluate('!!document.querySelector("[data-engine] option[value=llama-fyodor]:not(:disabled)")'));
-    await evaluate('(()=>{const el=document.querySelector("[data-engine]");el.value="llama-fyodor";el.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  await click('button[data-view=models]');
+  const hasTaffy=await evaluate('!!document.querySelector("[data-engine] option[value=taffy]:not(:disabled)")');
+  if(process.env.FYODOR_TAFFY_LIBRARY||process.env.FYODOR_LLAMA_LIBRARY||process.env.FYODOR_TEST_TAFFY)
+    assert.ok(hasTaffy,'Expected an available Taffy engine');
+  if(hasTaffy){
+    await evaluate('(()=>{const el=document.querySelector("[data-engine]");el.value="taffy";el.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    assert.equal(await evaluate('JSON.parse(localStorage.getItem("fyodor-state")).engine'),'taffy');
+    await reload();
+    await waitFor(`document.body.classList.contains('connected')`);
+    assert.equal(await evaluate('document.querySelector("[data-engine]").value'),'taffy');
     await click('button[data-view=chat]');
     await click('#new-chat');
     assert.ok(await evaluate('document.querySelector("[data-param=temperature]").disabled'));
@@ -165,8 +171,8 @@ export async function testNativeChat({evaluate,reload,call,sessionId,output,prof
     await click('.send');
     await waitFor('!!document.querySelector(".message.assistant")');
     await click('[data-memory]');
-    await waitFor('document.querySelector("#plan-details")?.textContent.includes("llama-fyodor")');
-    assert.equal(await evaluate('document.querySelector("#plan-options select").value'),'llama-fyodor');
+    await waitFor('document.querySelector("#plan-details")?.textContent.includes("Taffy")');
+    assert.equal(await evaluate('document.querySelector("#plan-options select").value'),'taffy');
     assert.ok(await evaluate('document.querySelector("#plan-details dl:last-of-type").textContent.includes("F16")'));
     const split=process.env.FYODOR_SPLIT;
     if(split && split!=='0'){
@@ -184,7 +190,7 @@ export async function testNativeChat({evaluate,reload,call,sessionId,output,prof
     await click('#plan-options button[type=reset]');
     await waitFor('document.querySelector("#plan-details dl:last-of-type")?.textContent.includes("F16")');
     await click('#placement [data-dismiss]');
-    console.log('Explicit companion selection and execution verified.');
+    console.log('Taffy selection, persistence and execution verified.');
   }
   await click('button[data-view=workspace]');
   await capture('native-loaded-mobile',390);

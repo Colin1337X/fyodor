@@ -190,7 +190,7 @@ export function split_budget(graph, native, { ubatch = 512, ram_mib, vram_mib } 
     ok: true,
     supported: true,
     architecture: 'gemma4',
-    engine: 'llama-fyodor',
+    engine: native?.engine === 'llama-fyodor' ? 'llama-fyodor' : 'taffy',
     kv_type: 'f16',
     context_length: CONTEXT,
     window: WINDOW,
@@ -293,7 +293,7 @@ export function plan_split(model, planner, opts = {}) {
   delete env.NYA_KV_TYPE;
   return split_budget(
     graph,
-    JSON.parse(exec(planner, [model, CONTEXT, 'llama-fyodor'], { env, timeout: 120000 })),
+    JSON.parse(exec(planner, [model, CONTEXT, 'taffy'], { env, timeout: 120000 })),
     opts,
   );
 }

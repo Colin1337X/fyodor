@@ -171,8 +171,8 @@ the navigation drawer includes sessions. Memory shows last-request statistics
 for this model in this window, including buffer allocations and execution
 details when the engine reports them. These are not physical memory peaks.
 
-Local generation defaults to nya. An available llama-fyodor companion can be
-selected for this window in Models, Playground or Chat generation settings.
+Local generation defaults to nya. The bundled Taffy CPU engine can be
+selected in Models, Playground or Chat generation settings.
 It uses CPU, greedy decoding, FP16 KV and no draft. Choosing nya restores
 the sampling controls. Jobs in the footer opens current generation,
 benchmark and training activity. Ctrl/Cmd+K also finds Jobs, Memory inspector

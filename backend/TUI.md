@@ -9,13 +9,25 @@ and keeps your commands and active search in memory for the session.
 fyodor-tui --help
 fyodor-tui --store C:\work\workspace.db --namespace workspace --theme fyodor-dark
 fyodor-tui --store C:\work\workspace.db --namespace workspace --filter draft
-fyodor-tui chat --model E:\models\model.gguf --tokens 128 --engine llama.cpp --device cpu
+fyodor-tui chat --model E:\models\model.gguf --tokens 128 --engine taffy --device cpu
 fyodor-tui --monitor --metrics training.csv
 ```
 
 The store's parent directory must exist. The resource workspace has trusted
 local administrator access. Choosing a namespace does not authenticate a
 principal. Scoped `context` commands check the supplied principal's grants.
+
+## Chat locally
+
+The bundled [Taffy engine](README.md#taffy-inference-engine) runs inside the
+terminal process. Use `/stats` to toggle timing, `/clear` to reset the
+conversation and `/quit` to leave. Add `--prompt "Your question"` for a
+single reply. With `--raw`, each prompt is independent and Fyodor skips
+the chat template. Use `fyodor doctor` to verify the installation.
+
+When a separate llama.cpp chat executable is installed, it remains the
+default for terminal chat. Use `--engine taffy` to select Taffy explicitly
+or `--engine llama.cpp` to select the separate executable.
 
 ## Follow native training
 

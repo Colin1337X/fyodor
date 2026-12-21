@@ -16,8 +16,8 @@ Run with no arguments to compile the desktop and command-line tools for this CPU
   --uninstall       Retire a managed install, keeping a recoverable copy
   --help            Show these options
 
-Requires CMake 3.25+, a C17 compiler and Make or Ninja. Desktop builds also
-need a native Rust toolchain, Node.js 22.12+, npm and platform libraries.
+Requires CMake 3.25+, C17 and C++17 compilers, Make or Ninja, Git and Node.js
+22.12+. Desktop builds also need Rust, npm and platform libraries.
 No administrator rights are needed. Upgrades keep the previous directory.
 HELP
 }
@@ -76,13 +76,15 @@ if [[ $action != uninstall ]]; then
   need cmake
   need "${CC:-cc}"
   need install
+  need node
+  need git
+  need "${CXX:-c++}"
+  node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>22 || major===22 && minor>=12 ? 0 : 1)' ||
+    fail "Use Node.js 22.12 or newer to build Taffy."
   if [[ $mode == full ]]; then
-    need node
     need npm
     need rustc
     need cargo
-    node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>22 || major===22 && minor>=12 ? 0 : 1)' ||
-      fail "Use Node.js 22.12 or newer for desktop builds."
   fi
   . "$source/scripts/source-install/$platform.sh"
   . "$source/scripts/source-install/cpu.sh"
@@ -139,7 +141,19 @@ cmake -S "$source" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
   -DNYA_ENABLE_MLX=OFF -DNYA_ENABLE_ROCM=OFF -DNYA_ENABLE_VULKAN=OFF \
   "-DCMAKE_C_FLAGS=$fy_cpu_flags"
 cmake --build "$build" --parallel "$jobs" --target fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-train
-mkdir -p "$stage/bin/companions"
+printf 'Building the Taffy CPU engine…\n'
+taffy_args=(--output "$build/taffy" --jobs "$jobs")
+if [[ -z $fy_cpu_flags ]]; then taffy_args+=(--portable); fi
+node "$source/integration/llama/build_taffy.mjs" "${taffy_args[@]}"
+export FYODOR_TAFFY_DIR="$build/taffy"
+mkdir -p "$stage/bin/companions" "$stage/bin/taffy"
+install -m 644 "$build/taffy/LICENSE.txt" "$stage/bin/taffy/"
+if [[ $os == Darwin ]]; then
+  install -m 755 "$build/taffy/libtaffy.dylib" "$stage/bin/taffy/"
+  codesign --force --sign - --timestamp=none "$stage/bin/taffy/libtaffy.dylib"
+else
+  install -m 755 "$build/taffy/libtaffy.so" "$stage/bin/taffy/"
+fi
 install -m 644 "$build"/companions/*.mjs "$stage/bin/companions/"
 install -m 644 LICENSE frontend/public/theme-licenses.txt frontend/public/font-licenses.txt "$stage/"
 for tool in fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-train; do
@@ -150,6 +164,7 @@ for tool in fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-tra
   fi
 done
 "$stage/bin/fyodor" train --capabilities
+node "$source/scripts/release/smoke-backend.mjs" "$stage/bin"
 if [[ $mode == full ]]; then
   printf 'Building the desktop app with locked dependencies…\n'
   npm ci --prefix frontend --no-fund --no-audit

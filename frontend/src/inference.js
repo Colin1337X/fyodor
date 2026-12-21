@@ -1,4 +1,5 @@
 import {escapeHtml as esc} from './message.js';
+import {isTaffy} from './engines.js';
 
 export const precisions = {
   f32:'FP32 · full precision', f16:'FP16 · 16 bit', q8_0:'Q8_0 · 8 bit', q4_0:'Q4_0 · 4 bit',
@@ -9,7 +10,7 @@ const name = m => m.name || m.path?.split(/[\\/]/).pop() || 'Model '+key(m);
 export const candidates = s => s.models.filter(m=>key(m)!==s.selected && (m.generation_supported||m.draft_supported));
 export const providerFor = (s,id=s.selected) => s.runtime?.models?.find(m=>m.model_id===id)?.compute;
 export function placementOptions(s) {
-  if (s.engine==='llama-fyodor') return {};
+  if (isTaffy(s.engine)) return {};
   const result={};
   if (s.params.kv_type) {
     if (!Object.hasOwn(precisions,s.params.kv_type)) throw Error('Choose a supported KV format.');
@@ -24,7 +25,7 @@ export function placementOptions(s) {
 }
 export function inferenceOptions(s) {
   const result=placementOptions(s);
-  if (s.engine==='llama-fyodor') return result;
+  if (isTaffy(s.engine)) return result;
   const compressed=result.kv_type && result.kv_type!=='f32';
   if ((compressed || result.gpu_ffn_layers) && providerFor(s)!=='cpu')
     throw Error('Select CPU in Models to use compressed KV or partial CUDA offloading.');
@@ -47,7 +48,7 @@ export function inferenceOptions(s) {
 }
 
 export function inferenceFields(s) {
-  if (s.engine==='llama-fyodor') return '';
+  if (isTaffy(s.engine)) return '';
   const id=String(s.params.draft_model_id||'');
   const disabled=s.busy||s.actionBusy?'disabled':'';
   return `<div class="inference-fields">
@@ -59,7 +60,7 @@ export function inferenceFields(s) {
 }
 export function deploymentMarkup(s) {
   const disabled=s.busy||s.actionBusy?'disabled':'';
-  const local=s.engine!=='llama-fyodor';
+  const local=!isTaffy(s.engine);
   const encoder=s.encoder;
   const draft=candidates(s).find(m=>key(m)===Number(s.params.draft_model_id));
   return `<section class="panel deployment-panel"><header><div><label>03 / GENERATION</label><h2>Cache and decoding</h2></div></header>
@@ -70,7 +71,7 @@ export function deploymentMarkup(s) {
       <button data-memory ${!s.selected?'disabled':disabled}>Estimate memory</button></div>
       <p class="fine-print">For compressed KV, choose CPU for both models and disable paging. Use GPU FFN layers to offload the last dense feed-forward blocks to CUDA during decoding. Attention and cache stay on CPU. Set 0 to disable offloading.</p>
       ${s.lastDecode?.id===s.selected?`<p class="decode-receipt">${esc(s.lastDecode.text)}</p>`:''}`:
-      '<p class="muted">Switch the engine to nya for cache precision, speculative decoding and FFN offloading.</p>'}
+      '<p class="muted">Taffy uses greedy decoding and FP16 KV. Switch to nya for cache precision, speculative decoding and FFN offloading.</p>'}
     </section>
     <section class="panel deployment-panel"><header><div><label>04 / EMBEDDINGS</label><h2>Text encoder</h2></div></header>
     <p class="muted">Run a Nomic Embed v2 MoE Q8_0 GGUF on CPU alongside your chat model.</p>

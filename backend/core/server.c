@@ -1693,10 +1693,10 @@ static int nya_handle_plan(nya_socket client, nya_server *server, const nya_http
         capacity > 1048576 ||
         (nya_json_value(request->body,request->body_length,"compute") &&
          (nya_json_string(request->body,request->body_length,"compute",compute,sizeof(compute)) ||
-          (!nya_compute_backend_known(compute) && strcmp(compute,"llama-fyodor")))))
+          (!nya_compute_backend_known(compute) && !nya_companion_engine(compute)))))
         return nya_http_send_error(server,client,400,"Bad Request","invalid_plan","Expected a GGUF path, optional context_length and known compute provider.",origin);
-    if (!strcmp(compute,"llama-fyodor") && !((nya_server_internal *)server->internal)->companion.api)
-        return nya_http_send_error(server,client,409,"Conflict","companion_unavailable","The optional llama-fyodor companion is unavailable.",origin);
+    if (nya_companion_engine(compute) && !((nya_server_internal *)server->internal)->companion.api)
+        return nya_http_send_error(server,client,409,"Conflict","companion_unavailable","Taffy is unavailable.",origin);
     if (nya_server_execution_lock(server) != 0) return -1;
     int result = nya_plan_json_request(path,(uint32_t)capacity,compute,&options,body,sizeof(body),error,sizeof(error));
     nya_server_execution_unlock(server);
@@ -2194,17 +2194,17 @@ static int nya_handle_generate(
     const nya_companion *companion = &((nya_server_internal *)server->internal)->companion;
     if (http_request->api_style == 0 && nya_json_value(http_request->body, http_request->body_length, "engine") &&
         (nya_json_string(http_request->body, http_request->body_length, "engine", engine, sizeof(engine)) ||
-         (strcmp(engine, "nya") && strcmp(engine, "llama-fyodor")))) {
+         (strcmp(engine, "nya") && !nya_companion_engine(engine)))) {
         free(prompt);
-        return nya_http_send_error(server,client,400,"Bad Request","invalid_engine","Select nya or llama-fyodor.",origin);
+        return nya_http_send_error(server,client,400,"Bad Request","invalid_engine","Select nya or taffy.",origin);
     }
-    int use_fork = !strcmp(engine, "llama-fyodor");
+    int use_fork = nya_companion_engine(engine);
     char kv[16];
     if (parse_placement_options(http_request,&request,kv) ||
         (use_fork && (request.gpu_ffn_layers || (request.kv_type && strcmp(kv,"f16"))))) {
         free(prompt);
         return nya_api_error(server,client,http_request->api_style,400,"Bad Request","invalid_placement",
-            "Use a supported kv_type and nonnegative gpu_ffn_layers. The companion uses fixed f16 KV and its own placement.",origin);
+            "Use a supported kv_type and nonnegative gpu_ffn_layers. Taffy uses fixed f16 KV and its own placement.",origin);
     }
     if (draft_model_id == model_id) {
         free(prompt);
@@ -2214,12 +2214,12 @@ static int nya_handle_generate(
     if (use_fork && !companion->api) {
         free(prompt);
         return nya_http_send_error(server,client,409,"Conflict","companion_unavailable",
-            companion->error ? companion->error : "No compatible companion is available.",origin);
+            companion->error ? companion->error : "Taffy is unavailable.",origin);
     }
     if (use_fork && (request.temperature != 0 || draft_model_id)) {
         free(prompt);
         return nya_http_send_error(server,client,400,"Bad Request","unsupported_sampling",
-            "Use temperature 0 and no draft model with this companion.",origin);
+            "Use temperature 0 and no draft model with Taffy.",origin);
     }
     memset(&response, 0, sizeof(response));
     generation_error[0] = '\0';
@@ -2451,10 +2451,13 @@ static int nya_http_dispatch_request(
         nya_builder_init(&b, body, sizeof(body));
         nya_builder_append(&b,
             "{\"version\":1,\"ok\":true,\"api\":{\"native\":\"/api/v1\",\"openai\":\"/openai/v1\",\"anthropic\":\"/anthropic\"},"
-            "\"native_streaming\":true,\"native_cancel\":true,\"native_stop_sequences\":true,"
-            "\"llama_fyodor\":%s,\"llama_fyodor_split\":%s,\"llama_fyodor_error\":",
-            companion->api ? "true" : "false", configured ? "true" : "false");
-        nya_builder_append_json_string(&b, companion->error ? companion->error : "");
+            "\"native_streaming\":true,\"native_cancel\":true,\"native_stop_sequences\":true");
+        const char *keys[] = {"taffy","llama_fyodor"};
+        for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); ++i) {
+            nya_builder_append(&b, ",\"%s\":%s,\"%s_split\":%s,\"%s_error\":",
+                keys[i],companion->api ? "true" : "false",keys[i],configured ? "true" : "false",keys[i]);
+            nya_builder_append_json_string(&b, companion->error ? companion->error : "");
+        }
         nya_builder_append(&b, ","
             "\"compatibility\":{\"text\":true,\"streaming\":true,\"tools\":false,\"media\":false,\"stop_sequences\":true,\"multiple_choices\":false,"
             "\"openai\":{\"streaming\":true,\"stop_sequences\":true,\"penalties\":true},"

@@ -26,6 +26,7 @@ const files = [
   'scripts/fyodor_desktop_win32.cs', 'scripts/Fyodor-Companion.ps1', 'scripts/package_resources.mjs',
   'scripts/function_atlas/template.html', 'scripts/function_atlas/atlas.js', 'scripts/function_atlas/snapshot.json.gz',
   'scripts/release/smoke-backend.mjs',
+  'integration/llama/build_taffy.mjs', 'integration/llama/manifest.json', 'integration/llama/fyodor.patch',
 ];
 if (platform === 'windows') {
   files.push('scripts/installer/compile.ps1', 'frontend/src-tauri/tauri.windows.conf.json', 'CUDA', 'optcpp');

@@ -1,5 +1,6 @@
 #include "fyodor_tools.h"
 #include "fyodor_client.h"
+#include "companion.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,11 +73,20 @@ int fyodor_tools_run(int argc,char **argv)
         puts("FYODOR   /   Installed commands\n");
         const char *labels[]={"Workspace and monitor","Memory planner","Benchmark","Trainer","llama.cpp chat","llama.cpp server"};
         for(int i=0;i<TOOL_COUNT;++i) printf("  %-23s  %-9s  %s\n",labels[i],installed(path,tools[i])?"found":"missing",tools[i]);
-        puts("\nFile check only. Use 'fyodor inspect MODEL.gguf' to inspect a model.");
+        nya_companion engine;
+        nya_companion_open(&engine);
+        printf("  %-23s  %-9s  %s\n","Taffy engine",engine.api?"ready":"missing",
+            engine.api ? "fyodor chat --engine taffy" : engine.error);
+        nya_companion_close(&engine);
+        puts("\nUse 'fyodor inspect MODEL.gguf' to inspect a model.");
         return 0;
     }
     if(!strcmp(cmd,"serve")) return serve(argc,argv);
-    if(!strcmp(cmd,"chat")) return launch(CHAT,argv+1);
+    if(!strcmp(cmd,"chat")) {
+        tool_path path;
+        int result=fyodor_taffy_chat(argc,argv,installed(path,tools[CHAT]));
+        return result<0 ? launch(CHAT,argv+1) : result;
+    }
     if(!strcmp(cmd,"train")) return launch(TRAIN,argv+1);
     if(!strcmp(cmd,"plan")) return launch(PLAN,argv+1);
     if(!strcmp(cmd,"bench")) return launch(BENCH,argv+1);

@@ -32,6 +32,8 @@ $files = @(
     'backend/nvrtc64_130_0.dll',
     'backend/theme-licenses.txt',
     'backend/font-licenses.txt',
+    'backend/taffy/LICENSE.txt',
+    'backend/taffy/taffy.dll',
     'fyodor-desktop.exe',
     'LICENSE.txt',
     'README.txt',
@@ -65,7 +67,7 @@ function New-EmbeddedFixture([string]$Scenario, [string]$Previous) {
     }
     $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        foreach ($dir in '', 'backend/', 'backend/companions/') {
+        foreach ($dir in '', 'backend/', 'backend/companions/', 'backend/taffy/') {
             $null = $zip.CreateEntry($rootEntry + $dir)
         }
         foreach ($name in $entries) {
@@ -98,7 +100,7 @@ namespace FyodorSetup {
 if (Test-Path -LiteralPath $sandbox) { throw 'Test directory already exists' }
 $null = New-Item -Path $sandbox -ItemType Directory
 try {
-    foreach ($prior in '0.3.0', '0.4.0') {
+    foreach ($prior in '0.3.0', '0.4.0', '0.4.1') {
         Write-Output "Testing Windows upgrade from $prior to $release"
         foreach ($scenario in 'before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
             'old-root', 'no-fonts', 'no-themes', 'gateway', 'after') {

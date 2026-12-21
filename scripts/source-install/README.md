@@ -2,20 +2,20 @@
 
 Download the source installer for your operating system from [GitHub Releases](https://github.com/Colin1337X/fyodor/releases/latest). Each installer includes the Fyodor source for that release. It detects the local CPU, compiles the engine and tools, and builds the desktop app unless you choose `--tools-only`. Run it as your regular user.
 
-These builds use the CPU for inference and training. CUDA, Vulkan, ROCm and MLX are disabled. Model weights and llama.cpp are separate downloads. For a ready-to-run package, see the [Linux and macOS downloads](../release/README.md).
+These builds use the CPU for inference and training. CUDA, Vulkan, ROCm and MLX are disabled. Taffy, the patched llama.cpp engine, builds alongside Fyodor. Model weights are separate downloads. For a ready-to-run package, see the [Linux and macOS downloads](../release/README.md).
 
 ## Requirements
 
-Both systems need Bash 3.2 or later, `awk`, `base64`, `mktemp`, `tar` with gzip, CMake 3.25 or later, a C17 compiler and Make or Ninja. The temporary directory must permit running compiled programs. Set `CC` to select a compiler and `TMPDIR` to select a writable build location.
+Both systems need Bash 3.2 or later, `awk`, `base64`, `mktemp`, `tar` with gzip, CMake 3.25 or later, C17 and C++17 compilers, Git, Node.js 22.12 or later and Make or Ninja. The temporary directory must permit running compiled programs. Set `CC` to select a compiler and `TMPDIR` to select a writable build location.
 
-For the **desktop**, install native builds of Node.js 22.12 or later, npm and a current stable Rust toolchain with Cargo. Allow network access for npm and Cargo to fetch locked dependencies. The tools-only build skips those downloads and the desktop requirements. The optional agent and Neutrino companions still need Node.js at runtime.
+For the **desktop**, install native builds of npm and a current stable Rust toolchain with Cargo. Allow network access for npm and Cargo to fetch locked dependencies. The tools-only build skips npm and Cargo. Both builds fetch a pinned llama.cpp archive for Taffy and check its SHA-256 before applying Fyodor's patch. Set `FYODOR_TAFFY_ARCHIVE` to use a [local copy](../../integration/llama/README.md). The optional agent and Neutrino companions still need Node.js at runtime.
 
 ### Linux
 
 Linux supports x86_64 and aarch64. The installer uses `sha256sum`. The desktop needs `readelf`, `pkg-config`, GTK 3.24 and WebKitGTK 4.1 version 2.40 or newer, including development headers. On Debian or Ubuntu, install the following packages, skipping the second command for a tools-only build.
 
 ```sh
-sudo apt install build-essential cmake
+sudo apt install build-essential cmake git curl
 sudo apt install binutils pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
@@ -30,14 +30,14 @@ In Terminal, open the download directory and run the block for your system. Comp
 **Linux**
 
 ```sh
-installer=./Fyodor-0.4.1-linux-source-installer.sh
+installer=./Fyodor-0.4.2-linux-source-installer.sh
 sha256sum "$installer"
 ```
 
 **macOS**
 
 ```sh
-shasum -a 256 Fyodor-0.4.1-macos-source-installer.zip
+shasum -a 256 Fyodor-0.4.2-macos-source-installer.zip
 ```
 
 Extract the ZIP in Finder, open Terminal in the folder containing `Install Fyodor.command`, and set the installer path.

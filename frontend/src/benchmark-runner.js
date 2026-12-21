@@ -1,4 +1,5 @@
 import {escapeHtml as esc} from './message.js';
+import {engineLabel,isTaffy} from './engines.js';
 import {benchmarkMarkup, parseBenchmark} from './benchmark.js';
 import {parseParity, parityMarkup} from './benchmark-parity.js';
 
@@ -53,7 +54,7 @@ export async function runTrials(api, config, signal, report, results) {
     const gaps = [], start = performance.now();
     let last, lastPaint = start;
     const payload = {model_id:config.model,prompt,temperature:0,top_p:1,seed:42,max_tokens:config.tokens,stream:true};
-    if (config.engine==='llama-fyodor') payload.engine = config.engine;
+    if (isTaffy(config.engine)) payload.engine = config.taffy?.id || 'taffy';
     if (config.canCancel) payload.generation_id = crypto.randomUUID();
     const cancel = () => { if (payload.generation_id) api.cancelGeneration(payload.generation_id).catch(()=>{}); };
     signal.addEventListener('abort',cancel,{once:true});
@@ -70,7 +71,8 @@ export async function runTrials(api, config, signal, report, results) {
       signal.throwIfAborted();
       const trial = trialEvidence(response,gaps,performance.now()-start);
       results.push(trial);
-      if (config.engine && trial.engine !== config.engine) throw Error('Requested engine did not execute.');
+      if (config.engine && trial.engine!==config.engine && !(isTaffy(config.engine) && isTaffy(trial.engine)))
+        throw Error('Requested engine did not execute.');
       if (trial.generated_tokens !== config.tokens || trial.decode_tokens !== config.tokens-1)
         throw Error(`Stopped early at ${trial.generated_tokens} of ${config.tokens} outputs. Trial retained.`);
       if (['compute','engine','kv_type','execution','page_size','prompt_tokens'].some(k=>trial[k]!==results[0][k]))
@@ -139,7 +141,7 @@ export function matrixMarkup(record) {
   return `<section class="panel benchmark-result"><label>Imported · ${mode==='fixture'?'fixture':'hardware'} · 64K ${miss?'target missed':'gate unverified'}</label>
     <h2>${esc(record.model)}</h2>${blockers.map(reason=>`<p role="alert">${esc(reason)}</p>`).join('')}
     ${show.length?`<div class="table-scroll" tabindex="0" role="region" aria-label="Imported decode results"><table><thead><tr><th>Build</th><th>Workload</th><th>KV</th><th>Trials</th><th>Median tok/s</th><th>p95 ms</th><th>Peak RAM</th><th>Result</th></tr></thead>
-    <tbody>${show.map(r=>`<tr><td>${esc(r.config)}</td><td>${esc(r.workload)} · ${r.size||'short'}</td><td>${r.kv}</td><td>${r.trials}</td>
+    <tbody>${show.map(r=>`<tr><td>${esc(engineLabel(r.config))}</td><td>${esc(r.workload)} · ${r.size||'short'}</td><td>${r.kv}</td><td>${r.trials}</td>
       <td>${r.trials?fmt(r.median):'—'}</td><td>${fmt(r.p95)}</td><td>${number(r.peak)&&r.peak?fmt(r.peak/1048576)+' MiB':'—'}</td>
       <td>${r.failed?'Failed · '+esc(r.reason):'Unverified'}</td></tr>`).join('')}</tbody></table></div>`:
     '<p>No completed trials.</p>'}</section>`;
@@ -175,7 +177,7 @@ function resultMarkup(r,index) {
   return `<section class="panel benchmark-result"><header><div><label>${d.imported?'Imported · ':''}${esc(d.status)} · ${d.attempts.length} / ${d.repetitions} trials</label>
     <h2>${esc(d.model)}</h2></div><button class="secondary" data-bench-export="${index}">Export JSON</button></header>
     ${d.reason?`<p role="alert">${esc(d.reason)}</p>`:''}
-    ${trial?`<p class="muted">${esc(trial.engine)} · ${esc(trial.compute)} · ${esc(trial.execution)} · ${esc(trial.kv_type)} KV · ${trial.prompt_tokens} input tokens · ${d.max_tokens} requested</p>`:''}
+    ${trial?`<p class="muted">${esc(engineLabel(trial.engine))} · ${esc(trial.compute)} · ${esc(trial.execution)} · ${esc(trial.kv_type)} KV · ${trial.prompt_tokens} input tokens · ${d.max_tokens} requested</p>`:''}
     ${rate?`<dl class="bench-vitals"><div><dt>Median tok/s</dt><dd>${fmt(rate)}</dd></div><div><dt>First token</dt><dd>${fmt(r.ttft)} ms</dd></div><div><dt>p95 delivery gap</dt><dd>${fmt(r.p95)} ms</dd></div>
       <div><dt>KV allocated · MiB</dt><dd>${number(trial.host_kv_bytes)||number(trial.device_kv_bytes)?fmt(((trial.host_kv_bytes||0)+(trial.device_kv_bytes||0))/1048576):'—'}</dd></div></dl>`:''}
     <details><summary>Raw evidence</summary><pre>${esc(JSON.stringify(d,null,2))}</pre></details></section>`;
@@ -185,18 +187,19 @@ export function benchmarkView(root,state,records,api,render,download) {
   const models = state.models.filter(m=>m.generation_supported);
   const selected = models.find(m=>+m.id===settings.model) || models.find(m=>+m.id===+state.selected) || models[0];
   const options = (list,value) => list.map(n=>`<option ${value===n?'selected':''}>${n}</option>`).join('');
-  const enabled = selected && state.nativeStreaming && !state.busy;
+  const unavailable = isTaffy(state.engine) && !state.taffy?.available;
+  const enabled = selected && state.nativeStreaming && !state.busy && !unavailable;
   const featured=records[0]?.matrix?.mode==='parity' && !job.running;
   root.innerHTML = `<div class="workspace-view benchmark-view"><section class="workspace-intro"><div><label class="eyebrow">MEASURE</label>
     <h1>Benchmarks</h1><p>Run a local diagnostic or import a result, including a four-model comparison.</p></div><button class="secondary" id="bench-import">Import result</button><input id="benchmark-file" type="file" accept=".json" hidden></section>
     ${featured?matrixMarkup(records[0]):''}
-    <section class="panel"><h2>Local decode</h2><p class="muted">${state.engine==='llama-fyodor'?'llama-fyodor':'nya'} · fixed Moon prompt · greedy · seed 42. Decode starts after the first token. Delivery gaps measure text updates in this window.</p>
+    <section class="panel"><h2>Local decode</h2><p class="muted">${isTaffy(state.engine)?'Taffy':'nya'} · fixed Moon prompt · greedy · seed 42. Decode starts after the first token. Delivery gaps measure text updates in this window.</p>
     <form id="bench-form"><fieldset class="bench-controls" ${job.running?'disabled':''}>
     <label>Model<select name="model" required>${models.map(m=>`<option value="${Number(m.id)}" ${selected===m?'selected':''}>${esc(leaf(m.path))}</option>`).join('') || '<option value="">No local model</option>'}</select></label>
     <label>Output tokens<select name="tokens">${options([16,32,64,128],settings.tokens)}</select></label>
     <label>Trials<select name="repeats">${options([1,3,5],settings.repeats)}</select></label></fieldset>
     <div class="bench-actions">${job.running?'<button class="secondary" type="button" id="bench-stop">Cancel run</button>':`<button class="primary" ${enabled?'':'disabled'}>${records.some(r=>r.diagnostic)?'Run again':'Run benchmark'}</button>`}
-    <span role="status" id="bench-status">${esc(job.running?job.progress:!selected?'Load a text model in Models.':!state.nativeStreaming?'Requires native streaming.':state.busy?'Wait for generation to finish.':'Diagnostic only · 64K gate unverified')}</span></div></form></section>
+    <span role="status" id="bench-status">${esc(job.running?job.progress:!selected?'Load a text model in Models.':unavailable?'Taffy unavailable. Choose nya in Models.':!state.nativeStreaming?'Requires native streaming.':state.busy?'Wait for generation to finish.':'Diagnostic only · 64K gate unverified')}</span></div></form></section>
     ${compare(records)}${records.map((record,i)=>featured&&i===0?'':resultMarkup(record,i)).join('')}</div>`;
   root.querySelector('#bench-stop')?.addEventListener('click',()=>active?.abort());
   root.querySelector('#bench-import').onclick = () => root.querySelector('#benchmark-file').click();
@@ -215,7 +218,7 @@ export function benchmarkView(root,state,records,api,render,download) {
     job.running = true;
     publish('Starting…');
     render();
-    try { await runTrials(api,{...settings,engine:state.engine || 'nya',canCancel:state.nativeCancel},active.signal,publish,entry.attempts); }
+    try { await runTrials(api,{...settings,engine:state.engine || 'nya',taffy:state.taffy,canCancel:state.nativeCancel},active.signal,publish,entry.attempts); }
     catch(error) {
       entry.status = active.signal.aborted?'Cancelled':'Failed';
       entry.reason = active.signal.aborted?'Stopped by user.':String(error.message).slice(0,320);
