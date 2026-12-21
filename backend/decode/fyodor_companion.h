@@ -6,6 +6,13 @@
 #define FY_COMPANION_ABI 1u
 #define FY_COMPANION_GREEDY_CPU_F16 1u
 #define FY_COMPANION_SPLIT_F16 2u
+#define FY_COMPANION_OPTIONS 4u
+
+#define FY_COMPANION_KV_F16  0u
+#define FY_COMPANION_KV_F32  1u
+#define FY_COMPANION_KV_Q8_0 2u
+#define FY_COMPANION_KV_Q4_0 3u
+#define FY_COMPANION_HOST_FFN UINT32_MAX
 enum {
     FY_COMPANION_OK = 0, FY_COMPANION_INVALID = -1, FY_COMPANION_MODEL = -2,
     FY_COMPANION_CONTEXT = -3, FY_COMPANION_DECODE = -4, FY_COMPANION_ABORT = -5,
@@ -25,6 +32,21 @@ typedef struct fy_companion_request {
     int32_t (*cancelled)(void *user);
     int32_t (*sample)(void *user, float *logits, uint32_t vocabulary, uint32_t *token);
 } fy_companion_request;
+
+/* Optional v1 extension negotiated via FY_COMPANION_OPTIONS. Set
+   base.struct_size = sizeof(fy_companion_options_request) and pass &base.
+   Zero threads/batch select defaults, otherwise use 1..512 / 1..8192.
+   Both caches use kv_type. Explicit placement supersedes FYODOR_SPLIT.
+   split = 0 keeps attention on CPU, 1..256 offloads that many final blocks,
+   FY_COMPANION_HOST_FFN offloads attention across all blocks.
+   For CPU or HOST_FFN placement, gpu_ffn can independently offload the
+   final N dense FFNs. Supply the model's actual block count in layers.
+   With either split or gpu_ffn nonzero, require FY_COMPANION_SPLIT_F16
+   and a split result. GPU FFN-only placement keeps KV on the host. */
+typedef struct fy_companion_options_request {
+    fy_companion_request base;
+    uint32_t kv_type, threads, batch, gpu_ffn, split, layers;
+} fy_companion_options_request;
 
 typedef struct fy_companion_result {
     uint32_t struct_size, abi;

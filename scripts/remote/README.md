@@ -64,14 +64,17 @@ disallowed.
 | POST | `/v1/embeddings`, `/api/v1/embeddings` | `model: "embedding"` and `input` containing one string or 1–32 strings. Only float encoding is supported. The native route also accepts an omitted model. |
 
 Both generation routes accept `max_tokens`, `temperature`, `top_p`, `top_k`,
-`seed`, `stop` and `stream`. Chat also accepts `max_completion_tokens`,
-`presence_penalty`, `frequency_penalty`, `n: 1` and
+`seed`, `presence_penalty`, `frequency_penalty`, `stop` and `stream`.
+Chat also accepts `max_completion_tokens`, `n: 1` and
 `stream_options: {"include_usage":true}`. Use only one output token limit.
 
 Both generation routes also accept the following per-request settings over HTTPS and WSS.
 
 | Field | Allowed values |
 | --- | --- |
+| `engine` | `nya` (default), `taffy` or its original ID `llama-fyodor` |
+| `taffy_threads` | 1 through 512 with Taffy |
+| `taffy_batch` | 1 through 8192 with Taffy |
 | `kv_type` | `f32`, `f16`, `q8_0`, `q4_0`, `turboquant3` or `turboquant4` |
 | `draft_model_id` | Positive safe integer identifying a compatible draft already loaded locally |
 | `speculative_tokens` | Integer from 1 through 32, requires `draft_model_id` |

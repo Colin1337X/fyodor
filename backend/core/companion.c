@@ -25,22 +25,43 @@ static const char *configured_split(void)
     return value && *value && strcmp(value,"0") ? value : NULL;
 }
 
+int nya_companion_set_split(const char *policy)
+{
+#ifdef _WIN32
+    /* _putenv_s updates the calling CRT and the process environment. An
+       already loaded second CRT retains a separate getenv cache. Taffy
+       builds can use either the MinGW MSVCRT or the MSVC Universal CRT. */
+    if (_putenv_s("FYODOR_SPLIT",policy)) return -1;
+    const wchar_t *const runtimes[] = {L"ucrtbase.dll", L"msvcrt.dll"};
+    for (size_t i=0; i<sizeof(runtimes)/sizeof(runtimes[0]); ++i) {
+        HMODULE runtime = GetModuleHandleW(runtimes[i]);
+        if (!runtime) continue;
+        int (__cdecl *update)(const char *,const char *);
+        if (nya_vendor_symbol(runtime,"_putenv_s",&update,sizeof(update)) ||
+            update("FYODOR_SPLIT",policy)) return -1;
+    }
+    return 0;
+#else
+    return setenv("FYODOR_SPLIT",policy,1);
+#endif
+}
+
 /* Only resolve the bundled module beside the running executable. Never
    search the working directory, PATH or the loader's default library list.
    A bad explicit override must fail visibly, without trying another engine. */
-static void *open_taffy(const char **error)
+static void *open_taffy(const char *module, int *custom, const char **error)
 {
     const char *bad_path = "Set FYODOR_TAFFY_LIBRARY to an absolute path to a trusted Taffy library.";
-    *error = "The bundled Taffy engine could not load. Repair Fyodor or set FYODOR_TAFFY_LIBRARY and restart.";
 #ifdef _WIN32
     wchar_t wide[32768];
     DWORD n = GetEnvironmentVariableW(L"FYODOR_TAFFY_LIBRARY", wide, 32768);
     if (!n) n = GetEnvironmentVariableW(L"FYODOR_LLAMA_LIBRARY", wide, 32768);
+    *custom = n != 0;
     if (!n) {
         n = GetModuleFileNameW(NULL, wide, 32768);
         if (!n || n >= 32768) return NULL;
         wchar_t *leaf = wcsrchr(wide, L'\\');
-        if (!leaf || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, NYA_TAFFY_MODULE, -1,
+        if (!leaf || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, module, -1,
                                           leaf+1, (int)(32768 - (leaf+1-wide)))) return NULL;
         n = (DWORD)wcslen(wide);
     } else {
@@ -55,7 +76,8 @@ static void *open_taffy(const char **error)
 #else
     const char *path = getenv("FYODOR_TAFFY_LIBRARY");
     if (!path || !*path) path = getenv("FYODOR_LLAMA_LIBRARY");
-    if (path && *path) {
+    *custom = path && *path;
+    if (*custom) {
         if (*path != '/') {
             *error = bad_path;
             return NULL;
@@ -74,16 +96,20 @@ static void *open_taffy(const char **error)
     file[n] = '\0';
 #endif
     char *leaf = strrchr(file, '/');
-    if (*file != '/' || !leaf || (size_t)(leaf+1-file) + sizeof(NYA_TAFFY_MODULE) > sizeof(file)) return NULL;
-    memcpy(leaf+1, NYA_TAFFY_MODULE, sizeof(NYA_TAFFY_MODULE));
+    size_t bytes = strlen(module)+1;
+    if (*file != '/' || !leaf || (size_t)(leaf+1-file) + bytes > sizeof(file)) return NULL;
+    memcpy(leaf+1, module, bytes);
     return nya_vendor_open(file, NULL);
 #endif
 }
 
-void nya_companion_open(nya_companion *c)
+static void load_module(nya_companion *c, const char *module, int require_split, int *custom)
 {
     memset(c, 0, sizeof(*c));
-    c->library = open_taffy(&c->error);
+    c->error = require_split ?
+        "The CUDA Taffy module could not load. Check the CUDA installation or unset FYODOR_SPLIT for CPU execution." :
+        "The bundled Taffy engine could not load. Repair Fyodor or set FYODOR_TAFFY_LIBRARY and restart.";
+    c->library = open_taffy(module, custom, &c->error);
     if (!c->library) return;
     fy_companion_query query = NULL;
     const char *reason = "Incompatible Taffy library. Install the matching Taffy build with CPU support.";
@@ -92,10 +118,12 @@ void nya_companion_open(nya_companion *c)
         if (api && api->struct_size == sizeof(*api) && api->abi == FY_COMPANION_ABI &&
             api->decode_abi == fy_decode_abi() && (api->capabilities & FY_COMPANION_GREEDY_CPU_F16) &&
             api->start && api->shutdown && api->run) {
-            if (configured_split() && !(api->capabilities & FY_COMPANION_SPLIT_F16)) {
-                reason = "FYODOR_SPLIT requires a CUDA build of Taffy. Unset it for CPU execution.";
+            int split = (api->capabilities & FY_COMPANION_SPLIT_F16) && nya_plan_split_available();
+            if (require_split && !split) {
+                reason = "FYODOR_SPLIT requires CUDA-enabled Fyodor and Taffy, with live VRAM checks on one visible, unmapped device.";
             } else if (!api->start()) {
                 c->api = api;
+                c->split_available = split;
                 c->error = NULL;
                 return;
             }
@@ -106,8 +134,42 @@ void nya_companion_open(nya_companion *c)
     c->error = reason;
 }
 
+void nya_companion_open(nya_companion *c)
+{
+    int custom = 0, selected = configured_split() != NULL;
+    const char *module = NYA_TAFFY_MODULE;
+#ifdef NYA_TAFFY_CUDA_MODULE
+    if (selected) module = NYA_TAFFY_CUDA_MODULE;
+#endif
+    load_module(c, module, selected, &custom);
+    c->split_active = selected && c->split_available;
+#if defined(NYA_TAFFY_CUDA_MODULE) && defined(NYA_ENABLE_CUDA)
+    /* The CPU library owns default requests. Probe the CUDA sibling even
+       when idle so capability discovery never switches the execution path.
+       A configured library is authoritative for both modes. */
+    if (!selected && !custom && !c->split_available) {
+        nya_companion cuda;
+        load_module(&cuda, NYA_TAFFY_CUDA_MODULE, 1, &custom);
+        if (!c->api && cuda.api) {
+            *c = cuda; /* CUDA modules also guarantee the baseline CPU ABI. */
+        } else if (cuda.api && (cuda.api->capabilities & FY_COMPANION_OPTIONS)) {
+            /* Keep both modules available. CPU requests stay on the baseline
+               library, while a per-request FFN suffix needs the CUDA ABI. */
+            c->cuda_library = cuda.library;
+            c->cuda_api = cuda.api;
+            c->split_available = 1;
+        } else {
+            c->split_available = cuda.split_available;
+            nya_companion_close(&cuda);
+        }
+    }
+#endif
+}
+
 void nya_companion_close(nya_companion *c)
 {
+    if (c->cuda_api) c->cuda_api->shutdown();
+    nya_vendor_close(c->cuda_library);
     if (c->api) c->api->shutdown();
     nya_vendor_close(c->library);
     memset(c, 0, sizeof(*c));
@@ -118,6 +180,7 @@ typedef struct companion_decode {
     const nya_generation_request *request;
     nya_generation_response *response;
     nya_llm_output output;
+    nya_llm_sampler sampler;
     uint32_t previous;
 } companion_decode;
 
@@ -133,7 +196,7 @@ static int32_t companion_sample(void *user, float *logits, uint32_t vocabulary, 
     companion_decode *d = user;
     if (!logits || !token || vocabulary != d->context->tokenizer.vocabulary_size ||
         d->response->generated_tokens >= d->request->max_tokens) return -1;
-    int result = nya_llm_commit_greedy(d->context, d->request, d->response, &d->output,
+    int result = nya_llm_sampler_commit(&d->sampler, d->context, d->request, d->response, &d->output,
         d->previous, logits, token);
     if (result >= 0) d->previous = *token;
     return result;
@@ -142,13 +205,43 @@ static int32_t companion_sample(void *user, float *logits, uint32_t vocabulary, 
 static const char *companion_error(int32_t status)
 {
     switch (status) {
-        case FY_COMPANION_INVALID: return "Invalid Taffy settings. Select page size 0, 16, 32 or 64.";
+        case FY_COMPANION_INVALID: return "Invalid Taffy settings. Check KV format, placement, batch, threads and page size.";
         case FY_COMPANION_MODEL: return "Taffy could not load this GGUF or its vocabulary or context differs.";
         case FY_COMPANION_CONTEXT: return "Taffy could not allocate or validate the requested context.";
         case FY_COMPANION_NO_DISPATCH: return "The requested Taffy attention kernel did not run. Check the model and page size.";
         case FY_COMPANION_ABORT: return "Taffy generation was interrupted or output validation failed.";
         default: return "Taffy inference failed.";
     }
+}
+
+const char *nya_companion_kv(const nya_generation_request *r)
+{
+    /* Preserve the original F16 default and existing page-table installs.
+       NYA_KV_TYPE selects the native provider's default. */
+    return r && r->kv_type ? r->kv_type : "f16";
+}
+
+static const fy_companion_api *request_api(const nya_companion *c, const nya_generation_request *r)
+{
+    return r->gpu_ffn_layers && c->cuda_api ? c->cuda_api : c->api;
+}
+
+/* Decide before emitting any tokens. Never retry a failed module run on a
+   different engine after the client may have received part of the reply. */
+const char *nya_companion_fallback(const nya_companion *c, const char *compute,
+    const nya_generation_request *r, int draft)
+{
+    const char *kv = nya_companion_kv(r);
+    if (draft) return "Draft and MTP verification use nya.";
+    if (r->soft_token_spans) return "Projected media tokens use nya.";
+    if (compute && strcmp(compute,"cpu")) return "The selected base provider uses nya.";
+    if (!strncmp(kv,"turboquant",10)) return "TurboQuant KV storage uses nya.";
+    const fy_companion_api *api = request_api(c,r);
+    if (r->gpu_ffn_layers && (!c->split_available || !api || !(api->capabilities & FY_COMPANION_SPLIT_F16)))
+        return "The installed Taffy module lacks CUDA FFN placement.";
+    if ((!api || !(api->capabilities & FY_COMPANION_OPTIONS)) && (r->gpu_ffn_layers || strcmp(kv,"f16")))
+        return "The installed Taffy module lacks configurable KV or FFN placement.";
+    return NULL;
 }
 
 int nya_companion_generate(const nya_companion *companion, const nya_model *model,
@@ -163,16 +256,37 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
     d.context = c;
     d.response = out;
     memset(out, 0, sizeof(*out));
-    const char *policy = configured_split();
-    int split = policy != NULL, host_ffn = split && !strcmp(policy,"host-ffn");
-    if (split && (!companion->api || !(companion->api->capabilities & FY_COMPANION_SPLIT_F16))) {
-        snprintf(error, capacity, "FYODOR_SPLIT requires a CUDA build of Taffy.");
+    if (!companion->api || !c || !model->generation_supported || !r->prompt ||
+        !r->max_tokens || !r->max_output_bytes || r->max_output_bytes == SIZE_MAX ||
+        (!r->draft_model && r->speculative_tokens) || r->taffy_threads > 512 || r->taffy_batch > 8192 ||
+        !nya_generation_kv_type_valid(nya_companion_kv(r))) {
+        snprintf(error,capacity,"Invalid Taffy request or unsupported text model.");
         return -1;
     }
-    if (!companion->api || !c || !model->generation_supported || strcmp(nya_compute_name(c->compute), "cpu") ||
-        r->temperature != 0 || r->draft_model || r->soft_token_spans || !r->max_tokens ||
-        !r->max_output_bytes || r->max_output_bytes == SIZE_MAX || nya_llm_output_init(&d.output, r->stream)) {
-        snprintf(error, capacity, "Taffy requires a CPU-loaded text model, greedy sampling, FP16 KV and no draft.");
+    const char *fallback = nya_companion_fallback(companion,nya_compute_name(c->compute),r,r->draft_model!=NULL);
+    const fy_companion_api *api = request_api(companion,r);
+    int options = (api->capabilities & FY_COMPANION_OPTIONS) != 0;
+    if ((fallback || !options) && (r->taffy_threads || r->taffy_batch)) {
+        snprintf(error,capacity,"Taffy threads and batch require direct execution on a configurable Taffy module.");
+        return -1;
+    }
+    if (fallback) {
+        nya_model snapshot = *model;
+        int rc = nya_generation_run(&snapshot,r,out,error,capacity);
+        if (!rc) {
+            out->metrics.requested_engine = NYA_TAFFY_ENGINE;
+            out->metrics.fallback_reason = fallback;
+        }
+        return rc;
+    }
+    const char *policy = configured_split();
+    int split = policy != NULL, host_ffn = split && !strcmp(policy,"host-ffn");
+    if (split != companion->split_active) {
+        snprintf(error, capacity, "Restart Fyodor after changing FYODOR_SPLIT.");
+        return -1;
+    }
+    if (nya_llm_output_init(&d.output,r->stream)) {
+        snprintf(error,capacity,"Invalid generation stream options.");
         return -1;
     }
     uint64_t size;
@@ -184,11 +298,15 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
         return -1;
     }
     if (companion_cancelled(&d) || nya_llm_tokenize(c, r->prompt, &prompt, &count, error, capacity)) goto failed;
-    if (!count || count >= c->context_length || r->max_tokens > c->context_length - count) {
-        snprintf(error, capacity, "The requested prompt and continuation exceed the model context.");
+    if (!count || count >= c->context_length) {
+        snprintf(error, capacity, "The tokenized prompt fills or exceeds the model context.");
         goto failed;
     }
-    if (nya_plan_admit_companion(c, count + r->max_tokens, error, capacity)) goto failed;
+    size_t limit = c->context_length - count;
+    if (limit > r->max_tokens) limit = r->max_tokens;
+    if (limit < r->max_tokens) out->stop_reason = NYA_GENERATION_STOP_CONTEXT;
+    if (nya_plan_admit_companion(c, count + limit, r, error, capacity) ||
+        nya_llm_sampler_init(&d.sampler,c,r,error,capacity)) goto failed;
     d.previous = prompt[count - 1];
     out->text = malloc(r->max_output_bytes + 1);
     if (!out->text) {
@@ -198,24 +316,33 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
     out->text[0] = '\0';
     out->seed = r->seed;
     out->prompt_tokens = count;
-    fy_companion_request input = {sizeof(input), FY_COMPANION_ABI, model->path, prompt,
-        (uint32_t)count, (uint32_t)r->max_tokens, c->tokenizer.vocabulary_size, &d,
-        companion_cancelled, companion_sample};
+    const char *kv = nya_companion_kv(r);
+    fy_companion_options_request input = {0};
+    input.base = (fy_companion_request){options ? sizeof(input) : sizeof(input.base), FY_COMPANION_ABI, model->path, prompt,
+        (uint32_t)count, (uint32_t)limit, c->tokenizer.vocabulary_size, &d, companion_cancelled, companion_sample};
+    input.kv_type = !strcmp(kv,"f32") ? FY_COMPANION_KV_F32 : !strcmp(kv,"q8_0") ? FY_COMPANION_KV_Q8_0 :
+        !strcmp(kv,"q4_0") ? FY_COMPANION_KV_Q4_0 : FY_COMPANION_KV_F16;
+    input.threads = r->taffy_threads;
+    input.batch = r->taffy_batch;
+    input.gpu_ffn = r->gpu_ffn_layers;
+    input.layers = c->block_count;
+    input.split = host_ffn ? FY_COMPANION_HOST_FFN : split ? (uint32_t)strtoul(policy,NULL,10) : 0;
+    int gpu = split || input.gpu_ffn;
     /* Advertise the extension only on the negotiated split path. Older CPU
        libraries require an exact v1 struct_size, even with spare storage. */
     fy_companion_split_result result = {0};
-    result.base.struct_size = split ? (uint32_t)sizeof(result) : (uint32_t)sizeof(result.base);
+    result.base.struct_size = gpu ? (uint32_t)sizeof(result) : (uint32_t)sizeof(result.base);
     result.base.abi = FY_COMPANION_ABI;
-    int32_t status = companion->api->run(&input, &result.base);
-    if (split && (status == FY_COMPANION_NO_DISPATCH || (!status &&
+    int32_t status = api->run(&input.base, &result.base);
+    if (gpu && (status == FY_COMPANION_NO_DISPATCH || (!status &&
         (result.base.abi != FY_COMPANION_ABI || result.base.struct_size != sizeof(result) ||
          result.base.page_size || result.base.paged_heads || !result.device_weights_bytes ||
-         !result.device_kv_bytes || result.device_kv_bytes > result.base.kv_bytes)))) {
-        snprintf(error, capacity, "Taffy did not confirm CUDA split weights and FP16 KV placement.");
+         (split != (result.device_kv_bytes != 0)) || result.device_kv_bytes > result.base.kv_bytes)))) {
+        snprintf(error, capacity, "Taffy did not confirm CUDA weight and KV placement.");
         goto failed;
     }
-    if (status || !out->generated_tokens || (out->stop_reason == NYA_GENERATION_STOP_LENGTH &&
-        out->generated_tokens != r->max_tokens)) {
+    if (status || !out->generated_tokens || ((out->stop_reason == NYA_GENERATION_STOP_LENGTH ||
+        out->stop_reason == NYA_GENERATION_STOP_CONTEXT) && out->generated_tokens != limit)) {
         snprintf(error, capacity, "%s", companion_error(status));
         goto failed;
     }
@@ -224,13 +351,19 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
         goto failed;
     }
     free(prompt);
+    nya_llm_sampler_free(&d.sampler);
     out->target_steps = count + out->generated_tokens - 1;
     nya_generation_metrics *m = &out->metrics;
     m->engine = NYA_TAFFY_ENGINE;
     m->compute = split ? "cuda" : "cpu";
-    m->execution = split ? (host_ffn ? "cuda-attn-cpu-ffn" : "cpu-cuda-layers") :
+    m->execution = split ? (host_ffn ? input.gpu_ffn ? "cuda-attn-split-ffn" : "cuda-attn-cpu-ffn" : "cpu-cuda-layers") :
+        input.gpu_ffn ? "cpu-cuda-ffn" :
         result.base.paged_heads ? "cpu-paged" : out->generated_tokens > 1 ? "cpu-standard" : "prefill-only";
-    m->kv_type = "f16";
+    m->gpu_ffn_layers = input.gpu_ffn;
+    m->taffy_threads = input.threads;
+    m->taffy_batch = input.batch;
+    m->kv_type = input.kv_type==FY_COMPANION_KV_F32 ? "f32" : input.kv_type==FY_COMPANION_KV_Q8_0 ? "q8_0" :
+        input.kv_type==FY_COMPANION_KV_Q4_0 ? "q4_0" : "f16";
     m->page_size = result.base.paged_heads ? result.base.page_size : 0;
     m->paged_attention_calls = result.base.paged_heads;
     m->host_kv_bytes = result.base.kv_bytes - result.device_kv_bytes;
@@ -246,6 +379,7 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
 
 failed:
     free(prompt);
+    nya_llm_sampler_free(&d.sampler);
     nya_generation_response_free(out);
     if (companion_cancelled(&d)) snprintf(error, capacity, "Generation cancelled.");
     return -1;

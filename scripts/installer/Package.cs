@@ -12,6 +12,7 @@ namespace FyodorSetup
     {
         const string Marker = ".fyodor-install.manifest";
         const string Header = "Fyodor installation v3";
+        const string CudaHeader = "Fyodor installation v4";
         const string PreviousHeader = "Fyodor installation v2";
         const string Taffy = "backend/taffy/taffy.dll";
         const string TaffyLicense = "backend/taffy/LICENSE.txt";
@@ -32,6 +33,28 @@ namespace FyodorSetup
             "Start-Fyodor-Companion.cmd", "Start-Fyodor-TUI.cmd", "Start-Fyodor.cmd",
             "THIRD-PARTY-NOTICES.txt", Taffy, TaffyLicense, Remover
         };
+
+        // CPU Taffy stays installed. A CUDA plugin is usable only together
+        // with its three matching runtime DLLs, all from the same major version.
+        const string TaffyCuda = "backend/taffy/taffy-cuda.dll";
+        static readonly string[] CudaFiles = {
+            TaffyCuda, "backend/taffy/cudart64_12.dll", "backend/taffy/cublas64_12.dll", "backend/taffy/cublasLt64_12.dll",
+            "backend/taffy/cudart64_13.dll", "backend/taffy/cublas64_13.dll", "backend/taffy/cublasLt64_13.dll"
+        };
+
+        static bool HasCuda(Dictionary<string, string> files)
+        {
+            int count = 0;
+            foreach (string file in CudaFiles)
+                if (files.ContainsKey(file)) count++;
+            if (count == 0) return false;
+            foreach (string major in new[] { "12", "13" })
+                if (count == 4 && files.ContainsKey(TaffyCuda)
+                    && files.ContainsKey("backend/taffy/cudart64_" + major + ".dll")
+                    && files.ContainsKey("backend/taffy/cublas64_" + major + ".dll")
+                    && files.ContainsKey("backend/taffy/cublasLt64_" + major + ".dll")) return true;
+            throw new InvalidDataException("Taffy needs a complete set of matching CUDA 12 or CUDA 13 libraries.");
+        }
 
         static void Require(bool ok, string message)
         {
@@ -101,18 +124,21 @@ namespace FyodorSetup
             // v1 predates the font notice. Neither v1 nor v2 owned Taffy.
             bool legacy = lines.Length == Files.Length - 2 && lines[0] == LegacyHeader;
             bool previous = lines.Length == Files.Length - 1 && lines[0] == PreviousHeader;
-            Require(legacy || previous || (lines.Length == Files.Length + 1 && lines[0] == Header), invalid);
+            bool cuda = lines.Length == Files.Length + 5 && lines[0] == CudaHeader;
+            Require(legacy || previous || cuda || (lines.Length == Files.Length + 1 && lines[0] == Header), invalid);
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 1; i < lines.Length; ++i)
             {
                 string[] pair = lines[i].Split('\t');
-                Require(pair.Length == 2 && Array.IndexOf(Files, pair[1]) >= 0
+                Require(pair.Length == 2 && (Array.IndexOf(Files, pair[1]) >= 0
+                    || (cuda && Array.IndexOf(CudaFiles, pair[1]) >= 0))
                     && (!legacy || pair[1] != FontNotice)
                     && (!(legacy || previous) || (pair[1] != Taffy && pair[1] != TaffyLicense))
                     && !result.ContainsKey(pair[1]) && pair[0].Length == 64, invalid);
                 foreach (char c in pair[0]) Require(Uri.IsHexDigit(c), invalid);
                 result.Add(pair[1], pair[0]);
             }
+            Require(HasCuda(result) == cuda, invalid);
             return result;
         }
 
@@ -148,13 +174,21 @@ namespace FyodorSetup
         static void CheckSourceOutput(string stage, Dictionary<string, string> payload)
         {
             const string invalid = "The local build produced unexpected files.";
+            // A local compiler may add a plugin, remove it, or change CUDA
+            // versions. Read the final list from the staged files only.
+            foreach (string name in CudaFiles)
+            {
+                payload.Remove(name);
+                if (File.Exists(At(stage, name))) payload.Add(name, null);
+            }
+            HasCuda(payload);
             var expected = new HashSet<string>(StringComparer.Ordinal);
             foreach (string name in payload.Keys)
             {
                 string file = At(stage, name);
                 expected.Add(file);
                 Require(new FileInfo(file).Length > 0, "Empty build output " + name);
-                if (name != Taffy && !name.EndsWith(".exe", StringComparison.Ordinal))
+                if (payload[name] != null)
                     Require(HashFile(file) == payload[name], "The build modified " + name);
             }
             expected.Add(At(stage, "backend"));
@@ -166,7 +200,7 @@ namespace FyodorSetup
             Require(expected.Count == 0, invalid);
         }
 
-        static void Stage(string stage, Action<int, string> progress, int buildMode)
+        static Dictionary<string, string> Stage(string stage, Action<int, string> progress, int buildMode)
         {
             Report(progress, 2, "Verifying package");
             Directory.CreateDirectory(At(stage, "backend/companions"));
@@ -180,7 +214,7 @@ namespace FyodorSetup
                 using (var zip = new ZipArchive(data, ZipArchiveMode.Read))
                 {
                     string prefix = "Fyodor-" + BuildInfo.Version + "-windows-x64/";
-                    long total = 0;
+                    long total = 0, cudaBytes = 0;
                     foreach (ZipArchiveEntry entry in zip.Entries)
                     {
                         string path = entry.FullName;
@@ -197,19 +231,21 @@ namespace FyodorSetup
                             Require(entry.Length == 0, "Invalid package directory.");
                             continue;
                         }
-                        Require(name != Remover && Array.IndexOf(Files, name) >= 0
-                            && entry.Length > 0 && entry.Length <= 536870912L - total,
+                        bool optional = Array.IndexOf(CudaFiles, name) >= 0;
+                        Require(name != Remover && (optional || Array.IndexOf(Files, name) >= 0)
+                            && entry.Length > 0 && entry.Length <= (optional ? 2147483648L - cudaBytes : 536870912L - total),
                             "Unexpected package entry " + name);
-                        total += entry.Length;
+                        if (optional) cudaBytes += entry.Length;
+                        else total += entry.Length;
                         string file = At(stage, name);
                         using (Stream input = entry.Open()) Copy(input, file, entry.Length, name);
                         // The final executable hashes are taken after compilation.
-                        payload.Add(name, name == Taffy || name.EndsWith(".exe", StringComparison.Ordinal) ? null : HashFile(file));
-                        Report(progress, 5 + (buildMode == 0 ? 65 : 35) * payload.Count / Files.Length, "Extracting " + entry.Name);
+                        payload.Add(name, optional || name == Taffy || name.EndsWith(".exe", StringComparison.Ordinal) ? null : HashFile(file));
+                        Report(progress, 5 + (buildMode == 0 ? 65 : 35) * payload.Count / zip.Entries.Count, "Extracting " + entry.Name);
                     }
                 }
             }
-            Require(payload.Count == Files.Length - 1, "The package is incomplete.");
+            Require(payload.Count == Files.Length - 1 + (HasCuda(payload) ? 4 : 0), "The package is incomplete.");
             if (buildMode != 0)
             {
                 SourceBuild.Compile(stage, buildMode == 2, progress);
@@ -218,10 +254,14 @@ namespace FyodorSetup
             }
             using (Stream data = Resource(Remover)) Copy(data, At(stage, Remover), data.Length, Remover);
             payload.Add(Remover, null);
-            var lines = new List<string> { Header };
-            foreach (string name in Files)
-                lines.Add((payload[name] ?? HashFile(At(stage, name))) + "\t" + name);
+            var lines = new List<string> { HasCuda(payload) ? CudaHeader : Header };
+            var inventory = new List<string>(Files);
+            inventory.AddRange(CudaFiles);
+            foreach (string name in inventory)
+                if (payload.ContainsKey(name))
+                    lines.Add((payload[name] ?? HashFile(At(stage, name))) + "\t" + name);
             File.WriteAllLines(At(stage, Marker), lines, new UTF8Encoding(false));
+            return payload;
         }
 
         // Remove only known temporary files. Never recursively delete a folder.
@@ -232,6 +272,7 @@ namespace FyodorSetup
                 if (scratch)
                 {
                     foreach (string name in Files) File.Delete(At(root, name));
+                    foreach (string name in CudaFiles) File.Delete(At(root, name));
                     File.Delete(At(root, Marker));
                 }
                 foreach (string name in new string[] { "backend/companions", "backend/taffy", "backend", "" })
@@ -276,7 +317,7 @@ namespace FyodorSetup
             bool keepBackup = false, freshInPlace = false;
             try
             {
-                if (!remove) Stage(stage, progress, buildMode);
+                var staged = remove ? null : Stage(stage, progress, buildMode);
                 if (!remove && !Directory.Exists(root))
                 {
                     Report(progress, 90, "Installing Fyodor");
@@ -306,14 +347,27 @@ namespace FyodorSetup
                             });
                         }
                     }
-                    var names = new List<string>(Files) { Marker };
+                    var names = new List<string>(Files);
+                    foreach (string file in CudaFiles)
+                    {
+                        if ((previous != null && previous.ContainsKey(file)) || (!remove && staged.ContainsKey(file)))
+                            names.Add(file);
+                        else if (!remove)
+                        {
+                            // Installing around an unowned DLL could load the wrong plugin.
+                            string local = At(root, file);
+                            Require(!File.Exists(local), "Move the local Taffy library before installing: " + local);
+                        }
+                    }
+                    names.Add(Marker);
                     int index = 0;
                     int start = remove ? 0 : buildMode == 0 ? 70 : 86;
                     foreach (string item in names)
                     {
                         string name = item;
+                        bool retire = remove || (name != Marker && !staged.ContainsKey(name));
                         Report(progress, start + (++index * (98 - start) / names.Count),
-                            (remove ? "Removing " : "Installing ") + Path.GetFileName(name));
+                            (retire ? "Removing " : "Installing ") + Path.GetFileName(name));
                         string target = At(root, name), saved = At(backup, name);
                         if (name == Marker)
                             Require(oldMarker == (File.Exists(target) ? HashFile(target) : null),
@@ -325,17 +379,17 @@ namespace FyodorSetup
                             bool owned = previous != null && (name == Marker ||
                                 (previous.ContainsKey(name) && HashFile(target) == previous[name]));
                             if (!owned && remove) continue;
-                            Require(owned, "A local file would be overwritten: " + target);
-                            if (remove) File.Move(target, saved);
+                            Require(owned, "A local file would be changed: " + target);
+                            if (retire) File.Move(target, saved);
                             else File.Replace(At(stage, name), target, saved);
                             rollback.Push(delegate {
                                 CheckPath(saved);
                                 CheckPath(target);
-                                if (remove) File.Move(saved, target);
+                                if (retire) File.Move(saved, target);
                                 else File.Replace(saved, target, null);
                             });
                         }
-                        else if (!remove)
+                        else if (!retire)
                         {
                             File.Move(At(stage, name), target);
                             rollback.Push(delegate { CheckPath(target); File.Move(target, At(stage, name)); });

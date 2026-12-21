@@ -316,10 +316,11 @@ mod tests {
             assert!(verify(input.as_bytes(), io::sink(), &update).is_err());
         }
         assert!(
-            !select(release("v0.4.1"), "0.4.2", target)
+            !select(release("v0.4.2"), "0.4.3", target)
                 .unwrap()
                 .available
         );
+        assert!(select(release("v0.4.3"), "0.4.2", target).unwrap().available);
         for tag in ["v1.1.0-rc1", "v1.0", "v1.00.2", "v1.2.3/../x"] {
             assert!(select(release(tag), "0.1.1", target).is_err());
         }

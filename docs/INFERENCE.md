@@ -1,13 +1,35 @@
 # Cache, offloading and auxiliary models
 
-Open **Models** and select a text model with the **nya** engine. The controls under **Cache and decoding** apply to the next native generation. Leave a field at its runtime default to inherit the backend setting. Choose **Estimate memory** to see RAM and VRAM for a target at the chosen context length. Allow extra memory for the draft, encoder and other programs.
+Open **Models** and select a text model with **nya** or **Taffy**. The controls under **Cache and decoding** apply to the next local generation. Leave a field at its runtime default to inherit the backend setting. Choose **Estimate memory** to see RAM and VRAM for a target at the chosen context length. Allow extra memory for the draft, encoder and other programs.
 
 ## Pick a cache and a device
 
 - **FP32** is the standard native cache. Choose **CPU** for compressed KV and leave paging off (`NYA_PAGE_SIZE=0`). FP16, Q8_0 and Q4_0 trade precision for space. TurboQuant 3 and 4 use a reference implementation with additional head-size constraints. A smaller cache can change output and can cost extra compute.
 - **GPU FFN layers** uses CUDA for the last N dense feed-forward blocks during CPU decoding. Start with a few layers. The count cannot exceed the target depth. Set it to 0 to disable this split. The CPU retains the mapped weights, attention, KV cache and batched prefill. The split uses additional VRAM and does not eliminate the host memory requirement.
 - **Load draft or MTP** adds a second GGUF to the registry. Select it under **Speculative decoding** and choose a window of 1–32 tokens. Start with 4. Use the same tokenizer and normalization. Gemma 4 MTP assistants also require compatible target hidden width and local and global KV geometry. For compressed KV, select CPU for both models. Leave presence and frequency penalties at zero for speculative requests.
-- **Taffy** is the bundled CPU companion with greedy decoding and a fixed FP16 cache. Use the native engine for the controls above. Use `engine: "taffy"` in a generation request. The former `llama-fyodor` ID remains an alias. A trusted absolute `FYODOR_TAFFY_LIBRARY` override takes precedence over `FYODOR_LLAMA_LIBRARY` and the bundled library. Use a CUDA-capable override for split execution.
+- **Taffy** uses the same sampler as nya. Set temperature, top-p, top-k, seed and repetition penalties for each request. Choose `f16` (default), `f32`, `q8_0` or `q4_0` KV. With the CUDA module, select the final dense FFN layers to place on the GPU. Use `engine: "taffy"` in a generation request. The former `llama-fyodor` ID remains an alias. A trusted absolute `FYODOR_TAFFY_LIBRARY` override takes precedence over `FYODOR_LLAMA_LIBRARY` and the bundled library. With the bundled CUDA module, choose Taffy split in Models and restart Fyodor. Keep the model loaded on the CPU for native inspection. The split handles GPU placement separately. For terminal chat use `--engine taffy --device cuda`. Check `taffy_split` for availability and `taffy_split_active` for the current selection in `GET /api/v1/capabilities`.
+
+### Configuring Taffy
+
+For a CPU-loaded model, try a request to `POST /api/v1/generate` such as
+
+```json
+{"engine":"taffy","model_id":1,"prompt":"Write a haiku","max_tokens":48,
+ "temperature":0.7,"top_p":0.95,"top_k":40,"seed":42,"presence_penalty":0.2,
+ "frequency_penalty":0.1,"kv_type":"q8_0","taffy_threads":6,"taffy_batch":256}
+```
+
+`taffy_threads` accepts 1–512 CPU workers and `taffy_batch` accepts 1–8192
+prompt tokens per batch. Omit them to use the defaults. On older deployments
+check `taffy_controls` in capabilities before using the shared controls.
+`taffy_options` indicates that the loaded library implements the extended
+cache, placement, thread and batch options. Remove any old library override
+and restart to use the new bundled version.
+
+Draft models, MTP assistants, TurboQuant and native accelerator model loads
+use nya. Check the plan and response metrics for the actual engine,
+`requested_engine` and `fallback_reason`. A fallback still needs a combination
+of settings supported by nya. For example, use CPU for compressed caches.
 
 The planner estimates memory before work starts. Actual use varies with prompt length, generated tokens and device availability. Check `metrics.kv_type`, `host_kv_bytes`, `device_weights_bytes`, `gpu_ffn_layers` and `gpu_ffn_calls` on the native response. Compare `accepted_draft_tokens` with `draft_tokens` along with wall time. Rejected proposals cost work.
 

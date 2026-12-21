@@ -47,8 +47,10 @@ static void nya_compat_response(nya_text_builder *b, int style, uint64_t id, con
         nya_builder_append(b,style == 3 ? "\"text\":" : "\"message\":{\"role\":\"assistant\",\"content\":");
         nya_builder_append_json_string(b,r->text);
         if (style != 3) nya_builder_append(b,"}");
-        nya_builder_append(b,",\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":%zu,\"completion_tokens\":%zu,\"total_tokens\":%zu}}",
+        nya_builder_append(b,",\"logprobs\":null,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":%zu,\"completion_tokens\":%zu,\"total_tokens\":%zu}",
             nya_compat_finish_reason(r),r->prompt_tokens,r->generated_tokens,r->prompt_tokens+r->generated_tokens);
+        if (r->metrics.requested_engine || nya_companion_engine(r->metrics.engine)) nya_generation_metrics_json(b,r);
+        nya_builder_append(b,"}");
     }
 }
 
@@ -214,10 +216,11 @@ static int nya_handle_compat_generate(nya_socket client, nya_server *server, con
     int count_only = strcmp(r->path,"/v1/messages/count_tokens") == 0;
     const char *common[] = {"model","messages","max_tokens","max_completion_tokens","temperature","top_p","seed","stream","n",
         "stop","stream_options","top_k","presence_penalty","frequency_penalty","logit_bias","logprobs","top_logprobs",
-        "kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers"};
+        "kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers","engine","taffy_threads","taffy_batch"};
     const char *anthropic[] = {"model","messages","max_tokens","temperature","top_p","top_k","stream","system"};
     const char *completion[] = {"model","prompt","max_tokens","temperature","top_p","seed","stream","n",
-        "stop","stream_options","top_k","presence_penalty","frequency_penalty","logit_bias","logprobs","kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers"};
+        "stop","stream_options","top_k","presence_penalty","frequency_penalty","logit_bias","logprobs","kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers",
+        "engine","taffy_threads","taffy_batch"};
     const char *const *allowed = r->api_style == 2 ? anthropic : r->api_style == 3 ? completion : common;
     size_t allowed_count = (r->api_style == 2 ? sizeof(anthropic) : r->api_style == 3 ? sizeof(completion) : sizeof(common)) / sizeof(*allowed);
     if (!nya_content_type_is_json(r->content_type)) return nya_api_error(server,client,r->api_style,415,"Unsupported Media Type","json_required","Use Content-Type: application/json.",origin);
@@ -254,7 +257,8 @@ static int nya_handle_compat_generate(nya_socket client, nya_server *server, con
     nya_builder_init(&b,json,json_capacity);
     nya_builder_append(&b,"{\"model_id\":%" PRIu64 ",\"prompt\":",id); nya_builder_append_json_string(&b,prompt);
     const char *fields[] = {"temperature","top_p","seed","max_tokens","max_completion_tokens","top_k",
-        "presence_penalty","frequency_penalty","stream","stream_options","stop","kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers"};
+        "presence_penalty","frequency_penalty","stream","stream_options","stop","kv_type","draft_model_id","speculative_tokens","gpu_ffn_layers",
+        "engine","taffy_threads","taffy_batch"};
     int has_max = 0;
     for (size_t i = 0; i < sizeof(fields)/sizeof(*fields); ++i) {
         const char *field = fields[i];

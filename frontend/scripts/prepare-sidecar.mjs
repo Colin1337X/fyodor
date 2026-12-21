@@ -1,6 +1,7 @@
 import {copyFile,mkdir,stat,readFile,readdir,unlink,rmdir} from 'node:fs/promises';
 import {resolve,dirname,basename} from 'node:path';
 import process from 'node:process';
+import {checkTaffyRuntime} from '../../scripts/release/taffy-runtime.mjs';
 import {checkResource,checkResourceTree} from '../../scripts/package_resources.mjs';
 const root=resolve(import.meta.dirname,'../..'),ext=process.platform==='win32'?'.exe':'';
 const destination=resolve(root,'frontend/src-tauri/resources/backend');
@@ -36,17 +37,15 @@ for(const entry of await readdir(destination,{withFileTypes:true})){
 // Package the exact platform library and its notices. Never copy a compiler tree.
 if (process.env.FYODOR_TAFFY_DIR) {
   const dir=resolve(process.env.FYODOR_TAFFY_DIR);
-  const name={win32:'taffy.dll',darwin:'libtaffy.dylib',linux:'libtaffy.so'}[process.platform];
   const target=resolve(destination,'taffy');
+  checkTaffyRuntime(dir,process.platform,process.env.FYODOR_EXPECT_TAFFY_CUDA);
+  if(dir===target)throw Error('Use a separate Taffy build directory.');
   await mkdir(target,{recursive:true});
-  for(const entry of await readdir(target,{withFileTypes:true}))
-    if(!entry.isFile()||![name,'LICENSE.txt'].includes(entry.name))
-      throw Error('Unexpected file in Taffy output: '+entry.name);
-  for(const item of [name,'LICENSE.txt']){
-    const file=resolve(dir,item);
-    if(!(await exists(file)))throw Error('Missing Taffy runtime file '+file);
-    await copyFile(file,resolve(target,item));
-  }
+  const existing=await readdir(target);
+  if(existing.length)checkTaffyRuntime(target,process.platform);
+  const names=await readdir(dir);
+  for(const item of names)await copyFile(resolve(dir,item),resolve(target,item));
+  for(const item of existing)if(!names.includes(item))await unlink(resolve(target,item));
 }
 // The separate Companion tools still ship alongside the native executables.
 const companions=resolve(destination,'companions');

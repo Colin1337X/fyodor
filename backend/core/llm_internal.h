@@ -261,8 +261,18 @@ typedef struct nya_llm_output {
 
 int nya_llm_output_init(nya_llm_output *output, const nya_generation_stream *stream);
 int nya_llm_output_flush(nya_llm_output *output, nya_generation_response *response, int final);
-int nya_llm_commit_greedy(const nya_llm_context *context, const nya_generation_request *request,
-    nya_generation_response *response, nya_llm_output *output, uint32_t previous, float *logits, uint32_t *next);
+typedef struct nya_llm_sampler {
+    struct nya_llm_probability *candidates;
+    size_t *counts;
+    uint64_t rng;
+} nya_llm_sampler;
+
+int nya_llm_sampler_init(nya_llm_sampler *sampler, const nya_llm_context *context,
+    const nya_generation_request *request, char *error, size_t error_capacity);
+void nya_llm_sampler_free(nya_llm_sampler *sampler);
+int nya_llm_sampler_commit(nya_llm_sampler *sampler, const nya_llm_context *context,
+    const nya_generation_request *request, nya_generation_response *response, nya_llm_output *output,
+    uint32_t previous, float *logits, uint32_t *next);
 
 /* Run the CPU transformer and sampling loop. */
 int nya_llm_generate(

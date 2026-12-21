@@ -20,13 +20,13 @@ export async function terminate(child) {
   }
 }
 
-export async function startBackend(binary, cwd, env, extra = []) {
+export async function startBackend(binary, cwd, env, extra = [], startupTimeout = 10_000) {
   const child = spawn(binary, ['--bind', HOST, '--port', '0', ...extra], {
     env, cwd, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
   });
   const lines = createInterface({ input: child.stdout });
   try {
-    const signal = AbortSignal.timeout(10_000);
+    const signal = AbortSignal.timeout(startupTimeout);
     const line = await Promise.race([
       once(lines, 'line', { signal }).then(([line]) => line),
       once(child, 'exit', { signal }).then(([code]) => { throw Error('Backend exited early with ' + code); }),

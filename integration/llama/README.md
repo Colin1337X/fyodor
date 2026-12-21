@@ -4,23 +4,82 @@
 
 ## Bundled Taffy engine
 
-Select **Taffy** for greedy text generation with a CPU-loaded model and FP16 KV. It uses the patched llama.cpp engine and Fyodor’s C attention adapter. The installed backend finds the library in its adjacent `taffy` directory. Taffy is the public name for the former `llama-fyodor` engine. The C entry point `llama_fyodor_companion_v1` stays unchanged so compatible older builds can still load.
+Select **Taffy** for text generation with the patched llama.cpp engine and Fyodor’s C attention adapter. The installed backend finds the library in its adjacent `taffy` directory. Taffy is the public name for the former `llama-fyodor` engine. The C entry point `llama_fyodor_companion_v1` stays unchanged so compatible older builds can still load.
 
-To build just that directory, run this from the Fyodor source root with Node.js 22+, Git, CMake 3.25+, a C17 and C++17 toolchain, and Make or Ninja. Windows uses x64 MinGW-w64 with `gcc.exe`, `g++.exe` and `mingw32-make.exe` on PATH.
+For example, to use two CPU threads, a prompt batch of 128 and an 8-bit cache, run
 
 ```sh
-node integration/llama/build_taffy.mjs --output build/taffy --jobs 2 --portable
+fyodor chat --engine taffy --device cpu --model model.gguf --prompt "Hello" --threads 2 --batch 128 --kv-type q8_0
+```
+
+Taffy supports `f16` (default), `f32`, `q8_0` and `q4_0` for both keys and values. The quantized formats require flash attention and head widths divisible by 32. Their reported cache footprint includes any per-layer rotation matrices. The pinned upstream engine stores `f32` caches in full precision and casts them to FP16 for flash attention. Fyodor’s optional paged attention adapter requires CPU execution and `f16`.
+
+For `POST /api/v1/generate`, set `engine` to `taffy` and supply the desired controls alongside the loaded model ID and prompt.
+
+| CLI | JSON field | Values |
+| --- | --- | --- |
+| `--kv-type` | `kv_type` | `f16`, `f32`, `q8_0`, `q4_0` |
+| `--threads` | `taffy_threads` | 1–512 workers for prefill and decode |
+| `--batch` | `taffy_batch` | 1–8192 prompt tokens per batch, default 512 |
+| `--gpu-ffn-layers` | `gpu_ffn_layers` | 0 to the model depth on supported dense models |
+
+The host handles sampling, including temperature, top-k, top-p, seed and penalties. Draft or MTP verification, projected media tokens and TurboQuant use the native nya path. Omit Taffy-specific thread and batch settings for those requests. Check the returned execution metrics and fallback reason to see which engine ran.
+
+The [Windows](../../scripts/installer/README.md) and [Linux](../../scripts/source-install/README.md) source installers check the GPU before compiling. A working NVIDIA driver, one GPU with an unambiguous NVML memory reading, and a compatible CUDA 12 or 13 toolkit enable the additional CUDA split module. The CPU engine remains installed. macOS uses the CPU engine.
+
+To build just the Taffy directory, run these commands from the source root with Node.js 22.12+, Git, CMake 3.25+, a C17 and C++17 toolchain, and Make or Ninja. Windows uses x64 MinGW-w64 with `gcc.exe`, `g++.exe` and `mingw32-make.exe` on PATH. A Windows CUDA build also needs Ninja and an x64 MSVC developer shell with the Windows SDK. Windows Setup initializes the developer environment for you.
+
+```sh
+node integration/llama/build_taffy.mjs --probe --gpu auto
+node integration/llama/build_taffy.mjs --output build/taffy --jobs 2 --gpu auto
 ```
 
 The script verifies the [upstream archive](https://codeload.github.com/ggml-org/llama.cpp/tar.gz/0c4e8c850d34eaa7e6db4760ed764a3ade667f28) and the reviewed patch before compiling in a private temporary directory. For offline builds set `FYODOR_TAFFY_ARCHIVE` to a local copy of the archive. Its SHA-256 is `264c8b3ddd9af1faf55fd02141b9df6c9b9fd2a7548faf319a76a83733a8676d`. When updating upstream, review the new archive and update both the manifest and the independent archive pin in `build_taffy.mjs`.
 
-Use `--portable` for redistribution. On x64 it explicitly disables GGML’s default AVX, AVX2 and related compiler settings. Omit the flag for CPU tuning on the current device. The library links GGML and Fyodor decode statically. Keep the generated `LICENSE.txt` with `taffy.dll` on Windows, `libtaffy.so` on Linux or `libtaffy.dylib` on macOS. The bundle is CPU-only. A CUDA split requires a separate compatible build.
+Use `--portable` for redistribution. On x64 it explicitly disables GGML’s default AVX, AVX2 and related compiler settings. Omit the flag for CPU tuning on the current device. The library links GGML and Fyodor decode statically. Keep the generated `LICENSE.txt` with `taffy.dll` on Windows, `libtaffy.so` on Linux or `libtaffy.dylib` on macOS. The CUDA module is specific to the detected compute capability. For a generic CPU distribution use `--portable --gpu cpu`.
+
+### CUDA setup
+
+The probe reads the GPU compute capability from `nvidia-smi`, checks `nvcc --list-gpu-code` for an exact target and verifies development headers and tools. It reports the reason if automatic selection falls back to CPU. Set `CUDA_PATH` to the toolkit root for a nonstandard installation. The VRAM check requires a single NVIDIA GPU with `CUDA_VISIBLE_DEVICES` unset. Install NVRTC and cuBLAS along with nvcc. On Windows, use `FYODOR_TAFFY_CUDA_RUNTIME_DIR` for a separate directory of trusted matching cuBLAS, cuBLASLt and CUDA runtime DLLs. `NYA_NVRTC_INCLUDE_DIR` can point to a separate directory containing `nvrtc.h`.
+
+Use `--gpu cuda` to require a compatible GPU and toolkit, or `--gpu cpu` to skip detection. The probe only reports the selection. A required CUDA build fails if unsupported. After compilation starts, a failed CUDA build stops the install so that you can inspect the diagnostics or explicitly retry with CPU. Use a fresh output directory when changing the selected GPU or toolkit.
+
+Keep `taffy-cuda.dll` with all three matching NVIDIA DLLs on Windows. On Linux, keep `libtaffy-cuda.so` beside `libtaffy.so` and leave the CUDA runtime installed. Both builds require a CUDA-enabled native Fyodor backend for live memory checks. The installed backend discovers the modules in its adjacent `taffy` directory. A custom `FYODOR_TAFFY_LIBRARY` or legacy `FYODOR_LLAMA_LIBRARY` override takes priority.
+
+### Run a split
+
+In Models, choose Taffy and enable CUDA split for the next launch. Restart Fyodor and load the GGUF using CPU for the native provider. With a compatible dense model, attention and the KV cache run on the GPU and feed-forward weights start on the CPU. For a server, set `FYODOR_SPLIT=host-ffn` before launch, or use a positive number of final transformer layers. Explicit settings override the desktop preference. A saved preference can fall back to CPU. An explicit CUDA request reports an error if unavailable.
+
+With `host-ffn`, use `--gpu-ffn-layers N` to place the gate, up and down projections of the final N blocks on the GPU. A numeric split already places those projections with their blocks. To keep attention and KV on CPU while offloading just those projections, leave `FYODOR_SPLIT` unset and pass `--gpu-ffn-layers N` without a `--device` argument.
+
+```sh
+fyodor doctor
+fyodor chat --engine taffy --device cuda --model model.gguf --prompt "Hello"
+fyodor chat --engine taffy --device host-ffn --gpu-ffn-layers 2 --kv-type q8_0 --model model.gguf --prompt "Hello"
+node backend/tests/taffy_bundle.mjs /path/to/backend /path/to/dense.gguf --require-cuda
+```
+
+`GET /api/v1/capabilities` reports `taffy_split` for availability and `taffy_split_active` for the current process. For a completed generation, check `metrics.execution`, `metrics.device_weights_bytes` and `metrics.device_kv_bytes`. Only a supported model with enough free RAM and VRAM can run a split.
+
+### Test the companion ABI
+
+The [request extension](../../backend/decode/fyodor_companion.h) requires the `FY_COMPANION_OPTIONS` capability. Pass the extended request size only when the module advertises it. An original v1 request retains its environment-driven placement and FP16 cache.
+
+Run the direct test with a TinyLlama 1.1B GGUF (22 layers, 32,000 tokens) and unset `FYODOR_SPLIT`, `FYODOR_LLAMA_PAGE_SIZE` and `FYODOR_UBATCH`. This Windows example uses MinGW-w64.
+
+```powershell
+gcc -std=c17 -O2 -Ibackend/decode integration/llama/tests/taffy_options.c -o taffy-options.exe
+.\taffy-options.exe (Resolve-Path build/taffy/taffy.dll).Path .tools/tinyllama-q4_k_m.gguf
+.\taffy-options.exe (Resolve-Path build/taffy/taffy-cuda.dll).Path .tools/tinyllama-q4_k_m.gguf --cuda
+```
+
+The CPU test checks legacy requests, batched prefill, all four cache sizes, logits and invalid options. The CUDA test also checks one offloaded FFN with host KV and then the same FFN with GPU attention and device KV.
 
 ## Research and benchmark builds
 
 The [four-model parity test](../../docs/FOUR_MODEL_PARITY.md) builds the same MTP driver against [upstream CUDA libraries](stock/README.md) and the [optimized CPU backend](zen/README.md). The audit checks raw tokens and commit groups before it compares rates.
 
-For CUDA attention with host feed-forward weights or a GPU layer suffix, see the [64K benchmark and desktop instructions](../../docs/SPLIT_64K.md). The split uses FP16 flash attention and a separate CUDA companion build.
+For CUDA attention with host feed-forward weights or a GPU layer suffix, see the [64K benchmark and desktop instructions](../../docs/SPLIT_64K.md). The recorded benchmark used FP16 flash attention and the CUDA module. Reproducing historical results requires the patch revision recorded with those measurements.
 
 Fyodor builds its own `nya` runtime without llama.cpp. The opt-in experiment compiles the shared [C library](../../backend/decode) into a separately built llama.cpp. The source pair in this run used `E:/fyodor-run/llama-fyodor` and `C:/Users/Colin/.codex/worktrees/fyodor-control/llama.cpp`. The first is a full-history, blob-filtered clone with a local branch and working changes. The fork revision is the exact upstream commit plus the normalized SHA-256 of the reviewed patch. The second is a clean detached control. No commit, remote fork creation or push is required.
 
@@ -52,7 +111,7 @@ Set-Location frontend
 npm run desktop:dev
 ```
 
-Only select a trusted, absolute library path. Keep its matching GGML libraries adjacent. Use the desktop engine selector and greedy text generation. Page sizes 16, 32 and 64 opt into the new CPU attention path. Zero selects standard attention. On startup `companion.c` checks struct size, ABI, the shared decode ABI and capabilities. A missing or incompatible library leaves native operations available. Explicit companion requests fail visibly when unavailable. The backend owns tokenization, output validation, stop handling and cancellation. The companion opens the file-backed weights and owns one context per request. The native and companion views both map the original file. There is no full private tensor copy or process per token. Context creation and model loading can still take time.
+Only select a trusted, absolute library path. Keep its matching GGML libraries adjacent when using a dynamically linked development build. Page sizes 16, 32 and 64 opt into CPU paged attention with FP16 KV. Zero selects standard attention. On startup `companion.c` checks struct size, ABI, the shared decode ABI and capabilities. A missing or incompatible library leaves native operations available. The backend owns tokenization, sampling, output validation, stop handling and cancellation. The companion owns one context per request. CPU execution maps the original file. CUDA placement loads weights into separate host and device buffers. Model loading and context creation can take time.
 
 ## Path through the fork
 

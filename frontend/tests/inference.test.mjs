@@ -2,10 +2,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   candidates, deploymentMarkup, inferenceFields, inferenceOptions,
-  placementOptions, precisions, providerFor, runEncoder,
+  placementOptions, precisions, providerFor, runEncoder, localGenerationOptions, planOptions, taffyRoute,
 } from '../src/inference.js';
 import {generationIssue, workspaceMarkup} from '../src/workspace.js';
-import {placementMarkup, planStatus, previewModel} from '../src/placement.js';
+import {placementMarkup, placementTarget, planStatus, previewModel} from '../src/placement.js';
+import {taffyStatus} from '../src/engines.js';
+import {endpointRequest} from '../src/providers.js';
 
 test('MoE reports the active working set separately from fully resident weights',()=>{
   const plan={supported:true,fit:null,engine:'nya',compute:'cpu',ram_working_set_bytes:4*1024**3,
@@ -187,7 +189,7 @@ test('Models shows native deployment controls and escaped names without promotin
   assert.doesNotMatch(deploymentMarkup(s),/data-embed-run/);
 });
 
-test('busy controls lock settings and companion mode excludes native options while keeping the encoder',()=>{
+test('busy controls lock settings and legacy Taffy excludes native options while keeping the encoder',()=>{
   for(const flag of ['busy','actionBusy']){
     const s=state();
     s[flag]=true;
@@ -205,6 +207,91 @@ test('busy controls lock settings and companion mode excludes native options whi
     assert.match(deploymentMarkup(s),/Taffy uses greedy decoding/);
     assert.match(deploymentMarkup(s),/data-encoder-load/);
   }
+});
+
+function taffyState(params={},caps={}) {
+  const s=state({temperature:.67,top_p:.89,top_k:45,max_tokens:24,seed:'702',stop:'',
+    frequency_penalty:-.4,presence_penalty:.5,taffy_threads:'6',taffy_batch:'512',...params});
+  s.engine='taffy';
+  s.taffy=taffyStatus({taffy:true,taffy_controls:true,taffy_options:true,taffy_split:true,taffy_split_active:false,...caps});
+  return s;
+}
+
+test('Taffy shares the native sampler, KV controls and GPU FFN placement without modifying endpoint requests',()=>{
+  const s=taffyState({kv_type:'q8_0',gpu_ffn_layers:'4'});
+  const expected={kv_type:'q8_0',gpu_ffn_layers:4,taffy_threads:6,taffy_batch:512};
+  assert.deepEqual(planOptions(s,'taffy',true),expected);
+  const options=localGenerationOptions(s);
+  assert.deepEqual(options,{...expected,engine:'taffy',temperature:.67,top_p:.89,top_k:45,
+    max_tokens:24,seed:702,frequency_penalty:-.4,presence_penalty:.5});
+  assert.equal(localGenerationOptions(s,{...s.params,temperature:1.2}).temperature,1.2);
+  const markup=workspaceMarkup(s,true);
+  for (const key of ['kv_type','gpu_ffn_layers','draft_model_id','speculative_tokens','taffy_threads','taffy_batch'])
+    assert.match(markup,new RegExp('data-param="'+key+'"'));
+  assert.doesNotMatch(markup,/greedy|inactive/);
+  assert.match(markup,/Load draft or MTP/);
+  const remote=endpointRequest({type:'openai',model:'remote'},s.params,[]);
+  for (const key of ['engine',...Object.keys(expected)]) assert.ok(!(key in remote));
+  s.engine='nya';
+  assert.deepEqual(inferenceOptions(s),{gpu_ffn_layers:4,kv_type:'q8_0'});
+  assert.doesNotMatch(inferenceFields(s),/taffy_threads|taffy_batch/);
+});
+
+test('Taffy fallback preserves saved direct overrides and omits them from draft, MTP, TurboQuant and GPU base requests',()=>{
+  const s=taffyState({kv_type:'q4_0',speculative_tokens:'7'});
+  for (const id of ['22','33']) {
+    s.params.draft_model_id=id;
+    const expected={draft_model_id:Number(id),speculative_tokens:7,kv_type:'q4_0'};
+    assert.deepEqual(inferenceOptions(s),expected);
+    assert.deepEqual(planOptions(s,'taffy',true),expected);
+    assert.match(taffyRoute(s),/nya handles speculative/);
+    assert.match(inferenceFields(s),/data-taffy-direct hidden/);
+    assert.equal(localGenerationOptions(s).engine,'taffy');
+  }
+  s.params.draft_model_id='';
+  for (const kv_type of ['turboquant3','turboquant4']) {
+    s.params.kv_type=kv_type;
+    assert.deepEqual(inferenceOptions(s),{kv_type});
+    assert.match(taffyRoute(s),/TurboQuant/);
+  }
+  s.params.kv_type='';
+  s.runtime.models[0].compute='cuda';
+  assert.deepEqual(planOptions(s,'taffy',true),{base_compute:'cuda'});
+  assert.deepEqual(inferenceOptions(s),{});
+  assert.doesNotMatch(workspaceMarkup(s,true),/value="taffy" selected disabled/);
+  s.runtime.models[0].compute='cpu';
+  assert.deepEqual(inferenceOptions(s),{taffy_threads:6,taffy_batch:512});
+  s.params.gpu_ffn_layers='2';
+  s.taffy.split=false;
+  assert.deepEqual(inferenceOptions(s),{gpu_ffn_layers:2});
+  assert.match(taffyRoute(s),/nya handles FFN/);
+});
+
+test('Thread and batch overrides are opt-in, bounded and version gated',()=>{
+  assert.deepEqual(inferenceOptions(taffyState({taffy_threads:'',taffy_batch:''})),{});
+  for (const [key,limit] of [['taffy_threads',512],['taffy_batch',8192]]) {
+    for (const value of ['-1',0,'1.5',limit+1,'nan'])
+      assert.throws(()=>localGenerationOptions(taffyState({[key]:value})),/whole number/);
+    for (const value of [1,limit])
+      assert.equal(localGenerationOptions(taffyState({[key]:value}))[key],value);
+  }
+  const s=taffyState({kv_type:'f32'},{taffy_options:false});
+  assert.deepEqual(inferenceOptions(s),{kv_type:'f32'});
+  assert.match(taffyRoute(s),/nya/);
+  assert.doesNotMatch(inferenceFields(s),/taffy_threads|taffy_batch/);
+  const old=taffyState({kv_type:'q8_0',draft_model_id:'33'},{taffy_controls:'true'});
+  assert.deepEqual(localGenerationOptions(old),{engine:'taffy',temperature:0,top_p:1,top_k:1,max_tokens:24,seed:702});
+  assert.throws(()=>localGenerationOptions(taffyState({presence_penalty:2.1})),/presence penalty/);
+});
+
+test('Memory reports the actual engine while preserving the requested Taffy selector',()=>{
+  const plan={requested_engine:'taffy',engine:'nya',compute:'cpu',supported:true,fit:true,
+    fallback_reason:'Speculative <draft> & target',kv_type:'q8_0',context_limit:4096};
+  assert.equal(placementTarget(plan),'taffy');
+  assert.match(planStatus(plan),/nya handles this Taffy request.*&lt;draft&gt; &amp; target/);
+  const html=placementMarkup(plan,null,{metrics:plan});
+  assert.match(html,/Engine selection.*&lt;draft&gt;/);
+  assert.doesNotMatch(html,/<draft>/);
 });
 
 test('decode receipt belongs to its target and memory inspector separates measured KV and draft metrics',()=>{

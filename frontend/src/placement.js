@@ -1,5 +1,5 @@
 import {escapeHtml as esc} from './message.js';
-import {engineLabel,isTaffy} from './engines.js';
+import {engineLabel,fallbackNote,isTaffy} from './engines.js';
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const format = n => count(n) ? n.toLocaleString() : '—';
@@ -51,6 +51,9 @@ function measured(usage,limit) {
     if (Number.isFinite(m.ttft_ms)) values.push(['First token',m.ttft_ms.toFixed(1)+' ms']);
     if (Number.isFinite(m.tokens_per_second)) values.push(['Decode',m.tokens_per_second.toFixed(2)+' tok/s']);
     if (m.gpu_ffn_layers) values.push(['GPU FFN layers',format(m.gpu_ffn_layers)],['FFN calls',format(m.gpu_ffn_calls)]);
+    if (count(m.taffy_threads) && m.taffy_threads) values.push(['CPU threads',format(m.taffy_threads)]);
+    if (count(m.taffy_batch) && m.taffy_batch) values.push(['Batch size',format(m.taffy_batch)]);
+    if (fallbackNote(m)) values.push(['Engine selection',fallbackNote(m)]);
     if (usage.draft) values.push(['Draft accepted',format(usage.accepted)+' / '+format(usage.draft)]);
     if (count(m.paged_attention_calls)) values.push(['Paged calls',format(m.paged_attention_calls)]);
     if (count(m.page_size) && m.page_size) values.push(['Page size',format(m.page_size)]);
@@ -72,9 +75,11 @@ export function placementMarkup(plan, baseline, usage) {
   ];
   if (isTaffy(plan.engine) && count(plan.gpu_layers) && plan.gpu_layers>0) {
     fields[1]=['Provider','CPU + CUDA'];
-    fields.push(['Placement',plan.split==='host-ffn'?'GPU attention · CPU feed-forward':`Last ${format(plan.gpu_layers)} layers on GPU`],
+    const hostFfn=plan.gpu_ffn_layers?'GPU attention · split feed-forward':'GPU attention · CPU feed-forward';
+    fields.push(['Placement',plan.split==='host-ffn'?hostFfn:`Last ${format(plan.gpu_layers)} layers on GPU`],
       ['GPU KV',bytes(plan.vram?.kv)],['CPU KV',bytes(plan.ram?.kv)],['Microbatch',format(plan.ubatch)]);
-  } else if (plan.engine==='nya' && plan.compute==='cpu' && count(plan.gpu_ffn_layers) && plan.gpu_ffn_layers>0) {
+    if (plan.gpu_ffn_layers) fields.push(['GPU FFN layers',format(plan.gpu_ffn_layers)]);
+  } else if (plan.compute==='cpu' && count(plan.gpu_ffn_layers) && plan.gpu_ffn_layers>0) {
     fields[1]=['Provider','CPU + CUDA'];
     fields.push(['Placement','CPU attention and KV · CUDA feed-forward'],
       ['GPU FFN layers',format(plan.gpu_ffn_layers)],['GPU FFN weights',bytes(plan.vram?.weights)]);
@@ -97,7 +102,8 @@ export function planStatus(plan) {
     : plan.fit === true ? 'Estimated to fit'
     : count(plan.ram_working_set_bytes) && count(plan.ram?.free) && plan.ram_working_set_bytes<=plan.ram.free &&
       plan.ram.required>plan.ram.free ? 'Load with memory-mapped experts' : 'Fit unverified';
-  return `<strong>${title}</strong>${plan.reason ? `<span>${esc(plan.reason)}</span>` : ''}`;
+  const fallback=fallbackNote(plan);
+  return `<strong>${title}</strong>${fallback?`<span>${esc(fallback)}</span>`:''}${plan.reason ? `<span>${esc(plan.reason)}</span>` : ''}`;
 }
 
 // Never reopen or load a remembered file automatically.
@@ -107,7 +113,7 @@ export function recentModels(paths) {
 }
 
 export function placementTarget(plan) {
-  return isTaffy(plan.engine)?'taffy':plan.compute;
+  return isTaffy(plan.engine)||isTaffy(plan.requested_engine)?'taffy':plan.compute;
 }
 
 export function previewModel({api, path, current, usage, compute, taffy, onLoad, getOptions=()=>({}), onDisableFfn}) {
@@ -181,10 +187,10 @@ export function previewModel({api, path, current, usage, compute, taffy, onLoad,
     try {
       // Resolve the default provider before applying CPU-only settings. An
       // explicit zero also disables an environment split for this first plan.
-      const options=getOptions();
+      const options=getOptions(selected);
       const initial=!selected && options.gpu_ffn_layers===0 ? {gpu_ffn_layers:0} : {};
       const request=target=>api.plan({path,compute:isTaffy(target)?taffy?.id||'taffy':target,
-        context_length:context,...(target==='cpu'?options:initial)},controller.signal);
+        context_length:context,...(target==='cpu'||(isTaffy(target)&&taffy?.controls)?options:initial)},controller.signal);
       let plan=await request(selected);
       if (!dialog.open || controller.signal.aborted) return;
       if (!selected && plan.supported && placementTarget(plan)==='cpu' && Object.keys(options).length)

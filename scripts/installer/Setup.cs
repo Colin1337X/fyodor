@@ -180,10 +180,11 @@ namespace FyodorSetup
             Find<TextBlock>("Footprint").Text = "Prebuilt size  ·  " + BuildInfo.SizeMiB + " MiB" +
                 (binary ? "" : "   ·   Compiling requires additional temporary disk space.");
             Find<TextBlock>("Requirements").Text = binary ?
-                "Use the included Windows x64 binaries. No compiler or dependency downloads are required. Supports CPU and compatible NVIDIA GPUs." :
-                "Requires CMake 3.25+, Git, MinGW-w64 C/C++, Node.js 22.12+, npm, Rust MSVC, VS 2022 C++ Build Tools and the Windows SDK. Setup downloads build dependencies. " +
-                (genericBuild.IsChecked == true ? "Uses generic CPU settings. " : "Tunes for this CPU. ") +
-                "Without CUDA 13 headers, the build is CPU-only.";
+                "Install offline without a compiler. " +
+                (BuildInfo.TaffyCuda.Length == 0 ? "Taffy runs on the CPU." :
+                    "Taffy supports CPU and NVIDIA GPUs with CUDA " + BuildInfo.TaffyCuda + ".") :
+                "Requires CMake 3.25+, Git, MinGW-w64 C/C++, Node.js 22.12+, npm, Rust MSVC, VS 2022 C++ tools and Windows SDK. Downloads dependencies. " +
+                "Taffy uses a detected NVIDIA CUDA toolkit and Ninja or falls back to CPU.";
         }
 
         void ShowStatus(string text, bool showMeter)

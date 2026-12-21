@@ -1764,8 +1764,9 @@ static int nya_llm_push_byte(
     );
 }
 
-/* Return the bounded byte length of one valid UTF-8 code point. */
-static size_t nya_llm_utf8_length(const unsigned char *text, size_t remaining)
+/* Return the full scalar width for a well-formed prefix, even if the final
+   continuation bytes have not arrived. Malformed prefixes always return 0. */
+static size_t nya_llm_utf8_prefix(const unsigned char *text, size_t remaining)
 {
     size_t length;
     size_t index;
@@ -1776,15 +1777,22 @@ static size_t nya_llm_utf8_length(const unsigned char *text, size_t remaining)
     else if (text[0] >= 0xE0 && text[0] <= 0xEF) length = 3;
     else if (text[0] >= 0xF0 && text[0] <= 0xF4) length = 4;
     else return 0;
-    if (length > remaining) return 0;
-    for (index = 1; index < length; ++index) {
+    for (index = 1; index < length && index < remaining; ++index) {
         if ((text[index] & 0xC0U) != 0x80U) return 0;
     }
+    if (remaining == 1) return length;
     if ((length == 3 && text[0] == 0xE0 && text[1] < 0xA0) ||
         (length == 3 && text[0] == 0xED && text[1] >= 0xA0) ||
         (length == 4 && text[0] == 0xF0 && text[1] < 0x90) ||
         (length == 4 && text[0] == 0xF4 && text[1] >= 0x90)) return 0;
     return length;
+}
+
+/* Return the bounded byte length of one valid UTF-8 code point. */
+static size_t nya_llm_utf8_length(const unsigned char *text, size_t remaining)
+{
+    size_t width = nya_llm_utf8_prefix(text,remaining);
+    return width <= remaining ? width : 0;
 }
 
 int nya_llm_text_is_utf8(const char *text, size_t length)
@@ -1820,18 +1828,27 @@ int nya_llm_output_init(nya_llm_output *output, const nya_generation_stream *str
 int nya_llm_output_flush(nya_llm_output *output, nya_generation_response *response, int final)
 {
     const nya_generation_stream *stream = output->stream;
-    if (!stream) return final && !nya_llm_text_is_utf8(response->text, response->text_length) ? -1 : 0;
+    if (!stream && !final) return 0;
     size_t position = output->committed, safe = response->text_length;
     while (position < response->text_length) {
         const char *piece = response->text + position;
         size_t remaining = response->text_length - position;
-        size_t width = nya_llm_utf8_length((const unsigned char *)piece, remaining);
-        if (!width) {
+        size_t width = nya_llm_utf8_prefix((const unsigned char *)piece, remaining);
+        if (width > remaining && final && position && (!stream || output->committed) &&
+            (response->stop_reason == NYA_GENERATION_STOP_LENGTH || response->stop_reason == NYA_GENERATION_STOP_CONTEXT)) {
+            /* A hard token boundary may bisect a scalar made of byte tokens.
+               Publish only the preceding valid text. Never drop bad bytes or
+               turn a wholly incomplete response into a successful empty one. */
+            response->text[position] = '\0';
+            safe = response->text_length = position;
+            break;
+        }
+        if (!width || width > remaining) {
             if (final || remaining >= 4) return -1;
             if (safe > position) safe = position;
             break;
         }
-        for (size_t i = 0; i < NYA_GENERATION_MAX_STOPS; ++i) {
+        for (size_t i = 0; stream && i < NYA_GENERATION_MAX_STOPS; ++i) {
             size_t n = output->stop_lengths[i];
             if (!n || memcmp(stream->stop[i], piece, remaining < n ? remaining : n)) continue;
             if (remaining >= n) {
@@ -1844,7 +1861,7 @@ int nya_llm_output_flush(nya_llm_output *output, nya_generation_response *respon
         }
         position += width;
     }
-    if (safe > output->committed && stream->text &&
+    if (stream && safe > output->committed && stream->text &&
         stream->text(stream->user, response->text + output->committed, safe - output->committed)) return -1;
     output->committed = safe;
     return response->stop_reason == NYA_GENERATION_STOP_SEQUENCE;

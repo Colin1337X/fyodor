@@ -2,6 +2,9 @@
    bypasses only the already-tested worker pool, not authentication or model
    execution. The pretraining fixture is a complete learned byte-token model. */
 #include "../core/server.c"
+#ifdef _WIN32
+#include "../core/vendor.h"
+#endif
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"API:%d: %s\n",__LINE__,#x); return 1; } } while (0)
 static char response_text[16384];
@@ -99,6 +102,53 @@ static int test_openai_stream(nya_server *server)
     return 0;
 }
 
+/* Supply fixed logits through the same ABI as the bundled module. The first
+   generated token must lose the second draw after the presence penalty. */
+static int32_t test_taffy_run(const fy_companion_request *r, fy_companion_result *out)
+{
+    const fy_companion_options_request *opts=(const fy_companion_options_request *)r;
+    if (r->struct_size!=sizeof(*opts) || r->vocabulary!=259 || r->max_tokens!=2 ||
+        opts->kv_type!=FY_COMPANION_KV_F32 || opts->threads!=3 || opts->batch!=16 ||
+        opts->split || opts->gpu_ffn || out->struct_size!=sizeof(*out)) return FY_COMPANION_INVALID;
+    for (uint32_t i=0; i<2; ++i) {
+        float logits[259]={0};
+        logits[100]=4; logits[101]=3.5f;
+        uint32_t token=0;
+        if (r->sample(r->user,logits,259,&token) || token!=100+i) return FY_COMPANION_DECODE;
+    }
+    return 0;
+}
+
+static int test_taffy_controls(nya_server *server)
+{
+    nya_server_internal *internal=server->internal;
+    fy_companion_api module={0};
+    module.capabilities=FY_COMPANION_GREEDY_CPU_F16|FY_COMPANION_OPTIONS;
+    module.run=test_taffy_run;
+    internal->companion.api=&module;
+    const char *path="/api/v1/generate";
+    const char *request="{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"taffy\",\"kv_type\":\"f32\","
+        "\"max_tokens\":2,\"top_k\":1,\"temperature\":0.75,\"presence_penalty\":1,\"taffy_threads\":3,\"taffy_batch\":16}";
+    CHECK(!call(server,"POST",path,request,1,200));
+    CHECK(strstr(response_text,"\"engine\":\"taffy\"") && strstr(response_text,"\"kv_type\":\"f32\"") &&
+          strstr(response_text,"\"taffy_threads\":3") && strstr(response_text,"\"taffy_batch\":16"));
+    CHECK(!call(server,"POST","/v1/completions","{\"model\":\"1\",\"prompt\":\"a\",\"engine\":\"llama-fyodor\","
+        "\"kv_type\":\"f32\",\"max_tokens\":2,\"top_k\":1,\"temperature\":0.7,\"frequency_penalty\":1,"
+        "\"taffy_threads\":3,\"taffy_batch\":16}",1,200));
+    CHECK(strstr(response_text,"\"engine\":\"taffy\""));
+    CHECK(!call(server,"POST",path,"{\"model_id\":1,\"prompt\":\"a\",\"presence_penalty\":2.01}",1,400));
+    CHECK(!call(server,"POST",path,"{\"model_id\":1,\"prompt\":\"a\",\"taffy_threads\":2}",1,400));
+    CHECK(!call(server,"POST",path,"{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"taffy\",\"taffy_batch\":8193}",1,400));
+    module.capabilities=FY_COMPANION_GREEDY_CPU_F16;
+    CHECK(!call(server,"POST",path,request,1,422));
+    CHECK(!call(server,"POST",path,"{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"taffy\","
+        "\"kv_type\":\"f32\",\"temperature\":0,\"max_tokens\":3}",1,200));
+    CHECK(strstr(response_text,"\"requested_engine\":\"taffy\"") && strstr(response_text,"\"engine\":\"nya\"") &&
+          strstr(response_text,"\"fallback_reason\":"));
+    internal->companion.api=NULL;
+    return 0;
+}
+
 static int test_stream(nya_server *server)
 {
     const char *path = "/api/v1/generate", *cancel = "/api/v1/generate/cancel";
@@ -182,6 +232,7 @@ int main(int argc, char **argv)
     CHECK(strstr(response_text,"\"native_streaming\":true") && strstr(response_text,"\"native_cancel\":true"));
     CHECK(strstr(response_text,"\"llama_fyodor\":false"));
     CHECK(strstr(response_text,"\"taffy\":false") && strstr(response_text,"\"taffy_split\":false"));
+    CHECK(strstr(response_text,"\"taffy_split_active\":false") && strstr(response_text,"\"llama_fyodor_split_active\":false"));
     CHECK(strstr(response_text,"\"taffy_error\":\"\"") && strstr(response_text,"\"llama_fyodor_error\":\"\""));
     CHECK(call(&server,"POST","/api/v1/generate","{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"taffy\"}",1,409) == 0);
     CHECK(strstr(response_text,"\"companion_unavailable\""));
@@ -190,6 +241,7 @@ int main(int argc, char **argv)
     CHECK(call(&server,"POST","/api/v1/generate","{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"llama-fyodor\"}",1,409) == 0);
     CHECK(strstr(response_text,"\"companion_unavailable\""));
     CHECK(call(&server,"POST","/api/v1/generate","{\"model_id\":1,\"prompt\":\"a\",\"engine\":\"unknown\"}",1,400) == 0);
+    CHECK(!test_taffy_controls(&server));
     CHECK(test_stream(&server) == 0);
     CHECK(test_openai_stream(&server) == 0);
     CHECK(call(&server,"GET","/api/v1/runtime",NULL,1,200) == 0 && strstr(response_text,"\"training_compute\":\"cpu\"") != NULL);
@@ -248,6 +300,23 @@ int main(int argc, char **argv)
     nya_mutex_destroy(&internal.model_mutex); nya_mutex_destroy(&internal.execution_mutex);
 #ifdef _WIN32
     WSACleanup();
+    /* Force both CRTs to read their own cache before toggling devices. A
+       stale split value changes the result struct size at the DLL boundary. */
+    const wchar_t *const runtimes[] = {L"ucrtbase.dll", L"msvcrt.dll"};
+    for (size_t i=0; i<sizeof(runtimes)/sizeof(runtimes[0]); ++i) {
+        HMODULE lib = LoadLibraryExW(runtimes[i],NULL,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!lib) continue;
+        char *(__cdecl *read_policy)(const char *);
+        CHECK(!nya_vendor_symbol(lib,"getenv",&read_policy,sizeof(read_policy)));
+        (void)read_policy("FYODOR_SPLIT");
+        CHECK(!nya_companion_set_split("host-ffn"));
+        const char *value = read_policy("FYODOR_SPLIT");
+        CHECK(value && !strcmp(value,"host-ffn"));
+        CHECK(!nya_companion_set_split("0"));
+        value = read_policy("FYODOR_SPLIT");
+        CHECK(value && !strcmp(value,"0"));
+        FreeLibrary(lib);
+    }
 #endif
     puts("Compatible and native API checks passed"); return 0;
 }

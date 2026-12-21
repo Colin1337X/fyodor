@@ -35,11 +35,20 @@ static const command_help tools[] = {
      "       --data pairs.tsv --output adapter.gguf --checkpoint run.ckpt"},
     {"chat", "--model MODEL.gguf [--prompt TEXT] [--tokens N]\n"
              "       [--context N] [--threads N] [--engine taffy|llama.cpp]\n"
-             "       [--device cpu|host-ffn] [--raw] [--stats]",
+             "       [--device cpu|cuda|host-ffn] [--raw] [--stats]\n"
+             "       [--temperature F] [--top-p F] [--top-k N] [--seed N]\n"
+             "       [--presence-penalty F] [--frequency-penalty F]\n"
+             "       [--kv-type TYPE] [--gpu-ffn-layers N] [--batch N]\n"
+             "       [--draft-model FILE [--speculative-tokens N]]",
      "Chat with a local GGUF using Taffy or standalone llama.cpp.",
      "Omit --prompt for interactive chat. Use --raw for completion.\n"
-     "Taffy uses four threads and greedy sampling. --device host-ffn needs\n"
-     "a CUDA-capable Taffy library. The separate llama.cpp client remains\n"
+     "Taffy defaults to greedy sampling, four threads and f16 KV.\n"
+     "Use --temperature 0..5, --top-p (0,1], --top-k 0..1000000,\n"
+     "penalties -2..2, --threads 1..512 and --batch 1..8192.\n"
+     "Taffy KV types: f16, f32, q8_0, q4_0. Draft/MTP (1..32 tokens)\n"
+     "and turboquant3/4 use nya. --device cuda uses\n"
+     "FYODOR_SPLIT or defaults to GPU attention and CPU feed-forward.\n"
+     "--device cpu disables the split. The separate llama.cpp client remains\n"
      "the default where installed.\n"
      "  fyodor chat --engine taffy --model model.gguf --prompt \"Explain attention\" --tokens 128"},
     {"serve", "--model MODEL.gguf [--port N] [--context N] [--device cpu|host-ffn]",

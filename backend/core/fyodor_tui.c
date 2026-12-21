@@ -55,7 +55,9 @@ static const char usage[]=
     "    --theme ID             Choose a session theme\n"
     "    --color MODE           auto, truecolor, 256, 16 or none\n\n"
     "  fyodor-tui --themes | --licenses\n"
-    "  fyodor-tui chat --model MODEL.gguf [--tokens N] [--engine taffy|llama.cpp] [--device cpu|host-ffn]\n"
+    "  fyodor-tui chat --model MODEL.gguf [--tokens N] [--engine taffy|llama.cpp] [--device cpu|cuda|host-ffn]\n"
+    "      [--temperature F] [--top-p F] [--top-k N] [--seed N] [--kv-type TYPE]\n"
+    "      [--gpu-ffn-layers N] [--threads N] [--batch N] [--draft-model FILE] [--stats]\n"
     "  fyodor-tui --monitor [--model PATH] [--metrics CSV] [--snapshot]\n\n"
     "Use / to filter resources, Enter to read, : to run a command and ? for keys.\n";
 

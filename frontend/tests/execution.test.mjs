@@ -54,11 +54,13 @@ test('Saved local engines migrate to Taffy without selecting the standalone llam
   for(const bad of ['llama.cpp','llama-server','llama','<x>',null,{},['taffy']])
     assert.equal(restoreEngine(bad),'nya');
   assert.equal(engineLabel('llama.cpp'),'llama.cpp');
-  assert.deepEqual(taffyStatus(),{available:false,split:false,id:'taffy',reason:''});
+  assert.deepEqual(taffyStatus(),{available:false,split:false,splitActive:false,controls:false,options:false,id:'taffy',reason:''});
   assert.deepEqual(taffyStatus({llama_fyodor:true,llama_fyodor_split:true}),
-    {available:true,split:true,id:'llama-fyodor',reason:''});
+    {available:true,split:true,splitActive:true,controls:false,options:false,id:'llama-fyodor',reason:''});
   assert.deepEqual(taffyStatus({llama_fyodor:true,taffy:false,taffy_error:'unavailable',taffy_split:true}),
-    {available:false,split:false,id:'taffy',reason:'unavailable'});
+    {available:false,split:false,splitActive:false,controls:false,options:false,id:'taffy',reason:'unavailable'});
+  assert.equal(taffyStatus({taffy:true,taffy_split:false,taffy_split_active:true}).splitActive,false);
+  assert.equal(taffyStatus({taffy:true,taffy_split:true,taffy_split_active:true}).splitActive,true);
   assert.equal(taffyStatus({taffy:'false',llama_fyodor:true}).available,false);
   assert.equal(taffyStatus({llama_fyodor:false,llama_fyodor_error:'llama-fyodor offline'}).reason,'Taffy offline');
 });
@@ -72,12 +74,34 @@ test('Engine selection exposes unavailable Taffy or CPU requirement and escapes 
   assert.match(engineControl({taffy,selected:1,runtime:{models:[{model_id:1,compute:'cuda'}]}}),/Select CPU/);
   assert.match(engineControl({engine:'llama-fyodor',taffy}),/taffy" selected/);
   assert.match(engineControl({engine:'taffy',taffy}),/CPU \+ CUDA split/);
+  const idle=taffyStatus({taffy:true,taffy_split:true,taffy_split_active:false});
+  assert.equal(idle.split,true);
+  assert.match(engineControl({engine:'taffy',taffy:idle}),/CPU selected.*CUDA split is available/);
   // Recover a saved engine even before loading the first model.
   const empty=workspaceMarkup({engine:'taffy',taffy:taffyStatus(),models:[],chats:[]});
   assert.match(empty,/value="nya"[^>]*>nya/);
   assert.match(empty,/value="taffy" selected disabled>Taffy/);
   assert.doesNotMatch(empty,/llama-fyodor/);
 })
+test('Models offers next-launch CUDA and keeps saved preferences reversible on fallback',()=>{
+  const s={engine:'taffy',models:[],chats:[],
+    taffy:taffyStatus({taffy:true,taffy_split:true,taffy_split_active:false})};
+  const panel=()=>workspaceMarkup(s,true);
+  assert.doesNotMatch(panel(),/data-taffy-split/);
+  s.taffyPreference={enabled:false,overridden:false};
+  assert.match(panel(),/data-taffy-split[^>]*>Use CUDA with Taffy on next launch/);
+  assert.doesNotMatch(workspaceMarkup(s),/data-taffy-split/);
+  s.taffyPreference.enabled=true;
+  assert.match(panel(),/data-taffy-split[^>]*checked/);
+  assert.match(panel(),/Restart Fyodor when ready to switch to CPU \+ CUDA/);
+  s.taffy=taffyStatus({taffy:true,taffy_split:false});
+  assert.match(panel(),/CUDA is unavailable. Taffy is using the CPU/);
+  assert.doesNotMatch(panel(),/data-taffy-split[^>]*disabled/);
+  s.taffyPreference.overridden=true;
+  assert.match(panel(),/FYODOR_SPLIT controls this launch/);
+  s.taffyPreference={enabled:false,overridden:false};
+  assert.doesNotMatch(panel(),/data-taffy-split/);
+});
 test('Companion previews identify split policy and separate KV pools',()=>{
   const plan={engine:'llama-fyodor',supported:true,compute:'cuda',gpu_layers:60,split:'host-ffn',
     ubatch:512,ram:{kv:0},vram:{kv:1073741824}};

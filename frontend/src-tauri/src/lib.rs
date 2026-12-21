@@ -11,6 +11,7 @@ use std::{
 use tauri::{Manager, RunEvent};
 
 mod atlas;
+mod taffy_split;
 mod updates;
 
 type Logs = Arc<Mutex<VecDeque<String>>>;
@@ -38,6 +39,7 @@ struct Connection {
 struct Backend {
     connection: Connection,
     child: Mutex<Option<Child>>,
+    split: taffy_split::Preference,
 }
 
 struct Trainer {
@@ -427,6 +429,8 @@ fn spawn_backend(app: &tauri::App, logs: Logs) -> Result<Backend, String> {
     let workspace_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&workspace_dir).map_err(|error| error.to_string())?;
     command.env("FYODOR_STORE_PATH", workspace_dir.join("workspace.db"));
+    let split = taffy_split::Preference::new(&workspace_dir, std::env::var_os("FYODOR_SPLIT").is_some());
+    split.configure(&mut command);
     // CPU-only distribution builds must open the CPU provider so that
     // batched prefill is available. A runtime selection still takes priority.
     let default_compute = option_env!("FYODOR_DEFAULT_COMPUTE").unwrap_or("cuda");
@@ -479,8 +483,12 @@ fn spawn_backend(app: &tauri::App, logs: Logs) -> Result<Backend, String> {
     });
     // A cold CUDA companion may load hundreds of MiB of DLLs from disk
     // before the authenticated discovery pipe becomes ready.
+    let bundled_cuda = exe.parent().is_some_and(|dir| {
+        dir.join("taffy/taffy-cuda.dll").is_file() || dir.join("taffy/libtaffy-cuda.so").is_file()
+    });
     let startup_seconds = match std::env::var("FYODOR_SPLIT").as_deref() {
         Ok(value) if !value.is_empty() && value != "0" => 60,
+        _ if bundled_cuda || split.enabled() => 60,
         _ => 12,
     };
     let discovery = rx
@@ -516,6 +524,7 @@ fn spawn_backend(app: &tauri::App, logs: Logs) -> Result<Backend, String> {
     let port = port.unwrap();
     append_log(&logs, format!("[desktop] engine ready on port {port}"));
     Ok(Backend {
+        split,
         connection: Connection {
             base_url: format!("http://127.0.0.1:{port}"),
             token: fields[3].to_string(),
@@ -527,6 +536,22 @@ fn spawn_backend(app: &tauri::App, logs: Logs) -> Result<Backend, String> {
 #[tauri::command]
 fn backend_connection(state: tauri::State<'_, Backend>) -> Connection {
     state.connection.clone()
+}
+
+#[derive(Serialize)]
+struct TaffySplitPreference {
+    enabled: bool,
+    overridden: bool,
+}
+
+#[tauri::command]
+fn taffy_split_preference(state: tauri::State<'_, Backend>) -> TaffySplitPreference {
+    TaffySplitPreference { enabled: state.split.enabled(), overridden: state.split.overridden }
+}
+
+#[tauri::command]
+fn set_taffy_split_preference(state: tauri::State<'_, Backend>, enabled: bool) -> Result<(), String> {
+    state.split.save(enabled).map_err(|_| "Could not save the Taffy CUDA preference.".to_string())
 }
 
 #[derive(Deserialize)]
@@ -937,6 +962,8 @@ pub fn run() {
             updates::check_release,
             updates::download_release,
             backend_connection,
+            taffy_split_preference,
+            set_taffy_split_preference,
             launch_companion,
             runtime_logs,
             clear_runtime_logs,

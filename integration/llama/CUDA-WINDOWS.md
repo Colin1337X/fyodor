@@ -1,5 +1,9 @@
 # Building the pinned Fyodor fork with CUDA on Windows x64
 
+For an installed Taffy bundle, follow the [automatic CUDA build](README.md#cuda-setup). The recipe below reproduces the original split benchmark with separately linked GGML libraries.
+
+## Original benchmark build
+
 This build uses llama.cpp commit `0c4e8c850d34eaa7e6db4760ed764a3ade667f28` with the private Fyodor changes applied. The CUDA kernels and the llama and ggml DLLs come from that checkout. Only the NVIDIA runtime DLLs are reused from the local runtime cache. The GPU target is the RTX 5060 Ti's SM 120a. Other architectures need a corresponding CMake setting and a new build.
 
 ## Prerequisites

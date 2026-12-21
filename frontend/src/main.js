@@ -2,12 +2,12 @@ import"./styles.css";
 import './typography.css';
 import './inference.css';
 import {tavernWorkspace} from './tavern.js';
-import {inferenceFields, inferenceOptions, placementOptions, runEncoder, candidates} from './inference.js';
+import {inferenceFields, localGenerationOptions, planOptions, runEncoder, candidates, taffyRoute} from './inference.js';
 import logoUrl from '../app-icon.svg?url';
 import './clay.css';
 import './execution.css';
 import {previewModel,recentModels} from './placement.js';
-import {engineLabel,restoreEngine,taffyStatus} from './engines.js';
+import {engineLabel,fallbackNote,legacyTaffy,restoreEngine,taffyStatus} from './engines.js';
 import {installJobs,redact} from './activity.js';
 import './benchmark.css';
 import {benchmarkView, getBenchmarkJob, importEvidence as parseBenchmark} from './benchmark-runner.js';
@@ -29,7 +29,7 @@ import {installModelInspector} from './model-inspector.js';
 import {messageBody} from './message.js';
 import {parseTrainingMetric, parseTrainingDeviceMetric, parseEvaluationMetric, currentTrainingLines} from './training-metrics.js';
 import{backend}from"./api.js";
-import {formatConversation, normalizeChat, generationOptions} from "./session.js";
+import {formatConversation, normalizeChat} from "./session.js";
 import {workspaceMarkup, apiMarkup, engineControl, generationIssue} from "./workspace.js";
 import{chooseCheckpoint,chooseDataset,chooseMetrics,chooseModel,chooseOutput,getBackendConnection,invokeDesktop}from"./platform.js";
 import {savedTraining, normalizeTraining, setQLoRA, supportsQLoRA, trainingArgs} from './training-backends.js';
@@ -48,7 +48,7 @@ for(const entry of Array.isArray(persisted.chats)?persisted.chats.slice(0,300):[
   try { const c=normalizeChat(entry,crypto.randomUUID());if(entry.id===persisted.active)persisted.active=c.id;restored.push(c); } catch {}
 }
 persisted.chats=restored;
-const defaults={temperature:.8,top_p:.95,top_k:40,max_tokens:256,seed:"",system:"",frequency_penalty:0,presence_penalty:0,stop:"",localStop:"",draft_model_id:"",speculative_tokens:4,kv_type:"",gpu_ffn_layers:""};
+const defaults={temperature:.8,top_p:.95,top_k:40,max_tokens:256,seed:"",system:"",frequency_penalty:0,presence_penalty:0,stop:"",localStop:"",draft_model_id:"",speculative_tokens:4,kv_type:"",gpu_ffn_layers:"",taffy_threads:"",taffy_batch:""};
 const trainingDefaults={backend:'native',mode:"pretrain",data:"",output:"",base:"",checkpoint:"",resume:"",metrics:"",steps:100,accumulate:1,threads:0,evalData:"",evalEvery:10,evalRecords:0,learningRate:.001,rank:0,beta:.1,context:256,dimension:64,feedForward:128,layers:2,heads:4,kvHeads:2,seed:42,memoryMib:256,compute:"cpu",deviceMemoryMib:1024,qlora:false,qloraRecompute:'auto',qloraGpuMib:7168,qloraCpuMib:12288};
 // Restore only known primitive settings. Imported storage cannot introduce
 // arbitrary attribute strings where a numeric control is expected.
@@ -153,7 +153,7 @@ function syncHeader(){
   document.querySelector(".stage>header .load-model").hidden=s.provider.type!=="local"||s.view==='workspace'||s.view==='models';
   document.querySelectorAll('.rail [data-view]').forEach(n=>n.setAttribute('aria-current',n.dataset.view===s.view?'page':'false'));
   const activeRuntime=s.runtime?.models?.find(m=>m.model_id===s.selected);
-  const activeDevice=activeRuntime && s.engine==='taffy' && s.taffy.split
+  const activeDevice=activeRuntime?.compute==='cpu' && s.engine==='taffy' && s.taffy.splitActive && !taffyRoute(s)
     ?'CPU + CUDA':activeRuntime?.compute?.toUpperCase()||'no active compute';
   const activity=s.busy?' · generating':s.actionBusy?' · loading':s.trainStatus.running?' · training':'';
   document.querySelector('#footer-stat').textContent=endpointView ? (s.provider.model?'Endpoint model selected':'Choose a model in Settings')+activity :
@@ -225,7 +225,10 @@ function chatView(){
     const n=document.createElement('div');n.className='error-banner';n.textContent=ui.error;viewRoot.querySelector('.message-list').append(n);
   }
   const composer=viewRoot.querySelector('.composer');
-  composer.insertAdjacentHTML('beforeend',`<details class="generation-controls"><summary>Generation settings · ${local?esc(engineLabel(s.engine)):server?'llama.cpp':'Endpoint'}</summary>${local?engineControl(s)+inferenceFields(s):''}<div class="config-grid">${[['temperature','Temperature',0,5,.01],['top_p','Top P',.01,1,.01],['top_k','Top K',0,1000000,1],['max_tokens','Max tokens',1,4096,1]].map(([key,label,min,max,step])=>`<label>${label}<input data-param="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(s.params[key])}"></label>`).join('')}</div></details>`);
+  const controls=[['temperature','Temperature',0,5,.01],['top_p','Top P',.01,1,.01],['top_k','Top K',0,1000000,1],['max_tokens','Max tokens',1,4096,1]];
+  if(local&&s.taffy.controls)controls.push(['seed','Seed',0,Number.MAX_SAFE_INTEGER,1],
+    ['frequency_penalty','Frequency penalty',-2,2,.05],['presence_penalty','Presence penalty',-2,2,.05]);
+  composer.insertAdjacentHTML('beforeend',`<details class="generation-controls"><summary>Generation settings · ${local?esc(engineLabel(s.engine)):server?'llama.cpp':'Endpoint'}</summary>${local?engineControl(s)+inferenceFields(s):''}<div class="config-grid">${controls.map(([key,label,min,max,step])=>`<label>${label}<input data-param="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${esc(s.params[key])}" ${key==='seed'?'placeholder="Random"':''}></label>`).join('')}</div></details>`);
   if(active)viewRoot.querySelector('#typing').textContent=ui.request.partial||'Generating response…';
   const list=viewRoot.querySelector('.message-list');
   list.scrollTop=top??list.scrollHeight;
@@ -234,7 +237,7 @@ function chatView(){
 function range(id,label,min,max,step,value=s.params[id]){const pct=(value-min)/(max-min)*100;return `<label class="range"><span>${label}<output id="${id}-out">${value}</output></span><input id="${id}" data-param="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" style="--pct:${pct}%"></label>`}
 function labOutput(){if(s.busy&&ui.request&&!ui.request.chatId)return `${ui.request.controller?'<button id="stop-generation" class="danger-action">Stop</button>':''}<p class="thinking">${esc(ui.request.partial||'Generating response…')}</p>`;const a=s.labAnswer;return a?`<header><span>${esc(a.tokens)} tokens · ${a.seconds.toFixed(2)}s · seed ${esc(a.seed??"—")}</span><button data-copy-lab>Copy</button></header><pre>${esc(a.text)}</pre>`:`<p>${esc(ui.error||'Output appears here.')}</p>`}
 function playground(){viewRoot.innerHTML=`<div class="playground-view"><section class="prompt-lab"><header><div><label>PLAYGROUND</label><h1>Prompt lab</h1></div><button id="reset-params">reset</button></header><textarea id="lab-prompt" placeholder="Write a prompt to test against the selected model…">${esc(s.lastPrompt)}</textarea><div class="lab-actions"><span id="lab-count">${s.lastPrompt.length} chars</span><button id="run-lab" class="orange-action">run inference ↗</button></div><section id="lab-output">${labOutput()}</section></section><aside class="controls"><header><div><label>GENERATION</label><h2>Controls</h2></div></header>${s.provider.type==='local'?engineControl(s):''}
-  ${range("temperature","temperature",0,2,.01)}${range("top_p","top p",.01,1,.01)}${range("top_k","top k",0,200,1)}${range("max_tokens","max tokens",1,4096,1)}${s.provider.type!=="local"?range("frequency_penalty","frequency penalty",-2,2,.05)+range("presence_penalty","presence penalty",-2,2,.05):""}
+  ${range("temperature","temperature",0,2,.01)}${range("top_p","top p",.01,1,.01)}${range("top_k","top k",0,200,1)}${range("max_tokens","max tokens",1,4096,1)}${s.provider.type!=="local"||s.taffy.controls?range("frequency_penalty","frequency penalty",-2,2,.05)+range("presence_penalty","presence penalty",-2,2,.05):""}
   <label class="field">seed<input id="seed" data-param="seed" type="number" value="${esc(s.params.seed)}" placeholder="random"></label>${s.provider.type!=="local"?`<label class="field">stop sequences<input id="stop" data-param="stop" value="${esc(s.params.stop)}" placeholder="comma separated"></label>`:`<label class="field">Stop sequences<input id="localStop" data-param="localStop" value="${esc(s.params.localStop)}" placeholder="Up to 4, comma separated" ${!s.nativeStreaming&&!s.params.localStop?'disabled':''}></label>${inferenceFields(s)}`}<label class="field">system prompt<textarea id="lab-system" data-param="system" rows="5">${esc(s.params.system)}</textarea></label><div class="presets"><label>PRESETS</label><button data-preset="precise">precise</button><button data-preset="balanced">balanced</button><button data-preset="creative">creative</button></div></aside></div>`}
 
 function trainingInput(id,label){
@@ -353,12 +356,49 @@ function openSettings(){
   d.scrollTop=0;
 }
 function paintRanges(){
-  if(s.provider.type==='local'&&s.engine==='taffy'){
+  if(s.provider.type==='local'&&legacyTaffy(s)){
     viewRoot.querySelectorAll('[data-param=temperature],[data-param=top_p],[data-param=top_k],[data-param=draft_model_id],[data-param=speculative_tokens],[data-preset]').forEach(n=>n.disabled=true);
+  }
+  const hint=viewRoot.querySelector('[data-taffy-route]');
+  if(hint){
+    const route=taffyRoute(s);
+    hint.textContent=route;
+    hint.hidden=!route;
+    viewRoot.querySelectorAll('[data-taffy-direct]').forEach(label=>label.hidden=!!route);
   }
   document.querySelectorAll('input[type="range"]').forEach(n=>{n.style.setProperty("--pct",(n.value-n.min)/(n.max-n.min)*100+"%")})}
 // Runtime data is read from the engine, including compiled capabilities and
 // the actual provider attached to each model. Never label an offline model CPU.
+async function loadSplitPreference(){
+  if(!window.__TAURI_INTERNALS__)return;
+  try {
+    const choice=await invokeDesktop('taffy_split_preference');
+    if(typeof choice?.enabled!=='boolean'||typeof choice.overridden!=='boolean')return;
+    s.taffyPreference=choice;
+    if(s.view==='models')render();
+  } catch {
+    log('Could not read the Taffy CUDA preference.','ui');
+  }
+}
+async function saveSplitPreference(input){
+  const choice=s.taffyPreference,enabled=input.checked;
+  if(!choice||choice.saving||(enabled&&!s.taffy.split))return;
+  input.disabled=true;
+  choice.saving=true;
+  try {
+    await invokeDesktop('set_taffy_split_preference',{enabled});
+    choice.enabled=enabled;
+    toast(choice.overridden?'Saved. FYODOR_SPLIT takes priority.':'Taffy preference saved for the next launch.');
+  } catch {
+    toast('Could not save the Taffy CUDA preference.','error');
+  } finally {
+    choice.saving=false;
+    if(s.view==='models'){
+      render();
+      document.querySelector('[data-taffy-split]')?.focus();
+    }
+  }
+}
 async function refresh(){
   try {
     const [h,m,r,c,caps]=await Promise.all([backend.health(),backend.models(),backend.runtime(),getBackendConnection(),backend.capabilities().catch(()=>null)]);
@@ -414,7 +454,9 @@ function recordDecode(modelId,result) {
   }
   const m=result.metrics;
   if(!m) return;
-  const fields=[m.kv_type?.toUpperCase(),m.execution];
+  const note=sanitize(fallbackNote(m));
+  if(note)toast(note);
+  const fields=[engineLabel(m.engine),m.kv_type?.toUpperCase(),m.execution,note];
   if(m.gpu_ffn_layers)fields.push(m.gpu_ffn_calls+' CUDA FFN calls');
   if(result.draft_tokens)fields.push(result.accepted_draft_tokens+' of '+result.draft_tokens+' draft tokens accepted');
   s.lastDecode={id:modelId,text:fields.filter(Boolean).join(' · ')};
@@ -452,8 +494,8 @@ async function tavernGeneration(messages,settings,onUpdate){
 
 function memoryPreview(settings){
   previewModel({...settings,api:backend,taffy:s.taffy,
-    getOptions:()=>placementOptions(s),
-    onDisableFfn:s.engine==='nya'&&s.params.gpu_ffn_layers!=='0'?()=>{
+    getOptions:target=>planOptions(s,target,settings.current),
+    onDisableFfn:!legacyTaffy(s)&&s.params.gpu_ffn_layers!=='0'?()=>{
       s.params.gpu_ffn_layers='0';
       document.querySelectorAll('[data-param="gpu_ffn_layers"]').forEach(input=>input.value='0');
       save();
@@ -529,13 +571,7 @@ async function agentCompletion(messages){
 }
 async function localCompletion(prompt,onUpdate,params=s.params){
   if(!s.models.find(m=>mid(m)===s.selected)?.generation_supported)throw new Error("Select a local text model first");
-  const payload={model_id:s.selected,prompt,...generationOptions(params)};
-  if(s.engine==='taffy'){
-    if(!s.taffy.available)throw Error(s.taffy.reason||'Taffy unavailable. Choose nya in Models.');
-    if(s.runtime?.models?.find(m=>m.model_id===s.selected)?.compute!=='cpu')
-      throw Error('Select CPU as the base provider in Models. Taffy manages its own GPU placement.');
-    Object.assign(payload,{engine:s.taffy.id,temperature:0,top_p:1,top_k:1});
-  }else Object.assign(payload,inferenceOptions(s));
+  const payload={model_id:s.selected,prompt,...localGenerationOptions(s,params)};
   if(!s.nativeStreaming){
     if(s.params.localStop.trim())throw Error('This engine cannot apply your saved stop sequences. Clear them in Playground or connect an updated backend.');
     return backend.generate(payload,{signal:ui.request?.controller?.signal});
@@ -806,6 +842,7 @@ document.addEventListener("change",event=>{
   }
   if(event.target.id==='compact-density')window.fyodorAppearance.set({compact:event.target.checked});
   if(event.target.id==='benchmark-file'&&event.target.files[0]){const file=event.target.files[0];if(file.size>1024*1024){toast('Benchmark files are limited to 1 MiB.','error');return}file.text().then(text=>{ui.benchmarks.unshift(parseBenchmark(text));ui.benchmarks=ui.benchmarks.slice(0,12);if(s.view==='benchmark')render()}).catch(error=>toast(error.message,'error'));}
+  if(event.target.matches('[data-taffy-split]')){void saveSplitPreference(event.target);return;}
   if(event.target.matches('[data-engine]')){
     const engine=event.target.value;
     if(s.busy||s.actionBusy||getBenchmarkJob().running){event.target.value=s.engine;toast('Wait for the current job to finish.');return;}
@@ -844,4 +881,4 @@ document.addEventListener("submit",async event=>{
   }
 });
 
-render();refresh();refreshTraining();setInterval(()=>{if(s.view==="training"||s.trainStatus.running||document.querySelector("#jobs").open)refreshTraining();if(s.view==="logs")refreshLogs()},1500);
+render();loadSplitPreference();refresh();refreshTraining();setInterval(()=>{if(s.view==="training"||s.trainStatus.running||document.querySelector("#jobs").open)refreshTraining();if(s.view==="logs")refreshLogs()},1500);

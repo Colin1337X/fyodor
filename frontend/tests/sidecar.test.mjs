@@ -13,11 +13,48 @@ async function prepareScripts(root,script){
     await writeFile(resolve(root,'frontend/public',notice),notice);
   await copyFile(new URL('../scripts/prepare-sidecar.mjs',import.meta.url),script);
   await copyFile(new URL('../../scripts/package_resources.mjs',import.meta.url),resolve(root,'scripts/package_resources.mjs'));
+  await mkdir(resolve(root,'scripts/release'));
+  await copyFile(new URL('../../scripts/release/taffy-runtime.mjs',import.meta.url),resolve(root,'scripts/release/taffy-runtime.mjs'));
   for(const name of companions)await writeFile(resolve(root,'scripts',name),name);
 }
 const companions=['fyodor_agent.mjs','fyodor_desktop_tools.mjs','fyodor_desktop_win32.cs', 'Fyodor-Companion.ps1','neutrino_fyodor.mjs'];
 
 // Packaging fixtures are inert bytes: never launch a backend or load a DLL.
+test('an incomplete CUDA bundle is rejected and CPU restaging retires only known GPU files',
+  {skip:!['win32','linux'].includes(process.platform)},async()=>{
+  const root=await mkdtemp(resolve(tmpdir(),'fyodor-taffy-sidecar-'));
+  try {
+    const script=resolve(root,'frontend/scripts/prepare-sidecar.mjs');
+    await prepareScripts(root,script);
+    const win=process.platform==='win32';
+    const library=win?'taffy.dll':'libtaffy.so';
+    const gpu=win?['taffy-cuda.dll','cublas64_13.dll','cublasLt64_13.dll','cudart64_13.dll']:['libtaffy-cuda.so'];
+    const dest=resolve(root,'frontend/src-tauri/resources/backend/taffy');
+    const dir=resolve(root,'taffy');
+    await mkdir(dir);
+    const env={...process.env,FYODOR_BACKEND_BIN:resolve(root,'backend'),FYODOR_TRAIN_BIN:resolve(root,'trainer'),
+      FYODOR_TAFFY_DIR:dir,FYODOR_EXPECT_TAFFY_CUDA:'1'};
+    for(const name of ['NYA_CUDA_NVRTC','NYA_CUDA_BLAS_LIBRARY','NYA_CUDA_CUTLASS_LIBRARY'])delete env[name];
+    for(const path of [env.FYODOR_BACKEND_BIN,env.FYODOR_TRAIN_BIN])await writeFile(path,'fixture');
+    for(const file of [library,'LICENSE.txt',...gpu])await writeFile(resolve(dir,file),file);
+    const run=()=>spawnSync(process.execPath,[script],{env,encoding:'utf8',windowsHide:true});
+    const packaged=run();
+    assert.equal(packaged.status,0,packaged.stderr);
+    for(const file of gpu)assert.equal(await readFile(resolve(dest,file),'utf8'),file);
+    await rm(resolve(dir,gpu.at(-1)));
+    assert.notEqual(run().status,0);
+    for(const file of gpu.slice(0,-1))await rm(resolve(dir,file));
+    env.FYODOR_EXPECT_TAFFY_CUDA='0';
+    const cpu=run();
+    assert.equal(cpu.status,0,cpu.stderr);
+    for(const file of gpu)await assert.rejects(stat(resolve(dest,file)),{code:'ENOENT'});
+    assert.equal(await readFile(resolve(dest,library),'utf8'),library);
+  } finally {
+    assert.equal(dirname(root),resolve(tmpdir()));
+    assert.ok(basename(root).startsWith('fyodor-taffy-sidecar-'));
+    await rm(root,{recursive:true,force:true});
+  }
+});
 test('native trainer packages alone and removes previously generated adapters',async()=>{
   const root=await mkdtemp(resolve(tmpdir(),'fyodor-native-sidecar-'));
   try {

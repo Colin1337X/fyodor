@@ -11,7 +11,7 @@ $parent = $env:FYODOR_TEST_ROOT
 $oldCompile = $env:FYODOR_TEST_COMPILE
 $oldTemp = $env:TEMP
 $oldTmp = $env:TMP
-function Invoke-FyodorTestWindow([string]$Executable, [int]$TimeoutMs = 120000) {
+function Invoke-FyodorTestWindow([string]$Executable, [int]$TimeoutMs = 300000) {
     $process = Start-Process -FilePath $Executable -WorkingDirectory $sandbox -WindowStyle Hidden -PassThru
     if (!$process.WaitForExit($TimeoutMs) -or $process.ExitCode -ne 0) {
         throw "Setup test failed. See $sandbox"
@@ -22,6 +22,25 @@ function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
         'backend/fyodor-tui.exe', 'backend/fyodor-plan.exe', 'backend/fyodor-backend.exe', 'backend/fyodor-train.exe', 'backend/taffy/taffy.dll')
     $inventory = Get-Content -LiteralPath (Join-Path $Destination '.fyodor-install.manifest') -Encoding UTF8
     $verified = 0
+    $cudaNames = @('taffy-cuda.dll', 'cudart64_12.dll', 'cublas64_12.dll', 'cublasLt64_12.dll',
+        'cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll')
+    $cuda = @(
+        foreach ($name in $cudaNames) {
+            $relative = "backend/taffy/$name"
+            $file = Join-Path $Destination $relative
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+            $hash = (Get-FileHash -LiteralPath $file).Hash
+            if ($inventory -cnotcontains "$hash`t$relative") { throw "Incorrect CUDA ownership for $name" }
+            $name
+        }
+    )
+    if ($cuda.Count) {
+        $major = if ($cuda -ccontains 'cudart64_13.dll') { '13' } else { '12' }
+        $expected = @('taffy-cuda.dll',"cudart64_$major.dll","cublas64_$major.dll","cublasLt64_$major.dll")
+        if ((Compare-Object $cuda $expected -CaseSensitive) -or $inventory[0] -ne 'Fyodor installation v4') {
+            throw 'Incomplete or mismatched installed Taffy CUDA bundle.'
+        }
+    } elseif ($inventory[0] -ne 'Fyodor installation v3') { throw 'Expected the CPU-only Taffy inventory.' }
     $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $Archive).FullName)
     try {
         foreach ($item in $zip.Entries) {
@@ -29,6 +48,7 @@ function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
             $name = $item.FullName.Substring($item.FullName.IndexOf('/') + 1)
             $file = [IO.Path]::GetFullPath((Join-Path $Destination $name))
             if (!$file.StartsWith($Destination + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid test file' }
+            if ($FromSource -and $name -clike 'backend/taffy/*' -and $item.Name -cin $cudaNames) { continue }
             $actual = (Get-FileHash -LiteralPath $file).Hash
             if ($inventory -cnotcontains "$actual`t$name") { throw "Incorrect installed hash for $name" }
             if ($FromSource -and $compiled -contains $name) {

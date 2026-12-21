@@ -136,13 +136,34 @@ namespace FyodorSetup
                 process.Start();
                 process.BeginErrorReadLine();
                 int percent = 40;
+                bool compilingCuda = false;
                 string line;
                 while ((line = process.StandardOutput.ReadLine()) != null)
                 {
                     if (line.StartsWith(Step, StringComparison.Ordinal))
                     {
+                        compilingCuda = line.StartsWith(Step + "Compiling Taffy (CPU and CUDA ", StringComparison.Ordinal);
                         percent = Math.Min(80, percent + 5);
                         Report(progress, percent, ShortLine(line.Substring(Step.Length)));
+                    }
+                    else if (compilingCuda && line.StartsWith("[", StringComparison.Ordinal))
+                    {
+                        // The CUDA Ninja build can take much longer than the other steps.
+                        // Show its own counts without treating them as whole-install progress.
+                        Match item = Regex.Match(line, @"^\[(\d{1,6})/(\d{1,6})\] ");
+                        if (item.Success)
+                        {
+                            int current = int.Parse(item.Groups[1].Value);
+                            int total = int.Parse(item.Groups[2].Value);
+                            if (current > 0 && current <= total)
+                                Report(progress, percent + (4 * current / total),
+                                    "Building Taffy CUDA (" + current + " of " + total + ")");
+                        }
+                        else if (line.Contains("%]"))
+                        {
+                            compilingCuda = false;
+                            Report(progress, percent + 4, "Building the Taffy CPU fallback");
+                        }
                     }
                     if (line.StartsWith(Error, StringComparison.Ordinal))
                         error = ShortLine(line.Substring(Error.Length));

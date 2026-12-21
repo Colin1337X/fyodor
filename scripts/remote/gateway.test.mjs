@@ -41,16 +41,26 @@ test('only inference routes with plain text bodies pass', () => {
 })
 
 test('Taffy and legacy availability remain public while local diagnostics remain private', () => {
-  const flags = { taffy: true, taffy_split: false, llama_fyodor: true, llama_fyodor_split: false }
+  const flags = { taffy: true, taffy_controls: true, taffy_options: true, taffy_split: true, taffy_split_active: false,
+    llama_fyodor: true, llama_fyodor_split: true, llama_fyodor_split_active: false }
   assert.deepEqual(sanitize({ ...flags, taffy_error: 'private diagnostic',
     llama_fyodor_error: 'private diagnostic', taffy_library: 'local file' }, []), flags)
-  for (const engine of ['taffy', 'llama-fyodor'])
-    assert.throws(() => payload('POST', '/api/v1/generate', { ...prompt, engine }), { status: 400 })
+  const metrics = { engine: 'nya', requested_engine: 'taffy', fallback_reason: 'draft' }
+  assert.deepEqual(sanitize({ metrics }, []), { metrics })
 })
 
 test('generation settings are typed, bounded and confined to generation', () => {
   for (const [path, base] of [['/api/v1/generate', prompt], ['/v1/chat/completions', chat]]) {
     const encode = options => payload('POST', path, { ...base, ...options })
+    for (const engine of ['taffy', 'llama-fyodor']) {
+      const controls = { engine, taffy_threads: 4, taffy_batch: 256, temperature: 0.8,
+        frequency_penalty: 0.5, presence_penalty: -1, kv_type: 'q8_0', seed: 73 }
+      assert.deepEqual(JSON.parse(encode(controls)), { ...base, ...controls })
+      for (const bad of [{ taffy_threads: 0 }, { taffy_threads: 513 }, { taffy_batch: 8193 },
+        { taffy_batch: 1.5 }, { taffy_threads: '2' }, { taffy_batch: null }])
+        assert.throws(() => encode({ engine, ...bad }), { status: 400 })
+    }
+    assert.equal(JSON.parse(encode({ engine: 'nya' })).engine, 'nya')
     for (const kv_type of ['f32', 'f16', 'q8_0', 'q4_0', 'turboquant3', 'turboquant4']) {
       for (const options of [{ kv_type, draft_model_id: 2, speculative_tokens: 1, gpu_ffn_layers: 0 },
         { kv_type, draft_model_id: Number.MAX_SAFE_INTEGER, speculative_tokens: 32, gpu_ffn_layers: 4096 }])
@@ -60,7 +70,8 @@ test('generation settings are typed, bounded and confined to generation', () => 
       { speculative_tokens: 2 }, { kv_type: 'Q4_0' }, { kv_type: 'q4_0\u0000' },
       { kv_type: ['f32'] }, { draft_model_id: Number.MAX_SAFE_INTEGER + 1 },
       { draft_model_id: 0 }, { gpu_ffn_layers: 4097 }, { draft_model_id: 2, speculative_tokens: 0 },
-      { draft_model_id: 2, speculative_tokens: 33 }, { compute: 'cuda' }, { engine: 'nya' },
+      { draft_model_id: 2, speculative_tokens: 33 }, { compute: 'cuda' }, { engine: 'custom.dll' },
+      { engine: 'nya', taffy_threads: 4 }, { taffy_batch: 4 },
     ]) assert.throws(() => encode(options), { status: 400 })
     for (const bad of [-1, 1.5, '1', true, null, {}, []]) {
       assert.throws(() => encode({ draft_model_id: bad }), { status: 400 })

@@ -184,11 +184,12 @@ index 000000000..ea04ccddd
 +#include "fyodor-companion.inc"
 diff --git a/src/fyodor-companion.inc b/src/fyodor-companion.inc
 new file mode 100644
-index 000000000..d8f71646e
+index 000000000..fb5252cf6
 --- /dev/null
 +++ b/src/fyodor-companion.inc
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,300 @@
 +#include <memory>
++#include <string>
 +#include "llama-ext.h"
 +
 +extern "C" LLAMA_API int32_t llama_fyodor_split_stats(const llama_context * ctx, fy_companion_split_result * out) try {
@@ -245,14 +246,51 @@ index 000000000..d8f71646e
 +}
 +
 +int32_t fyodor_run(const fy_companion_request * req, fy_companion_result * out) try {
-+    const char * plan = std::getenv("FYODOR_SPLIT");
-+    const bool split = plan && *plan && strcmp(plan, "0");
-+    const uint32_t result_size = split ? sizeof(fy_companion_split_result) : sizeof(fy_companion_result);
-+    if (!req || req->abi != FY_COMPANION_ABI || req->struct_size != sizeof(*req) ||
-+        !out || out->abi != FY_COMPANION_ABI || out->struct_size != result_size ||
++    if (!req || req->abi != FY_COMPANION_ABI || !out || out->abi != FY_COMPANION_ABI ||
 +        !req->path || !req->prompt || !req->sample || !req->cancelled || !req->vocabulary ||
 +        !req->prompt_count || !req->max_tokens || uint64_t(req->prompt_count) + req->max_tokens > INT32_MAX) {
 +        return FY_COMPANION_INVALID;
++    }
++    fy_companion_options_request options{};
++    if (req->struct_size == sizeof(options)) {
++        options = *reinterpret_cast<const fy_companion_options_request *>(req);
++    } else if (req->struct_size == sizeof(*req)) {
++        const char * plan = std::getenv("FYODOR_SPLIT");
++        if (plan && *plan && strcmp(plan, "0")) {
++            if (!strcmp(plan, "host-ffn")) {
++                options.split = FY_COMPANION_HOST_FFN;
++            } else {
++                char * end = nullptr;
++                const long count = std::strtol(plan, &end, 10);
++                if (*end || *plan < '1' || *plan > '9' || count < 1 || count > 256) {
++                    return FY_COMPANION_INVALID;
++                }
++                options.split = uint32_t(count);
++            }
++            const char * ubatch = std::getenv("FYODOR_UBATCH");
++            if (ubatch && *ubatch && strcmp(ubatch, "512")) {
++                return FY_COMPANION_INVALID;
++            }
++        }
++    } else {
++        return FY_COMPANION_INVALID;
++    }
++    const bool split = options.split != 0;
++    const bool host_ffn = options.split == FY_COMPANION_HOST_FFN;
++    const bool gpu = split || options.gpu_ffn;
++    const uint32_t result_size = gpu ? sizeof(fy_companion_split_result) : sizeof(fy_companion_result);
++    if (out->struct_size != result_size || options.threads > GGML_MAX_N_THREADS || options.batch > 8192 ||
++        (!host_ffn && options.split > 256) || options.gpu_ffn > options.layers ||
++        (options.gpu_ffn && (options.layers > 256 || (split && !host_ffn)))) {
++        return FY_COMPANION_INVALID;
++    }
++    ggml_type kv;
++    switch (options.kv_type) {
++        case FY_COMPANION_KV_F16:  kv = GGML_TYPE_F16; break;
++        case FY_COMPANION_KV_F32:  kv = GGML_TYPE_F32; break;
++        case FY_COMPANION_KV_Q8_0: kv = GGML_TYPE_Q8_0; break;
++        case FY_COMPANION_KV_Q4_0: kv = GGML_TYPE_Q4_0; break;
++        default: return FY_COMPANION_INVALID;
 +    }
 +    auto r = *req;
 +    const char * setting = std::getenv("FYODOR_LLAMA_PAGE_SIZE");
@@ -263,37 +301,49 @@ index 000000000..d8f71646e
 +    } else {
 +        return FY_COMPANION_INVALID;
 +    }
++    if (out->page_size && (gpu || kv != GGML_TYPE_F16)) {
++        return FY_COMPANION_INVALID;
++    }
 +    if (fyodor_cancel(&r)) {
 +        return FY_COMPANION_ABORT;
 +    }
 +
 +    auto mp = llama_model_default_params();
 +    ggml_backend_dev_t devices[] = { nullptr, nullptr };
-+    llama_model_tensor_buft_override overrides[2] = {};
++    llama_model_tensor_buft_override overrides[3] = {};
++    std::string ffn_pattern;
 +    mp.devices = devices;
 +    mp.n_gpu_layers = 0;
 +    mp.use_extra_bufts = false;
 +    mp.load_mode = LLAMA_LOAD_MODE_MMAP;
-+    if (split) {
-+        const char * ubatch = std::getenv("FYODOR_UBATCH");
++    if (gpu) {
 +        devices[0] = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
-+        if (!devices[0] || strncmp(ggml_backend_dev_name(devices[0]), "CUDA", 4) ||
-+            out->page_size || (ubatch && *ubatch && strcmp(ubatch,"512"))) {
++        if (!devices[0] || strncmp(ggml_backend_dev_name(devices[0]), "CUDA", 4)) {
 +            return FY_COMPANION_INVALID;
 +        }
-+        const bool host_ffn = !strcmp(plan,"host-ffn");
-+        char * end = nullptr;
-+        long layers = host_ffn ? 0 : std::strtol(plan,&end,10);
-+        if (!host_ffn && (*end || *plan < '1' || *plan > '9' || layers < 1 || layers > 256)) {
-+            return FY_COMPANION_INVALID;
-+        }
-+        mp.n_gpu_layers = host_ffn ? -1 : int32_t(layers)+1;
 +        mp.no_host = true;
 +        mp.load_mode = LLAMA_LOAD_MODE_NONE;
-+        overrides[0].pattern = host_ffn ?
-+            "^(token_embd|output|output_norm|blk\\.[0-9]+\\.ffn_(gate|up|down))\\.weight$" :
-+            "^(token_embd|output|output_norm)\\.weight$";
-+        overrides[0].buft = ggml_backend_cpu_buffer_type();
++        // llama.cpp applies the first matching override. Give only the
++        // requested dense FFN suffix priority over the host-FFN rule.
++        auto * next = overrides;
++        if (options.gpu_ffn) {
++            ffn_pattern = "^blk\\.(";
++            for (uint32_t i = options.layers - options.gpu_ffn; i < options.layers; ++i) {
++                ffn_pattern += std::to_string(i);
++                if (i + 1 < options.layers) { ffn_pattern += '|'; }
++            }
++            ffn_pattern += ")\\.ffn_(gate|up|down)\\.weight$";
++            next->pattern = ffn_pattern.c_str();
++            next->buft = ggml_backend_dev_buffer_type(devices[0]);
++            ++next;
++        }
++        if (split) {
++            mp.n_gpu_layers = host_ffn ? -1 : int32_t(options.split) + 1;
++            next->pattern = host_ffn ?
++                "^(token_embd|output|output_norm|blk\\.[0-9]+\\.ffn_(gate|up|down))\\.weight$" :
++                "^(token_embd|output|output_norm)\\.weight$";
++            next->buft = ggml_backend_cpu_buffer_type();
++        }
 +        mp.tensor_buft_overrides = overrides;
 +    }
 +    mp.progress_callback = [](float, void * data) { return !fyodor_cancel(data); };
@@ -304,9 +354,25 @@ index 000000000..d8f71646e
 +        llama_model_n_ctx_train(model.get()) < int64_t(r.prompt_count + r.max_tokens)) {
 +        return FY_COMPANION_MODEL;
 +    }
++    const uint32_t depth = uint32_t(llama_model_n_layer(model.get()));
++    if ((options.layers && options.layers != depth) || (!host_ffn && options.split > depth)) {
++        return FY_COMPANION_MODEL;
++    }
++    if (options.gpu_ffn) {
++        // Do not report success for unsupported layouts or partial placement.
++        for (uint32_t i = 0; i < depth; ++i) {
++            const auto & layer = model->layers.at(i);
++            const bool on_gpu = i >= depth - options.gpu_ffn;
++            for (const auto * tensor : { layer.ffn_gate, layer.ffn_up, layer.ffn_down }) {
++                if (!tensor || !tensor->buffer || ggml_backend_buffer_is_host(tensor->buffer) == on_gpu) {
++                    return FY_COMPANION_NO_DISPATCH;
++                }
++            }
++        }
++    }
 +    auto cp = llama_context_default_params();
 +    cp.n_ctx = r.prompt_count + r.max_tokens;
-+    cp.n_batch = cp.n_ubatch = std::min<uint32_t>(r.prompt_count, 512);
++    cp.n_batch = cp.n_ubatch = std::min<uint32_t>(r.prompt_count, options.batch ? options.batch : 512);
 +    cp.n_outputs_max = 1;
 +    cp.n_seq_max = 1;
 +    cp.kv_unified = false;
@@ -317,7 +383,10 @@ index 000000000..d8f71646e
 +        cp.swa_full = false;
 +        cp.n_outputs_max_per_seq = 1;
 +    }
-+    cp.type_k = cp.type_v = GGML_TYPE_F16;
++    if (options.threads) {
++        cp.n_threads = cp.n_threads_batch = int32_t(options.threads);
++    }
++    cp.type_k = cp.type_v = kv;
 +    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
 +    cp.abort_callback = fyodor_cancel;
 +    cp.abort_callback_data = &r;
@@ -329,8 +398,15 @@ index 000000000..d8f71646e
 +    for (const auto & entry : llama_get_memory(ctx.get())->memory_breakdown()) {
 +        out->kv_bytes += entry.second;
 +    }
-+    if (split && llama_fyodor_split_stats(ctx.get(), reinterpret_cast<fy_companion_split_result *>(out))) {
-+        return FY_COMPANION_NO_DISPATCH;
++    if (gpu) {
++        auto * stats = reinterpret_cast<fy_companion_split_result *>(out);
++        const auto status = llama_fyodor_split_stats(ctx.get(), stats);
++        if (split) {
++            if (status != FY_COMPANION_OK) { return status; }
++        } else if (status != FY_COMPANION_NO_DISPATCH || !stats->device_weights_bytes || stats->device_kv_bytes) {
++            // For an FFN-only suffix the absence of device KV is intentional.
++            return FY_COMPANION_NO_DISPATCH;
++        }
 +    }
 +    std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
 +    if (!batch) {
@@ -407,7 +483,7 @@ index 000000000..d8f71646e
 +    static const auto gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
 +    static const uint32_t split = gpu && !strncmp(ggml_backend_dev_name(gpu), "CUDA", 4) ? FY_COMPANION_SPLIT_F16 : 0;
 +    static const fy_companion_api api = {
-+        sizeof(fy_companion_api), FY_COMPANION_ABI, FY_DECODE_ABI, FY_COMPANION_GREEDY_CPU_F16 | split,
++        sizeof(fy_companion_api), FY_COMPANION_ABI, FY_DECODE_ABI, FY_COMPANION_GREEDY_CPU_F16 | FY_COMPANION_OPTIONS | split,
 +        fyodor_start, fyodor_shutdown, fyodor_run,
 +    };
 +    return &api;

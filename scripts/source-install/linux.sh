@@ -28,6 +28,38 @@ fy_platform_check() {
   fi
 }
 
+fy_linux_gpu() {
+  local root library
+  [[ $gpu != cpu ]] || return 0
+  # Parse the probe as data. A toolkit root can contain spaces.
+  root=$(node "$source/integration/llama/build_taffy.mjs" --gpu "$gpu" --probe |
+    node -e '
+      const probe = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      if (probe.enabled === false) {
+        console.error("CUDA unavailable. " + probe.reason);
+      } else if (probe.enabled === true && typeof probe.root === "string" &&
+                 probe.root.startsWith("/") && !/[;\x00-\x1f]/.test(probe.root)) {
+        console.error("CUDA architecture: " + probe.arch);
+        process.stdout.write(probe.root);
+      } else throw Error("Invalid CUDA probe result");
+    ') || fail "CUDA detection failed. Check your toolkit or use --gpu cpu."
+  if [[ -z $root ]]; then
+    [[ $gpu != cuda ]] || fail "CUDA was requested. Check your driver and toolkit or use --gpu cpu."
+    return 0
+  fi
+  build_gpu=cuda
+  cuda_args=(-DNYA_ENABLE_CUDA=ON "-DNYA_CUDA_INCLUDE_DIR:PATH=$root/include"
+    "-DNYA_NVRTC_INCLUDE_DIR:PATH=$root/include")
+  # Prefer the detected toolkit even when a different version is on the
+  # loader path. Distribution packages may also use the system library path.
+  for library in "$root"/{lib64,lib,targets/"$arch"-linux/lib,lib/"$arch"-linux-gnu}/libnvrtc.so{,.13,.12}; do
+    if [[ -f $library ]]; then
+      cuda_args+=("-DNYA_CUDA_NVRTC_LIBRARY:FILEPATH=$library")
+      break
+    fi
+  done
+}
+
 fy_platform_bundle() {
   local resources="$source/frontend/src-tauri/resources/backend"
   local backend="$stage/lib/Fyodor/backend" desktop="$stage/bin/fyodor-desktop"
@@ -47,6 +79,7 @@ fy_platform_bundle() {
   install -m 644 "$resources/companions/"*.mjs "$backend/companions/"
   cp -R "$resources/taffy" "$backend/"
   chmod 755 "$backend/taffy/libtaffy.so"
+  if [[ $build_gpu == cuda ]]; then chmod 755 "$backend/taffy/libtaffy-cuda.so"; fi
   install -m 644 "$source/LICENSE" "$source/frontend/public/theme-licenses.txt" \
     "$source/frontend/public/font-licenses.txt" "$backend/"
   install -m 644 "$source/frontend/src-tauri/icons/128x128@2x.png" "$stage/$icon"

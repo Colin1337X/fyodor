@@ -38,7 +38,7 @@ function Enable-MsvcTools {
             $lines = & "$env:SystemRoot\System32\cmd.exe" /d /c 'call vcvars64.bat >nul && set'
             if ($LASTEXITCODE) { throw $hint }
             foreach ($line in $lines) {
-                if ($line -match '^(Path|INCLUDE|LIB|LIBPATH|VCINSTALLDIR|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UniversalCRTSdkDir|UCRTVersion)=(.*)$') {
+                if ($line -match '^(Path|INCLUDE|LIB|LIBPATH|VCINSTALLDIR|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UniversalCRTSdkDir|UCRTVersion|VSINSTALLDIR|VisualStudioVersion|VSCMD_ARG_TGT_ARCH|VSCMD_ARG_HOST_ARCH)=(.*)$') {
                     [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
                 }
             }
@@ -160,7 +160,28 @@ try {
     if ($msvc) { Enable-MsvcTools }
     Set-Location -LiteralPath $build
 
-    Write-SetupStep 'Selecting CPU instructions and checking CUDA headers'
+    Write-SetupStep 'Detecting the CPU, NVIDIA GPU and CUDA build tools'
+    $gpu = if ($env:FYODOR_TAFFY_GPU) { $env:FYODOR_TAFFY_GPU } else { 'auto' }
+    if ($gpu -cnotin 'auto','cpu','cuda') { throw 'FYODOR_TAFFY_GPU must be auto, cpu or cuda.' }
+    if ($gpu -ne 'cpu' -and !$msvc) {
+        try { Enable-MsvcTools } catch {
+            if ($gpu -eq 'cuda') { throw }
+            [Console]::Out.WriteLine('CUDA needs MSVC. Taffy will use the CPU.')
+            $gpu = 'cpu'
+        }
+    }
+    $taffyBuilder = "$root\integration\llama\build_taffy.mjs"
+    $probe = & $node $taffyBuilder --probe --gpu $gpu
+    if ($LASTEXITCODE) { throw 'Taffy GPU detection failed.' }
+    $device = $probe | ConvertFrom-Json
+    if ($gpu -eq 'cuda' -and !$device.enabled) { throw $device.reason }
+    $gpu = if ($device.enabled) { 'cuda' } else { 'cpu' }
+    [Console]::Out.WriteLine("Taffy detection: $($device.reason)")
+    if ($device.enabled) {
+        $env:CUDA_PATH = $device.root
+        $env:CUDACXX = $device.nvcc
+        $env:Path = "$env:CUDA_PATH\bin;$env:CUDA_PATH\bin\x64;$env:Path"
+    }
     $cpuLabel = ''
     $flags = Get-CpuFlags $gcc $build $Portable.IsPresent ([ref]$cpuLabel)
     $cuda = $env:NYA_CUDA_INCLUDE_DIR
@@ -169,8 +190,10 @@ try {
     if (!$nvrtc -and $env:CUDA_PATH) { $nvrtc = "$env:CUDA_PATH\include" }
     $withCuda = $cuda -and $nvrtc -and [IO.File]::Exists("$cuda\cuda.h") -and [IO.File]::Exists("$nvrtc\nvrtc.h")
     if ($withCuda) {
-        $withCuda = Select-String -LiteralPath "$cuda\cuda.h" -Quiet -Pattern '^\s*#\s*define\s+CUDA_VERSION\s+13[0-9]{3}\b'
+        $withCuda = Select-String -LiteralPath "$cuda\cuda.h" -Quiet -Pattern '^\s*#\s*define\s+CUDA_VERSION\s+1[23][0-9]{3}\b'
     }
+    if (!$device.arch) { $withCuda = $false }
+    if ($device.enabled -and !$withCuda) { throw 'Taffy CUDA split requires native CUDA 12 or 13 headers and NVRTC.' }
     $options = @('-S', $root, '-B', $native, '-G', 'MinGW Makefiles',
         "-DCMAKE_MAKE_PROGRAM=$make", "-DCMAKE_C_COMPILER=$gcc", "-DCMAKE_C_FLAGS=$flags",
         '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DNYA_C_STANDARD=17',
@@ -187,13 +210,14 @@ try {
         $options += @('-DNYA_ENABLE_CUDA=ON', "-DNYA_CUDA_INCLUDE_DIR:PATH=$cuda", "-DNYA_NVRTC_INCLUDE_DIR:PATH=$nvrtc")
     } else {
         $options += '-DNYA_ENABLE_CUDA=OFF'
-        [Console]::Out.WriteLine('CUDA headers unavailable. Building the CPU engine.')
+        [Console]::Out.WriteLine('Building the CPU engine without native CUDA support.')
     }
     Write-SetupStep "Compiling the $provider engine and command-line tools ($cpuLabel)"
     Invoke-BuildTool $cmake $options 'CMake configuration failed. Check the MinGW and SDK paths.'
     Invoke-BuildTool $cmake (@('--build', $native, '--parallel', '2', '--target') + $names) 'Native compilation failed. Check the compiler diagnostics and available disk space.'
 
-    Write-SetupStep 'Building Taffy from the pinned llama.cpp revision'
+    $mode = if ($device.enabled) { "CPU and $($device.reason)" } else { 'CPU' }
+    Write-SetupStep "Compiling Taffy ($mode)"
     $env:FYODOR_TAFFY_DIR = "$native\taffy"
     $previousPath = $env:Path
     $previousCC = $env:CC
@@ -201,23 +225,30 @@ try {
     try {
         $env:CC = $gcc
         $env:CXX = $gxx
-        $env:Path = "$(Split-Path -Parent $gcc);$env:Path"
-        $argsTaffy = @("$root\integration\llama\build_taffy.mjs", '--output', $env:FYODOR_TAFFY_DIR, '--jobs', '3')
+        # cl.exe and the MSVC linker must take precedence over MinGW during nvcc.
+        $env:Path = "$env:Path;$(Split-Path -Parent $gcc)"
+        $argsTaffy = @($taffyBuilder, '--output', $env:FYODOR_TAFFY_DIR, '--jobs', '3', '--gpu', $gpu)
         if (!$flags) { $argsTaffy += '--portable' }
-        Invoke-BuildTool $node $argsTaffy 'Taffy build failed. Check Git, MinGW C++ and access to codeload.github.com.'
+        Invoke-BuildTool $node $argsTaffy 'Taffy build failed. Check the compiler diagnostics. Set FYODOR_TAFFY_GPU=cpu to retry without CUDA.'
     } finally {
         $env:Path = $previousPath
         $env:CC = $previousCC
         $env:CXX = $previousCXX
     }
     Assert-X64Executable "$native\taffy\taffy.dll"
-    Write-SetupStep 'Verifying the native executables and testing the backend and trainer'
+    $env:FYODOR_EXPECT_TAFFY_CUDA = if ($device.enabled) { '1' } else { '0' }
+    $cudaFiles = @()
+    if ($device.enabled) {
+        $cudaFiles = @('taffy-cuda.dll') + @($device.runtime.PSObject.Properties.Name)
+        foreach ($file in $cudaFiles) { Assert-X64Executable "$native\taffy\$file" }
+    }
+    Write-SetupStep 'Verifying the compiled Taffy libraries, native backend and trainer'
     foreach ($name in $names) { Assert-X64Executable "$native\$name.exe" }
     Invoke-BuildTool $node @("$root\scripts\release\smoke-backend.mjs", $native) 'The newly compiled backend or trainer failed its smoke test.'
 
     Write-SetupStep 'Installing the locked desktop dependencies'
     # Keep generated frontend resources and node_modules in this private build.
-    foreach ($name in 'frontend','frontend\src-tauri','scripts','scripts\function_atlas') {
+    foreach ($name in 'frontend','frontend\src-tauri','scripts','scripts\release','scripts\function_atlas') {
         $null = [IO.Directory]::CreateDirectory("$build\$name")
     }
     foreach ($name in 'app-icon.svg','index.html','package.json','package-lock.json','vite.config.js','public','scripts','src') {
@@ -229,6 +260,7 @@ try {
     foreach ($name in 'package_resources.mjs','fyodor_agent.mjs','fyodor_desktop_tools.mjs','fyodor_desktop_win32.cs','Fyodor-Companion.ps1','neutrino_fyodor.mjs') {
         Copy-Item -LiteralPath "$root\scripts\$name" -Destination "$build\scripts"
     }
+    Copy-Item -LiteralPath "$root\scripts\release\taffy-runtime.mjs" -Destination "$build\scripts\release"
     foreach ($name in 'atlas.js','template.html','snapshot.json.gz') {
         Copy-Item -LiteralPath "$root\scripts\function_atlas\$name" -Destination "$build\scripts\function_atlas"
     }
@@ -257,7 +289,14 @@ try {
     # Setup owns this disposable folder. A failure causes the entire stage
     # to be discarded before it can touch an installed copy or its manifest.
     foreach ($name in $names) { [IO.File]::Copy("$native\$name.exe", "$stage\backend\$name.exe", $true) }
-    [IO.File]::Copy("$native\taffy\taffy.dll", "$stage\backend\taffy\taffy.dll", $true)
+    # A portable payload can have a different CUDA version. Only retire
+    # known CUDA files from Setup's verified, disposable staging directory.
+    foreach ($file in @('taffy-cuda.dll','cudart64_12.dll','cublas64_12.dll','cublasLt64_12.dll','cudart64_13.dll','cublas64_13.dll','cublasLt64_13.dll')) {
+        if ($file -notin $cudaFiles) { [IO.File]::Delete("$stage\backend\taffy\$file") }
+    }
+    foreach ($file in (@('taffy.dll') + $cudaFiles)) {
+        [IO.File]::Copy("$native\taffy\$file", "$stage\backend\taffy\$file", $true)
+    }
     [IO.File]::Copy($desktop, "$stage\fyodor-desktop.exe", $true)
 } catch {
     $detail = $_.Exception.Message -replace '[\r\n]+',' '

@@ -165,7 +165,13 @@ export async function testNativeChat({evaluate,reload,call,sessionId,output,prof
     assert.equal(await evaluate('document.querySelector("[data-engine]").value'),'taffy');
     await click('button[data-view=chat]');
     await click('#new-chat');
-    assert.ok(await evaluate('document.querySelector("[data-param=temperature]").disabled'));
+    const controls=await evaluate('!!document.querySelector("[data-param=kv_type]")');
+    assert.equal(await evaluate('document.querySelector("[data-param=temperature]").disabled'),!controls);
+    if(controls){
+      for (const key of ['draft_model_id','speculative_tokens','top_k','top_p'])
+        assert.ok(await evaluate(`!!document.querySelector("[data-param=${key}]:not(:disabled)")`));
+      await field('[data-param=temperature]',0);
+    }
     await field('[data-param=max_tokens]',16);
     await field('#prompt','Explain why the Moon changes shape during a month.');
     await click('.send');

@@ -77,6 +77,8 @@ int fyodor_tools_run(int argc,char **argv)
         nya_companion_open(&engine);
         printf("  %-23s  %-9s  %s\n","Taffy engine",engine.api?"ready":"missing",
             engine.api ? "fyodor chat --engine taffy" : engine.error);
+        printf("  %-23s  %-9s  %s\n","Taffy CUDA split",engine.split_active?"active":engine.split_available?"ready":"off",
+            engine.split_available ? "fyodor chat --engine taffy --device cuda" : "Requires a CUDA build and live VRAM checks");
         nya_companion_close(&engine);
         puts("\nUse 'fyodor inspect MODEL.gguf' to inspect a model.");
         return 0;

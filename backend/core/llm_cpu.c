@@ -1376,16 +1376,56 @@ static int nya_llm_emit(const nya_llm_context *c, const nya_generation_request *
     return stopped;
 }
 
-/* A companion supplies only logits. Keep masking, sampling, stop rules and
-   UTF-8 boundaries identical to local generation. */
-int nya_llm_commit_greedy(const nya_llm_context *c, const nya_generation_request *r,
+/* CPU and Taffy use the same request-local RNG, history and output path. */
+void nya_llm_sampler_free(nya_llm_sampler *s)
+{
+    free(s->counts);
+    free(s->candidates);
+    memset(s,0,sizeof(*s));
+}
+
+int nya_llm_sampler_init(nya_llm_sampler *s, const nya_llm_context *c,
+    const nya_generation_request *r, char *error, size_t capacity)
+{
+    memset(s,0,sizeof(*s));
+    if (!isfinite(r->temperature) || r->temperature<0 || r->temperature>5 ||
+        !isfinite(r->top_p) || r->top_p<=0 || r->top_p>1 ||
+        !isfinite(r->presence_penalty) || fabsf(r->presence_penalty)>2 ||
+        !isfinite(r->frequency_penalty) || fabsf(r->frequency_penalty)>2) {
+        nya_llm_cpu_error(error,capacity,"invalid sampling options");
+        return -1;
+    }
+    s->rng = r->seed ? r->seed : UINT64_C(0x9E3779B97F4A7C15);
+    size_t n = c->tokenizer.vocabulary_size;
+    if (r->presence_penalty || r->frequency_penalty) {
+        s->counts = calloc(n,sizeof(*s->counts));
+        if (!s->counts) goto failed;
+    }
+    if (r->temperature>0) {
+        if (r->top_k && r->top_k<n) n=r->top_k;
+        if (n>SIZE_MAX/sizeof(*s->candidates)) goto failed;
+        s->candidates = malloc(n*sizeof(*s->candidates));
+        if (!s->candidates) goto failed;
+    }
+    return 0;
+failed:
+    nya_llm_sampler_free(s);
+    nya_llm_cpu_error(error,capacity,"sampling allocation failed");
+    return -1;
+}
+
+int nya_llm_sampler_commit(nya_llm_sampler *s, const nya_llm_context *c, const nya_generation_request *r,
     nya_generation_response *out, nya_llm_output *output, uint32_t previous, float *logits, uint32_t *next)
 {
-    uint64_t unused = 0;
-    for (size_t i = 0; i < c->tokenizer.suppressed_count; ++i)
+    size_t n=c->tokenizer.vocabulary_size;
+    for (size_t i=0; i<c->tokenizer.suppressed_count; ++i)
         logits[c->tokenizer.suppressed_tokens[i]] = -INFINITY;
-    if (nya_llm_sample(logits, c->tokenizer.vocabulary_size, 0, 1, 0, &unused, NULL, next)) return -1;
-    return nya_llm_emit(c, r, out, output, previous, *next);
+    /* Count generated tokens only. Never penalize prompt or template tokens. */
+    if (s->counts) for (size_t i=0; i<n; ++i)
+        if (s->counts[i]) logits[i] -= r->presence_penalty + r->frequency_penalty * (float)s->counts[i];
+    if (nya_llm_sample(logits,n,r->temperature,r->top_p,r->top_k,&s->rng,s->candidates,next)) return -2;
+    if (s->counts) ++s->counts[*next];
+    return nya_llm_emit(c,r,out,output,previous,*next);
 }
 
 /* Run prompt ingestion followed by bounded autoregressive generation. */
@@ -1403,9 +1443,7 @@ int nya_llm_generate(
     size_t generation_limit;
     size_t sequence_capacity;
     nya_llm_run_state state;
-    nya_llm_probability *candidates;
-    size_t *generated_counts = NULL;
-    uint64_t random_state;
+    nya_llm_sampler sampler = {0};
     uint32_t token;
     size_t position;
     nya_llm_output output;
@@ -1431,7 +1469,6 @@ int nya_llm_generate(
     prompt_tokens = NULL;
     prompt_count = 0;
     memset(&state, 0, sizeof(state));
-    candidates = NULL;
     result = -1;
 
     double started = nya_runtime_monotonic_seconds();
@@ -1460,29 +1497,9 @@ int nya_llm_generate(
         nya_llm_state_create(context, request, sequence_capacity, &state, error, error_capacity) != 0) goto cleanup;
     state.stream = request->stream;
 
-    /* A zero-penalty request incurs neither a histogram nor a vocabulary scan.
-       Prompt tokens are excluded, including any rendered speaker names. */
-    if (request->presence_penalty != 0 || request->frequency_penalty != 0) {
-        generated_counts = (size_t *)calloc(context->tokenizer.vocabulary_size, sizeof(*generated_counts));
-        if (!generated_counts) {
-            nya_llm_cpu_error(error, error_capacity, "token penalty allocation failed");
-            goto cleanup;
-        }
-    }
-    /* Greedy decoding needs no probability candidates. */
-    if (request->temperature > 0.0f) {
-        size_t candidate_count = request->top_k == 0 || request->top_k > context->tokenizer.vocabulary_size ?
-            context->tokenizer.vocabulary_size : request->top_k;
-        if (candidate_count > SIZE_MAX / sizeof(*candidates)) {
-            nya_llm_cpu_error(error, error_capacity, "sampling allocation size overflowed");
-            goto cleanup;
-        }
-        candidates = (nya_llm_probability *)malloc(
-            candidate_count * sizeof(*candidates)
-        );
-    }
-    if ((request->temperature > 0.0f && candidates == NULL) || request->max_output_bytes == SIZE_MAX) {
-        nya_llm_cpu_error(error, error_capacity, "sampling or output allocation failed");
+    if (nya_llm_sampler_init(&sampler,context,request,error,error_capacity)) goto cleanup;
+    if (request->max_output_bytes == SIZE_MAX) {
+        nya_llm_cpu_error(error, error_capacity, "generation output size overflowed");
         goto cleanup;
     }
     response->text = (char *)malloc(request->max_output_bytes + 1);
@@ -1496,7 +1513,6 @@ int nya_llm_generate(
     response->stop_reason = generation_limit < request->max_tokens ?
         NYA_GENERATION_STOP_CONTEXT : NYA_GENERATION_STOP_LENGTH;
 
-    random_state = request->seed == 0 ? UINT64_C(0x9E3779B97F4A7C15) : request->seed;
     token = prompt_tokens[0];
     position = 0;
 
@@ -1525,27 +1541,11 @@ int nya_llm_generate(
         if (position + 1 < prompt_count) {
             next = prompt_tokens[position + 1];
         } else {
-            if (generated_counts) {
-                for (size_t i = 0; i < context->tokenizer.vocabulary_size; ++i) {
-                    if (generated_counts[i]) state.logits[i] -= request->presence_penalty +
-                        request->frequency_penalty * (float)generated_counts[i];
-                }
-            }
-            if (nya_llm_sample(
-                    state.logits,
-                    context->tokenizer.vocabulary_size,
-                    request->temperature,
-                    request->top_p,
-                    request->top_k,
-                    &random_state,
-                    candidates,
-                    &next
-                ) != 0) {
+            int stopped = nya_llm_sampler_commit(&sampler,context,request,response,&output,token,state.logits,&next);
+            if (stopped == -2) {
                 nya_llm_cpu_error(error, error_capacity, "next-token sampling failed");
                 goto cleanup;
             }
-            if (generated_counts) ++generated_counts[next];
-            int stopped = nya_llm_emit(context, request, response, &output, token, next);
             if (stopped < 0) {
                 nya_llm_cpu_error(error, error_capacity, "generated text exceeded max_output_bytes or UTF-8 delivery failed");
                 goto cleanup;
@@ -1571,8 +1571,7 @@ cleanup:
         free(response->text);
         memset(response, 0, sizeof(*response));
     }
-    free(generated_counts);
-    free(candidates);
+    nya_llm_sampler_free(&sampler);
     nya_llm_state_free(&state);
     free(prompt_tokens);
     return result;

@@ -1,5 +1,6 @@
 .inference-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));gap:12px;margin:15px 0;min-width:0}
 .inference-fields label,.deployment-panel .encoder-field{display:grid;gap:6px;min-width:0;font-size:.88em;color:var(--muted);font-weight:550}
+.inference-fields label[hidden],[data-taffy-route][hidden]{display:none}
 .inference-fields :is(input,select),.deployment-panel textarea{display:block;width:100%;max-width:100%;min-width:0;margin:0;padding:9px 10px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:10px;font:inherit;text-overflow:ellipsis}
 .deployment-panel .encoder-field{margin:12px 0}
 .deployment-panel textarea{resize:vertical;min-height:56px}

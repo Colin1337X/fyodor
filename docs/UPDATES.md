@@ -18,10 +18,24 @@ Finish any training or generation and close Fyodor before updating. Keep a backu
 
 The menu selects a Windows installer for a managed installation, a portable ZIP for an unmanaged Windows copy and a source installer when the source-install marker is present. Linux installations under `/usr/bin` receive a DEB. If you use a custom layout, choose your package from [all release files](https://github.com/Colin1337X/fyodor/releases/latest).
 
+## Upgrading to Taffy with CUDA
+
+If your version predates **Settings → Updates**, download the new package
+from [GitHub Releases](https://github.com/Colin1337X/fyodor/releases/latest).
+You can upgrade directly. An older CPU package cannot add CUDA on restart.
+
+For Taffy CUDA on Windows choose source compilation during setup. On Linux
+use the source installer. Both check the NVIDIA GPU and installed CUDA toolkit
+on the machine doing the build. Prebuilt packages include CPU Taffy. Run
+`fyodor doctor` after installation to check the split. Clear old
+`FYODOR_TAFFY_LIBRARY` or `FYODOR_LLAMA_LIBRARY` overrides if they still point
+to an older copy. Your existing `llama-fyodor` engine selection remains valid.
+See [the build requirements](../integration/llama/README.md).
+
 ## Android and command-line tools
 
 On Android open **Menu** or the connection screen and follow the updates link to the release. Install the signed APK over the current release. Keep the existing installation and app data. The Android app connects to the host, which runs the models.
 
-For CLI and TUI releases, replace the complete tools directory including `taffy` and `companions`. With a tools-only source install, rerun the new source installer with `--tools-only` and the original prefix. Keep external GPU builds outside the application directory and set `FYODOR_TAFFY_LIBRARY` to the absolute library path.
+For CLI and TUI releases, replace the complete tools directory including `taffy` and `companions`. With a tools-only source install, rerun the new source installer with `--tools-only` and the original prefix. A source update rechecks the local GPU and toolkit. Keep the entire `taffy` directory together, including the optional CUDA module and Windows runtime DLLs. Only set `FYODOR_TAFFY_LIBRARY` when deliberately overriding the bundled build.
 
 [Windows guide](../scripts/installer/README.md) · [Linux and macOS](../scripts/release/README.md) · [Source installers](../scripts/source-install/README.md)

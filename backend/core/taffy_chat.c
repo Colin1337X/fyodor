@@ -2,6 +2,9 @@
    external chat executable or working-directory library lookup is needed. */
 #include "fyodor_tools.h"
 #include "companion.h"
+#include "runtime.h"
+#include <errno.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +15,9 @@
 #define CHAT_LIMIT (4u * 1024u * 1024u)
 
 typedef struct {
-    const char *model, *prompt, *device;
+    const char *model, *prompt, *device, *draft;
+    nya_generation_request request;
+    int seed_set;
     size_t context, tokens;
     int stats, raw, gemma;
 } chat_options;
@@ -92,10 +97,9 @@ static int turn(const nya_companion *engine, const nya_model *model, const chat_
     stream.text=emit;
     stream.user=&output;
     if(!options->raw) stream.stop[0]=options->gemma?"<turn|>":"\nUser:";
-    nya_generation_request request={0};
+    nya_generation_request request=options->request;
     nya_generation_response response={0};
     request.prompt=prompt;
-    request.top_p=1;
     request.max_tokens=options->tokens;
     request.max_output_bytes=CHAT_LIMIT;
     request.stream=&stream;
@@ -113,8 +117,14 @@ static int turn(const nya_companion *engine, const nya_model *model, const chat_
         capacity=options->context;
     } else if(capacity>4096) capacity=4096;
     if(count>=capacity || request.max_tokens>capacity-count) goto too_long;
+    if(request.temperature>0 && !options->seed_set && nya_runtime_random_bytes(&request.seed,sizeof(request.seed))) {
+        fputs("Could not generate a sampling seed.\n",stderr);
+        goto finish;
+    }
     interrupted=0;
     if(nya_companion_generate(engine,model,&request,&response,error,sizeof(error))) goto failed;
+    if(response.metrics.fallback_reason)
+        fprintf(stderr,"\nTaffy requested, using %s: %s\n",response.metrics.engine,response.metrics.fallback_reason);
     if(!output.hidden && output.pending) {
         if(display(stdout,output.prefix,output.pending)) goto finish;
         memcpy(output.answer+output.used,output.prefix,output.pending);
@@ -124,8 +134,13 @@ static int turn(const nya_companion *engine, const nya_model *model, const chat_
     putchar('\n');
     if(options->stats) {
         const nya_generation_metrics *m=&response.metrics;
-        fprintf(stderr,"Taffy / %s / prompt %zu / generated %zu / first %.1f ms",
-                m->execution,response.prompt_tokens,response.generated_tokens,m->ttft_ms);
+        fprintf(stderr,"%s / %s / prompt %zu / generated %zu / first %.1f ms",
+                m->engine && !strcmp(m->engine,"nya")?"nya":"Taffy",m->execution?m->execution:"local",
+                response.prompt_tokens,response.generated_tokens,m->ttft_ms);
+        fprintf(stderr," / KV %s / GPU FFN %u / seed %llu",m->kv_type?m->kv_type:"default",
+                (unsigned)m->gpu_ffn_layers,(unsigned long long)request.seed);
+        if(request.draft_model)
+            fprintf(stderr," / draft %zu of %zu accepted",response.accepted_draft_tokens,response.draft_tokens);
         if(m->decode_ms>0) fprintf(stderr," / %.2f tok/s",1000.0*(double)m->decode_tokens/m->decode_ms);
         fputc('\n',stderr);
     }
@@ -167,6 +182,14 @@ static int run_chat(chat_options *options)
     if(!model->generation_supported) {
         fputs("Choose a supported Llama or Gemma 4 text model.\n",stderr);
         goto finish;
+    }
+    if(options->draft) {
+        const nya_model *draft=NULL;
+        if(nya_model_load(&models,options->draft,&draft)!=NYA_MODEL_OK) {
+            fputs("Could not open the requested draft or MTP model.\n",stderr);
+            goto finish;
+        }
+        options->request.draft_model=(nya_model *)draft;
     }
     options->gemma=!strcmp(model->architecture,"gemma4");
     void (*previous)(int)=signal(SIGINT,interrupt_chat);
@@ -210,11 +233,73 @@ static int configure(const char *key, const char *value)
 #endif
 }
 
+/* Keep the same ranges as the HTTP API. strtoull alone accepts a sign
+   and saturates on overflow, including when the requested type is uint64_t. */
+static int parse_uint(const char *value, uint64_t min, uint64_t max, uint64_t *out)
+{
+    char *end;
+    if(*value<'0' || *value>'9') return -1;
+    errno=0;
+    uint64_t n=strtoull(value,&end,10);
+    if(errno || *end || n<min || n>max) return -1;
+    *out=n;
+    return 0;
+}
+
+static int parse_real(const char *value, float min, float max, float *out)
+{
+    char *end;
+    if(!*value || strspn(value,"0123456789.+-eE")!=strlen(value)) return -1;
+    errno=0;
+    double n=strtod(value,&end);
+    if(errno || *end || !isfinite(n) || n<min || n>max) return -1;
+    *out=(float)n;
+    return 0;
+}
+
+static int tuning(chat_options *options, const char *key, const char *value)
+{
+    nya_generation_request *r=&options->request;
+    uint64_t n;
+    if(!strcmp(key,"--temperature")) return parse_real(value,0,5,&r->temperature);
+    if(!strcmp(key,"--top-p")) return parse_real(value,0,1,&r->top_p) || r->top_p==0;
+    if(!strcmp(key,"--presence-penalty")) return parse_real(value,-2,2,&r->presence_penalty);
+    if(!strcmp(key,"--frequency-penalty")) return parse_real(value,-2,2,&r->frequency_penalty);
+    if(!strcmp(key,"--seed")) {
+        options->seed_set=1;
+        return parse_uint(value,0,UINT64_MAX,&r->seed);
+    }
+    if(!strcmp(key,"--top-k")) {
+        if(parse_uint(value,0,1000000,&n)) return -1;
+        r->top_k=(size_t)n;
+    } else if(!strcmp(key,"--kv-type")) {
+        if(!nya_generation_kv_type_valid(value)) return -1;
+        r->kv_type=value;
+    } else if(!strcmp(key,"--gpu-ffn-layers")) {
+        if(parse_uint(value,0,4096,&n)) return -1;
+        r->gpu_ffn_layers_set=1;
+        r->gpu_ffn_layers=(uint32_t)n;
+    } else if(!strcmp(key,"--draft-model")) options->draft=value;
+    else if(!strcmp(key,"--speculative-tokens")) {
+        if(parse_uint(value,1,32,&n)) return -1;
+        r->speculative_tokens=(size_t)n;
+    } else if(!strcmp(key,"--threads")) {
+        if(parse_uint(value,1,512,&n)) return -1;
+        r->taffy_threads=(uint32_t)n;
+    } else if(!strcmp(key,"--batch")) {
+        if(parse_uint(value,1,8192,&n)) return -1;
+        r->taffy_batch=(uint32_t)n;
+    } else return -1;
+    return 0;
+}
+
 int fyodor_taffy_chat(int argc,char **argv,int stock_available)
 {
     chat_options options={0};
     options.tokens=256;
-    const char *engine=NULL,*threads=NULL;
+    options.request.top_p=1;
+    int taffy_options=0;
+    const char *engine=NULL;
     for(int i=2;i<argc;++i) {
         const char *key=argv[i];
         if(!strcmp(key,"--raw")) { options.raw=1; continue; }
@@ -225,7 +310,6 @@ int fyodor_taffy_chat(int argc,char **argv,int stock_available)
         else if(!strcmp(key,"--model")) options.model=value;
         else if(!strcmp(key,"--prompt")) options.prompt=value;
         else if(!strcmp(key,"--device")) options.device=value;
-        else if(!strcmp(key,"--threads")) threads=value;
         else if(!strcmp(key,"--tokens") || !strcmp(key,"--context")) {
             char *end;
             unsigned long n=strtoul(value,&end,10);
@@ -233,20 +317,34 @@ int fyodor_taffy_chat(int argc,char **argv,int stock_available)
             if(!strcmp(key,"--context") && n>=32) options.context=n;
             else if(!strcmp(key,"--tokens") && n<=65536) options.tokens=n;
             else goto invalid;
-        } else goto invalid;
+        } else {
+            if(tuning(&options,key,value)) goto invalid;
+            if(strcmp(key,"--threads")) taffy_options=1;
+        }
     }
-    if(!options.model) goto invalid;
-    if((!engine && stock_available) || (engine && !strcmp(engine,"llama.cpp"))) return -1;
-    if(engine && !nya_companion_engine(engine)) goto invalid;
-    if(threads && strcmp(threads,"4")) {
-        fputs("Taffy uses four threads. Use --engine llama.cpp for a variable thread count.\n",stderr);
+    if(!options.model || (options.request.speculative_tokens && !options.draft)) goto invalid;
+    if(engine && !strcmp(engine,"llama.cpp") && taffy_options) {
+        fputs("Select --engine taffy for these generation options.\n",stderr);
         return 2;
     }
+    if((!engine && stock_available && !taffy_options) || (engine && !strcmp(engine,"llama.cpp"))) return -1;
+    if(engine && !nya_companion_engine(engine)) goto invalid;
+    if(options.request.gpu_ffn_layers && options.device && !strcmp(options.device,"cpu")) goto invalid;
     /* These settings apply only to the one-shot CLI process. Set them before
        loading the module so its C runtime sees exactly the same split. */
-    if(options.device && strcmp(options.device,"cpu") && strcmp(options.device,"host-ffn")) goto invalid;
-    if(configure("NYA_COMPUTE","cpu") ||
-       (options.device && configure("FYODOR_SPLIT",!strcmp(options.device,"cpu")?"0":"host-ffn"))) return 1;
+    const char *policy=NULL;
+    if(options.device) {
+        if(!strcmp(options.device,"cpu")) policy="0";
+        else if(!strcmp(options.device,"host-ffn")) policy="host-ffn";
+        else if(!strcmp(options.device,"cuda")) {
+            const char *split=getenv("FYODOR_SPLIT");
+            if(!split || !*split || !strcmp(split,"0")) policy="host-ffn";
+        } else goto invalid;
+    }
+    if(configure("NYA_COMPUTE","cpu") || (policy && nya_companion_set_split(policy))) {
+        fputs("Could not configure the Taffy device.\n",stderr);
+        return 1;
+    }
 #ifdef _WIN32
     UINT in=GetConsoleCP(),out=GetConsoleOutputCP();
     if(in) SetConsoleCP(CP_UTF8);

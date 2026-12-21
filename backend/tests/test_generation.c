@@ -393,6 +393,25 @@ static int test_stream_bytes(void)
     if (nya_llm_output_flush(&output, &response, 0) != 1 ||
         strcmp(fixture.text, "x\xf0\x9f\x98\x80" "a") || strcmp(response.text, fixture.text) ||
         response.stop_reason != NYA_GENERATION_STOP_SEQUENCE) return 1;
+    for (int streamed=0; streamed<=1; ++streamed) {
+        char cut[]="ok\xf0\x9f\x98";
+        fixture = (stream_fixture){0};
+        response = (nya_generation_response){0};
+        response.text=cut;
+        response.text_length=sizeof(cut)-1;
+        if (nya_llm_output_init(&output,streamed ? &stream : NULL) ||
+            nya_llm_output_flush(&output,&response,0) || nya_llm_output_flush(&output,&response,1) ||
+            strcmp(response.text,"ok") || response.text_length!=2 || (streamed && strcmp(fixture.text,"ok"))) return 1;
+        const char *invalid[]={"\xc3","ok\xc0","ok\xf0\x80","ok\xed\xa0","ok\xf4\x90","ok\xe0\x9f","ok\xff"};
+        for (size_t i=0; i<sizeof(invalid)/sizeof(invalid[0]); ++i) {
+            char bad[12];
+            strcpy(bad,invalid[i]);
+            response.text=bad;
+            response.text_length=strlen(bad);
+            if (nya_llm_output_init(&output,streamed ? &stream : NULL) ||
+                nya_llm_output_flush(&output,&response,0) || nya_llm_output_flush(&output,&response,1)>=0) return 1;
+        }
+    }
     stream.stop[0] = "\xc0\x80";
     if (nya_llm_output_init(&output, &stream) == 0) return 1;
     stream.stop[0] = "";

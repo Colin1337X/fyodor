@@ -4,7 +4,8 @@ const get = new Set([
   '/api/v1/embedding', '/v1/models',
 ])
 const generation = ['max_tokens', 'temperature', 'top_p', 'top_k', 'seed', 'stream', 'stop',
-  'kv_type', 'draft_model_id', 'speculative_tokens', 'gpu_ffn_layers']
+  'kv_type', 'draft_model_id', 'speculative_tokens', 'gpu_ffn_layers',
+  'engine', 'taffy_threads', 'taffy_batch', 'presence_penalty', 'frequency_penalty']
 const kvTypes = new Set(['f32', 'f16', 'q8_0', 'q4_0', 'turboquant3', 'turboquant4'])
 const embedding = ['model', 'input', 'encoding_format']
 const post = new Map([
@@ -14,7 +15,7 @@ const post = new Map([
   ['/api/v1/embeddings', embedding],
   ['/v1/embeddings', embedding],
   ['/v1/chat/completions', ['model', 'messages', 'max_completion_tokens', 'stream_options',
-    'presence_penalty', 'frequency_penalty', 'n', ...generation]],
+    'n', ...generation]],
 ])
 
 export class Failure extends Error {
@@ -67,6 +68,11 @@ export function payload(method, path, body) {
   }
   if (body.stream !== undefined && typeof body.stream !== 'boolean') invalid()
   if (body.stop !== undefined && !strings(body.stop, 4)) invalid()
+  if (body.engine !== undefined && !['nya', 'taffy', 'llama-fyodor'].includes(body.engine)) invalid()
+  for (const [value, max] of [[body.taffy_threads, 512], [body.taffy_batch, 8192]]) {
+    if (value !== undefined && (!['taffy', 'llama-fyodor'].includes(body.engine) ||
+        !Number.isSafeInteger(value) || value < 1 || value > max)) invalid()
+  }
   if (body.kv_type !== undefined && !kvTypes.has(body.kv_type)) invalid()
   if (body.draft_model_id !== undefined &&
       (!Number.isSafeInteger(body.draft_model_id) || body.draft_model_id < 1)) invalid()
@@ -86,7 +92,9 @@ export function payload(method, path, body) {
 // diagnostic, local filename, token, socket address or arbitrary HTTP header.
 const publicKeys = new Set((
   'ok version status engine_version uptime_seconds native_streaming native_stop_sequences embeddings ' +
-  'taffy taffy_split llama_fyodor llama_fyodor_split kv_types models model id file_size format format_version ' +
+  'taffy taffy_split taffy_split_active llama_fyodor llama_fyodor_split llama_fyodor_split_active ' +
+  'taffy_controls taffy_options taffy_threads taffy_batch base_compute requested_engine fallback_reason ' +
+  'kv_types models model id file_size format format_version ' +
   'tensor_count metadata_count architecture inference_supported generation_supported draft_supported ' +
   'capabilities compiled cpu cuda vulkan rocm mlx limits request_bytes output_bytes generation_tokens ' +
   'model_id compute context_length embedding_length layers attention_heads kv_heads vocabulary_size ' +

@@ -1,6 +1,7 @@
 /* Numerical integration tests deliberately access the private token step. This
    permits comparison of every logit, rather than only a greedy token decision. */
 #include "../core/llm_cpu.c"
+#include "../core/companion.h"
 #include "gemma_reference.h"
 #include "../core/multimodal.h"
 #include "projector_reference.h"
@@ -665,6 +666,26 @@ int main(int argc, char **argv)
         memset(assistant->tokenizer.stop_tokens, 0, 8);
         request.prompt = "a"; request.max_tokens = 12; request.max_output_bytes = 2048; request.top_p = 1.0f;
         if (nya_llm_generate(target, &request, &expected, error, sizeof(error)) != 0) return 1;
+        /* Taffy delegates verification before emitting any target tokens. A
+           module without a run callback catches accidental direct decoding. */
+        fy_companion_api module = {0};
+        nya_companion engine = {0};
+        engine.api = &module;
+        nya_model base = {0}, draft = {0};
+        base.generation_context = target;
+        base.generation_supported = 1;
+        draft.generation_context = assistant;
+        draft.draft_supported = 1;
+        request.draft_model = &draft;
+        request.speculative_tokens = 3;
+        if (nya_companion_generate(&engine,&base,&request,&actual,error,sizeof(error)) ||
+            !actual.draft_tokens || strcmp(actual.text,expected.text) ||
+            !actual.metrics.requested_engine || strcmp(actual.metrics.requested_engine,"taffy") ||
+            !actual.metrics.engine || strcmp(actual.metrics.engine,"nya") || !actual.metrics.fallback_reason) {
+            fprintf(stderr,"Taffy MTP delegation: %s\n",error); return 1;
+        }
+        nya_generation_response_free(&actual);
+        request.draft_model = NULL;
         if (getenv("NYA_TEST_PAGED_MTP")) {
 #ifdef _WIN32
             if (_putenv_s("NYA_PAGE_SIZE", "16")) return 1;

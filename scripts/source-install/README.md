@@ -2,7 +2,7 @@
 
 Download the source installer for your operating system from [GitHub Releases](https://github.com/Colin1337X/fyodor/releases/latest). Each installer includes the Fyodor source for that release. It detects the local CPU, compiles the engine and tools, and builds the desktop app unless you choose `--tools-only`. Run it as your regular user.
 
-These builds use the CPU for inference and training. CUDA, Vulkan, ROCm and MLX are disabled. Taffy, the patched llama.cpp engine, builds alongside Fyodor. Model weights are separate downloads. For a ready-to-run package, see the [Linux and macOS downloads](../release/README.md).
+Every installation includes the native CPU backend and Taffy, Fyodor's patched llama.cpp engine. On Linux the installer also detects compatible NVIDIA hardware and builds CUDA support for Fyodor and Taffy. macOS builds use the CPU. Model weights are separate downloads. For a ready-to-run package, see the [Linux and macOS downloads](../release/README.md).
 
 ## Requirements
 
@@ -19,6 +19,10 @@ sudo apt install build-essential cmake git curl
 sudo apt install binutils pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
 ```
 
+For **CUDA**, install the NVIDIA driver and a CUDA 12 or 13 development toolkit that supports your GPU. The split engine needs a single NVIDIA GPU and an unset `CUDA_VISIBLE_DEVICES` for its live VRAM check. Setup compares the GPU reported by `nvidia-smi` with the architectures supported by `nvcc`. The toolkit needs the CUDA and NVRTC headers, cuBLAS and the CUDA runtime. If necessary, set `CUDA_PATH` to the toolkit directory containing `bin/nvcc` and `include`. Keep the toolkit and runtime libraries installed after setup.
+
+The default `--gpu auto` selects a CPU build when the probe finds no compatible GPU and toolkit. Use `--gpu cuda` to require CUDA, or `--gpu cpu` to skip detection. A CUDA build adds `libtaffy-cuda.so` alongside `libtaffy.so` and enables CUDA in the native backend. Setup checks that the staged backend reports split support before replacing an existing installation. If compilation or that check fails, fix the toolkit or rerun with `--gpu cpu`. The desktop still starts with CPU selected.
+
 ### macOS
 
 Intel and Apple silicon Macs need Xcode Command Line Tools (`xcode-select --install`), CMake and `shasum`. Run a native terminal on Apple silicon with Rosetta disabled. The desktop requires macOS 14 or later. The installer uses local ad-hoc signatures for the tools and app. It does not request a signing identity or notarization.
@@ -30,14 +34,14 @@ In Terminal, open the download directory and run the block for your system. Comp
 **Linux**
 
 ```sh
-installer=./Fyodor-0.4.2-linux-source-installer.sh
+installer=./Fyodor-0.4.3-linux-source-installer.sh
 sha256sum "$installer"
 ```
 
 **macOS**
 
 ```sh
-shasum -a 256 Fyodor-0.4.2-macos-source-installer.zip
+shasum -a 256 Fyodor-0.4.3-macos-source-installer.zip
 ```
 
 Extract the ZIP in Finder, open Terminal in the folder containing `Install Fyodor.command`, and set the installer path.
@@ -46,7 +50,7 @@ Extract the ZIP in Finder, open Terminal in the folder containing `Install Fyodo
 installer='./Install Fyodor.command'
 ```
 
-On either system, preview the destination and CPU settings, then install. The check runs the compiler probe without building Fyodor or changing the installation.
+On either system, preview the destination and hardware selection, then install. The check runs the probes without building Fyodor or changing the installation.
 
 ```sh
 bash "$installer" --check
@@ -65,6 +69,7 @@ bash "$installer" --tools-only
 | `--prefix "$HOME/Fyodor"` | Select a new, dedicated absolute directory or reuse a managed installation. Use a physical path with no symlinks. Allowed characters are ASCII letters, digits, spaces, slashes, dots, underscores, plus and minus signs. |
 | `--jobs 1` | Reduce memory pressure during builds. The default is 2 parallel jobs, with a range of 1 to 99. |
 | `--portable` | Skip native CPU probing and keep runtime instruction selection. |
+| `--gpu auto`, `--gpu cpu` or `--gpu cuda` | Detect CUDA on Linux, force CPU, or require CUDA on Linux. Independent of `--portable`. |
 | `--help` | List all options. |
 
 ## Launch
@@ -86,7 +91,7 @@ On x86, Fyodor selects AVX-512 kernels when AVX-512F, AVX-512BW, AVX2 and F16C a
 
 ## Update, remove or restore
 
-Close Fyodor and run the new source installer with the same mode and destination. Setup checks the staged build before replacing an existing managed installation. It refuses to take over an unrelated folder. A successful update keeps the old folder beside the new one as `<prefix>.previous-<timestamp>-<pid>`.
+Close Fyodor and run the new source installer with the same mode, GPU preference and destination. The `gpu` line in `.fyodor-source-install` records the previous build target. Setup checks the staged build before replacing an existing managed installation. It refuses to take over an unrelated folder. A successful update keeps the old folder beside the new one as `<prefix>.previous-<timestamp>-<pid>`.
 
 To remove a full default installation, run `bash "$installer" --uninstall`. Include `--tools-only` for the default tools folder, or repeat the original `--prefix` for a custom location. Removal keeps a recoverable copy and leaves workspace data in place. Linux removes the menu link only if it points to that installation.
 

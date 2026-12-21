@@ -64,7 +64,7 @@ jobs:
             fyodor fyodor-tui fyodor-bench fyodor-plan fyodor-backend fyodor-train
       - name: Build the portable Taffy companion
         run: |
-          node integration/llama/build_taffy.mjs --output build-cpu/taffy --jobs 3 --portable
+          node integration/llama/build_taffy.mjs --output build-cpu/taffy --jobs 3 --portable --gpu cpu
           echo "FYODOR_TAFFY_DIR=$GITHUB_WORKSPACE/build-cpu/taffy" >> "$GITHUB_ENV"
       - name: Package and exercise command-line tools
         run: bash scripts/release/package-tools.sh
@@ -132,6 +132,8 @@ jobs:
           test "$(node -p process.arch)" = "$ARCH"
           rustup default stable
           bash scripts/source-install/tests/cpu.sh
+          bash scripts/source-install/tests/gpu.sh
+          node --test scripts/release/tests/taffy-runtime.test.mjs integration/llama/tests/taffy_cuda.test.mjs
           version=$(node -p "require('./frontend/package.json').version")
           asset="Fyodor-$version-$PLATFORM-source"
           out="$RUNNER_TEMP/source-installer"

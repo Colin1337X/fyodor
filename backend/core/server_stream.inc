@@ -132,8 +132,9 @@ static void nya_stream_compat_header(nya_text_builder *b, const nya_stream_clien
 }
 
 static void nya_stream_compat_choice(nya_text_builder *b, const nya_stream_client *s,
-    int initial, const char *text, const char *finish_reason)
+    int initial, const char *text, const nya_generation_response *out)
 {
+    const char *finish_reason = out ? nya_compat_finish_reason(out) : NULL;
     nya_stream_compat_header(b, s);
     nya_builder_append(b, "{\"index\":0,\"logprobs\":null,");
     if (s->style == 3) {
@@ -151,7 +152,10 @@ static void nya_stream_compat_choice(nya_text_builder *b, const nya_stream_clien
     nya_builder_append(b, ",\"finish_reason\":");
     if (finish_reason) nya_builder_append_json_string(b, finish_reason);
     else nya_builder_append(b, "null");
-    nya_builder_append(b, "}]%s}\n\n", s->include_usage ? ",\"usage\":null" : "");
+    nya_builder_append(b, "}]%s", s->include_usage ? ",\"usage\":null" : "");
+    if (out && (out->metrics.requested_engine || nya_companion_engine(out->metrics.engine)))
+        nya_generation_metrics_json(b,out);
+    nya_builder_append(b,"}\n\n");
 }
 
 static int nya_stream_start(nya_stream_client *s, const char *origin)
@@ -203,7 +207,15 @@ static int nya_stream_text(void *user, const char *bytes, size_t length)
 static void nya_generation_metrics_json(nya_text_builder *b, const nya_generation_response *out)
 {
     const nya_generation_metrics *m = &out->metrics;
-    nya_builder_append(b, ",\"metrics\":{\"engine\":\"%s\",\"compute\":\"%s\",\"execution\":\"%s\",\"kv_type\":\"%s\","
+    nya_builder_append(b,",\"metrics\":{");
+    if (m->requested_engine && m->fallback_reason) {
+        nya_builder_append(b,"\"requested_engine\":\"%s\",\"fallback_reason\":",m->requested_engine);
+        nya_builder_append_json_string(b,m->fallback_reason);
+        nya_builder_append(b,",");
+    }
+    if (m->taffy_threads) nya_builder_append(b,"\"taffy_threads\":%u,",m->taffy_threads);
+    if (m->taffy_batch) nya_builder_append(b,"\"taffy_batch\":%u,",m->taffy_batch);
+    nya_builder_append(b, "\"engine\":\"%s\",\"compute\":\"%s\",\"execution\":\"%s\",\"kv_type\":\"%s\","
         "\"page_size\":%zu,\"paged_attention_calls\":%" PRIu64 ",\"host_kv_bytes\":%" PRIu64 ","
         "\"device_kv_bytes\":%" PRIu64 ",\"device_weights_bytes\":%" PRIu64 ",\"device_scratch_bytes\":%" PRIu64 ","
         "\"gpu_ffn_layers\":%u,\"gpu_ffn_calls\":%" PRIu64 ",\"verification_batches\":%zu,\"verification_ms\":%.9g,\"rollback_ms\":%.9g,\"draft_ms\":%.9g,"
@@ -228,7 +240,7 @@ static int nya_stream_finish(nya_stream_client *s, const nya_generation_response
             *error ? error : "Generation failed.");
         nya_builder_append(&b, "}}\n\n");
     } else if (s->style) {
-        nya_stream_compat_choice(&b, s, 0, "", nya_compat_finish_reason(out));
+        nya_stream_compat_choice(&b, s, 0, "", out);
         if (s->include_usage) {
             nya_stream_compat_header(&b, s);
             nya_builder_append(&b, "],\"usage\":{\"prompt_tokens\":%zu,\"completion_tokens\":%zu,"

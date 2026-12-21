@@ -25,6 +25,26 @@ conversation and `/quit` to leave. Add `--prompt "Your question"` for a
 single reply. With `--raw`, each prompt is independent and Fyodor skips
 the chat template. Use `fyodor doctor` to verify the installation.
 
+The CLI and TUI accept the same Taffy options. For example, to sample
+reproducibly with a smaller cache, run
+
+```sh
+fyodor-tui chat --engine taffy --model model.gguf --temperature 0.7 --top-p 0.95 --top-k 40 --seed 42 --threads 6 --batch 256 --kv-type q8_0 --stats
+```
+
+Use `--presence-penalty` and `--frequency-penalty` to discourage repetition.
+Use `--gpu-ffn-layers N` to move the last N feed-forward layers to CUDA.
+`--draft-model FILE` accepts a compatible draft or MTP assistant.
+`--speculative-tokens N` sets the proposal length. Draft/MTP and
+TurboQuant requests run on nya and print a notice. See `fyodor help chat`
+for ranges.
+
+If `fyodor doctor` reports the Taffy CUDA split as ready, use
+`--engine taffy --device cuda` to move attention to the GPU while keeping
+feed-forward projections on the CPU. A preconfigured `FYODOR_SPLIT` layer
+count takes precedence. Use `--device host-ffn` to force the attention split
+or `--device cpu` to keep the whole model on the CPU.
+
 When a separate llama.cpp chat executable is installed, it remains the
 default for terminal chat. Use `--engine taffy` to select Taffy explicitly
 or `--engine llama.cpp` to select the separate executable.

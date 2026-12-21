@@ -29,7 +29,14 @@ if ($SourceArchive) {
         $reader = [IO.StreamReader]::new($package.Open())
         try { $sourceVersion = ($reader.ReadToEnd() | ConvertFrom-Json).version } finally { $reader.Dispose() }
         if ($sourceVersion -cne $version) { throw "The source ZIP must contain Fyodor $version." }
-        if (!$TestBuild -and !$sourceZip.GetEntry('CMakeLists.txt')) { throw 'Missing CMakeLists.txt in the source ZIP.' }
+        if (!$TestBuild) {
+            foreach ($name in 'CMakeLists.txt', 'integration/llama/build_taffy.mjs', 'integration/llama/taffy_cuda.mjs',
+                'integration/llama/manifest.json', 'integration/llama/fyodor.patch',
+                'scripts/release/smoke-backend.mjs', 'scripts/release/taffy-runtime.mjs') {
+                $component = $sourceZip.GetEntry($name)
+                if (!$component -or !$component.Length) { throw "Missing $name in the source ZIP." }
+            }
+        }
     } finally { $sourceZip.Dispose() }
     $sourceFlags += "/resource:$sourcePath,FyodorSource.zip"
 } elseif (!$TestBuild) {
@@ -48,6 +55,25 @@ try {
     foreach ($file in 'taffy.dll','LICENSE.txt') {
         $entry = $zip.GetEntry($prefix + 'backend/taffy/' + $file)
         if (!$entry -or !$entry.Length) { throw "Missing Taffy component $file" }
+    }
+    $taffyPrefix = $prefix + 'backend/taffy/'
+    $cudaFiles = @(
+        foreach ($entry in $zip.Entries) {
+            if (!$entry.Name -or !$entry.FullName.StartsWith($taffyPrefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (!$entry.FullName.StartsWith($taffyPrefix, [StringComparison]::Ordinal) -or !$entry.Length) {
+                throw "Invalid Taffy file $($entry.FullName)."
+            }
+            $relative = $entry.FullName.Substring($taffyPrefix.Length)
+            if ($relative -cnotin 'taffy.dll','LICENSE.txt') { $relative }
+        }
+    )
+    $cudaVersion = ''
+    if ($cudaFiles.Count) {
+        foreach ($major in '12','13') {
+            $required = @('taffy-cuda.dll',"cudart64_$major.dll","cublas64_$major.dll","cublasLt64_$major.dll")
+            if ($cudaFiles.Count -eq 4 -and !(Compare-Object $required $cudaFiles -CaseSensitive)) { $cudaVersion = $major }
+        }
+        if (!$cudaVersion) { throw 'Taffy requires a complete set of matching CUDA 12 or CUDA 13 libraries.' }
     }
     foreach ($notice in 'font-licenses.txt','theme-licenses.txt') {
         $entry = $zip.GetEntry($prefix + 'backend/' + $notice)
@@ -80,6 +106,7 @@ namespace FyodorSetup {
         internal const string SourceSha256 = "$sourceHash";
         internal const string Version = "$version";
         internal const int SizeMiB = $size;
+        internal static readonly string TaffyCuda = "$cudaVersion";
     }
 }
 "@ | Set-Content -LiteralPath $info -Encoding ascii

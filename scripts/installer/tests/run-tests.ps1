@@ -56,6 +56,8 @@ function New-EmbeddedFixture([string]$Scenario, [string]$Previous) {
     if ($Scenario -in 'traversal', 'unknown', 'duplicate', 'missing') {
         $entries = $files -ne 'backend/fyodor-train.exe'
     }
+    $cuda = @('backend/taffy/taffy-cuda.dll', 'backend/taffy/cudart64_13.dll',
+        'backend/taffy/cublas64_13.dll', 'backend/taffy/cublasLt64_13.dll')
     switch ($Scenario) {
         'traversal' { $entries += '../workspace.db' }
         'unknown'   { $entries += 'workspace.db' }
@@ -64,6 +66,10 @@ function New-EmbeddedFixture([string]$Scenario, [string]$Previous) {
         'no-fonts'  { $entries = $files -ne 'backend/font-licenses.txt' }
         'no-themes' { $entries = $files -ne 'backend/theme-licenses.txt' }
         'gateway'   { $entries += 'backend/gateway.mjs' }
+        'partial-cuda' { $entries += $cuda[0] }
+        'mixed-cuda' { $entries += $cuda -replace 'cudart64_13', 'cudart64_12' }
+        'cuda-both' { $entries += $cuda; $entries += $cuda[1..3] -replace '_13', '_12' }
+        'cuda-bundle' { $entries += $cuda }
     }
     $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -100,13 +106,15 @@ namespace FyodorSetup {
 if (Test-Path -LiteralPath $sandbox) { throw 'Test directory already exists' }
 $null = New-Item -Path $sandbox -ItemType Directory
 try {
-    foreach ($prior in '0.3.0', '0.4.0', '0.4.1') {
+    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2') {
         Write-Output "Testing Windows upgrade from $prior to $release"
-        foreach ($scenario in 'before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
-            'old-root', 'no-fonts', 'no-themes', 'gateway', 'after') {
-            New-EmbeddedFixture $scenario $prior
-        }
+        $scenarios = @('before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
+            'old-root', 'no-fonts', 'no-themes', 'gateway')
+        if ($prior -eq '0.4.1') { $scenarios += 'partial-cuda', 'mixed-cuda', 'cuda-both' }
+        $scenarios += 'after'
+        foreach ($scenario in $scenarios) { New-EmbeddedFixture $scenario $prior }
     }
+    New-EmbeddedFixture cuda-bundle 0.4.1
 } finally {
     $item = Get-Item -LiteralPath $sandbox -Force
     if ($item.Name -ne $runName -or $item.FullName -ne $sandbox -or

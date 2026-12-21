@@ -8,9 +8,10 @@ usage() {
 Fyodor source installer
 
 Run with no arguments to compile the desktop and command-line tools for this CPU.
-  --check           Check requirements and run the CPU probe only
+  --check           Check requirements and preview CPU and GPU selection
   --tools-only      Build the backend, CLI, TUI, trainer and utilities without a GUI
   --portable        Keep generic CPU flags and runtime instruction dispatch
+  --gpu MODE        auto (default), cpu or cuda (Linux only)
   --prefix PATH     Install into a dedicated absolute directory
   --jobs N          Limit concurrent build processes (default 2)
   --uninstall       Retire a managed install, keeping a recoverable copy
@@ -36,6 +37,7 @@ esac
 mode=full
 action=install
 tune=native
+gpu=auto
 jobs=2
 custom=false
 while (($#)); do
@@ -43,6 +45,9 @@ while (($#)); do
     -h|--help) usage; exit 0 ;;
     --tools-only) mode=tools ;;
     --portable) tune=portable ;;
+    --gpu)
+      [[ $# -ge 2 && $2 =~ ^(auto|cpu|cuda)$ ]] || fail "Use --gpu auto, cpu or cuda."
+      gpu=$2; shift ;;
     --check|--uninstall)
       [[ $action == install ]] || fail "Choose either --check or --uninstall."
       action=${1#--} ;;
@@ -95,6 +100,19 @@ if [[ $action != uninstall ]]; then
     fail "Install CMake 3.25 or newer."
   fy_cpu_detect
   printf 'CPU: %s\nCompiler flags: %s\n' "$fy_cpu_label" "${fy_cpu_flags:-portable}"
+  # Lock both builds to the same probe result. The desktop still starts in CPU mode.
+  build_gpu=cpu
+  cuda_args=(-DNYA_ENABLE_CUDA=OFF)
+  if [[ $os == Linux ]]; then
+    fy_linux_gpu
+  elif [[ $gpu == cuda ]]; then
+    fail "CUDA is available only in the Linux source installer."
+  fi
+  if [[ $build_gpu == cuda ]]; then
+    printf 'Build target: CPU and CUDA\n'
+  else
+    printf 'Build target: CPU\n'
+  fi
   if [[ $action == check ]]; then exit 0; fi
 else
   managed "$prefix" || fail "No managed installation at $prefix."
@@ -137,14 +155,15 @@ unset CMAKE_TOOLCHAIN_FILE CMAKE_GENERATOR_PLATFORM CMAKE_GENERATOR_TOOLSET CARG
 if command -v ninja >/dev/null; then export CMAKE_GENERATOR=Ninja; else export CMAKE_GENERATOR='Unix Makefiles'; need make; fi
 printf 'Building the native engine and tools from source…\n'
 cmake -S "$source" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-  -DNYA_C_STANDARD=17 -DNYA_ENABLE_COMPANIONS=ON -DNYA_ENABLE_CUDA=OFF \
+  -DNYA_C_STANDARD=17 -DNYA_ENABLE_COMPANIONS=ON "${cuda_args[@]}" \
   -DNYA_ENABLE_MLX=OFF -DNYA_ENABLE_ROCM=OFF -DNYA_ENABLE_VULKAN=OFF \
   "-DCMAKE_C_FLAGS=$fy_cpu_flags"
 cmake --build "$build" --parallel "$jobs" --target fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-train
-printf 'Building the Taffy CPU engine…\n'
-taffy_args=(--output "$build/taffy" --jobs "$jobs")
+printf 'Building Taffy…\n'
+taffy_args=(--output "$build/taffy" --jobs "$jobs" --gpu "$build_gpu")
 if [[ -z $fy_cpu_flags ]]; then taffy_args+=(--portable); fi
-node "$source/integration/llama/build_taffy.mjs" "${taffy_args[@]}"
+node "$source/integration/llama/build_taffy.mjs" "${taffy_args[@]}" ||
+  fail "Taffy build failed. Check the build output. For a CPU-only build, use --gpu cpu."
 export FYODOR_TAFFY_DIR="$build/taffy"
 mkdir -p "$stage/bin/companions" "$stage/bin/taffy"
 install -m 644 "$build/taffy/LICENSE.txt" "$stage/bin/taffy/"
@@ -153,6 +172,9 @@ if [[ $os == Darwin ]]; then
   codesign --force --sign - --timestamp=none "$stage/bin/taffy/libtaffy.dylib"
 else
   install -m 755 "$build/taffy/libtaffy.so" "$stage/bin/taffy/"
+  if [[ $build_gpu == cuda ]]; then
+    install -m 755 "$build/taffy/libtaffy-cuda.so" "$stage/bin/taffy/"
+  fi
 fi
 install -m 644 "$build"/companions/*.mjs "$stage/bin/companions/"
 install -m 644 LICENSE frontend/public/theme-licenses.txt frontend/public/font-licenses.txt "$stage/"
@@ -164,6 +186,8 @@ for tool in fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-tra
   fi
 done
 "$stage/bin/fyodor" train --capabilities
+export FYODOR_EXPECT_TAFFY_CUDA=0
+if [[ $build_gpu == cuda ]]; then export FYODOR_EXPECT_TAFFY_CUDA=1; fi
 node "$source/scripts/release/smoke-backend.mjs" "$stage/bin"
 if [[ $mode == full ]]; then
   printf 'Building the desktop app with locked dependencies…\n'
@@ -175,8 +199,8 @@ if [[ $mode == full ]]; then
   rm -f -- "$resources"/companions/*.ps1 "$resources"/companions/*.cs
   fy_platform_bundle
 fi
-printf 'Fyodor source install v1\nprefix=%s\nversion=%s\nmode=%s\ncpu=%s\nflags=%s\n' \
-  "$prefix" "$FY_SOURCE_VERSION" "$mode" "$fy_cpu_label" "$fy_cpu_flags" > "$stage/$owner"
+printf 'Fyodor source install v1\nprefix=%s\nversion=%s\nmode=%s\ncpu=%s\nflags=%s\ngpu=%s\n' \
+  "$prefix" "$FY_SOURCE_VERSION" "$mode" "$fy_cpu_label" "$fy_cpu_flags" "$build_gpu" > "$stage/$owner"
 if [[ -e "$prefix" || -L "$prefix" ]]; then retire; fi
 mv "$stage" "$prefix"
 stage=

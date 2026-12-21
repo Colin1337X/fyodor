@@ -12,7 +12,7 @@ async function check(server, model, engine, env) {
     server.request('/api/v1/' + route, { data, origin, status, timeout: 20_000 });
   const request = (route, data) => json(post(route, data));
   const capabilities = await json(server.request('/api/v1/capabilities', { origin }));
-  for (const suffix of ['', '_split', '_error'])
+  for (const suffix of ['', '_split', '_split_active', '_error'])
     assert.equal(capabilities['taffy' + suffix], capabilities['llama_fyodor' + suffix]);
   const model_id = (await request('model/load', { path: model })).model.id;
   const generation = { model_id, prompt: 'The capital of France is', temperature: 0, seed: 42 };

@@ -78,6 +78,8 @@ typedef struct nya_generation_request {
        A present zero explicitly disables an environment-configured split. */
     uint32_t gpu_ffn_layers;
     int gpu_ffn_layers_set;
+    /* Optional Taffy execution controls. Zero keeps the module defaults. */
+    uint32_t taffy_threads, taffy_batch;
 } nya_generation_request;
 
 /* Exact native KV names: f32, f16, q8_0, q4_0, turboquant3, turboquant4.
@@ -104,6 +106,9 @@ typedef struct nya_generation_metrics {
     double verification_ms, rollback_ms, draft_ms;
     uint32_t gpu_ffn_layers;
     uint64_t gpu_ffn_calls;
+    /* Set when the requested engine delegated execution to another provider. */
+    const char *requested_engine, *fallback_reason;
+    uint32_t taffy_threads, taffy_batch;
 } nya_generation_metrics;
 
 /* The generation provider owns the returned text until it is explicitly freed. */

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(fyodor VERSION 0.4.2 LANGUAGES C)
+    project(fyodor VERSION 0.4.3 LANGUAGES C)
     include(CTest)
 endif()
 

@@ -14,6 +14,10 @@ const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', ...ar
 const tree = git('rev-parse', '--verify', revision + '^{tree}').toString().trim();
 const { version } = JSON.parse(git('show', tree + ':frontend/package.json'));
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Unexpected release version');
+const nativeHeader = git('show', tree + ':backend/include/nya.h').toString();
+const engineVersion = ['MAJOR', 'MINOR', 'PATCH'].map(part =>
+  nativeHeader.match(new RegExp('^#define NYA_VERSION_' + part + ' ([0-9]+)$', 'm'))?.[1]).join('.');
+if (engineVersion !== version) throw new Error('Native engine version differs from desktop release');
 const files = [
   'CMakeLists.txt', 'LICENSE', 'backend/CMakeLists.txt', 'backend/cmake', 'backend/core',
   'backend/decode', 'backend/include', 'backend/training', 'backend/tui', 'backend/vendor',
@@ -25,12 +29,14 @@ const files = [
   'scripts/neutrino_fyodor.mjs', 'scripts/fyodor_agent.mjs', 'scripts/fyodor_desktop_tools.mjs',
   'scripts/fyodor_desktop_win32.cs', 'scripts/Fyodor-Companion.ps1', 'scripts/package_resources.mjs',
   'scripts/function_atlas/template.html', 'scripts/function_atlas/atlas.js', 'scripts/function_atlas/snapshot.json.gz',
-  'scripts/release/smoke-backend.mjs',
-  'integration/llama/build_taffy.mjs', 'integration/llama/manifest.json', 'integration/llama/fyodor.patch',
+  'scripts/release/smoke-backend.mjs', 'scripts/release/taffy-runtime.mjs',
+  'integration/llama/build_taffy.mjs', 'integration/llama/taffy_cuda.mjs',
+  'integration/llama/manifest.json', 'integration/llama/fyodor.patch',
 ];
 if (platform === 'windows') {
   files.push('scripts/installer/compile.ps1', 'frontend/src-tauri/tauri.windows.conf.json', 'CUDA', 'optcpp');
 } else {
+  if (platform === 'linux') files.push('CUDA');
   files.push('scripts/source-install/install.sh', 'scripts/source-install/cpu.sh',
     'scripts/source-install/' + platform + '.sh');
 }

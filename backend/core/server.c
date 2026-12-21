@@ -279,7 +279,13 @@ static int nya_server_workers_init(nya_server *server)
     internal->execution_mutex_initialized = 1;
     if (nya_mutex_init(&internal->encoder_mutex) != 0) return -1;
     internal->encoder_mutex_initialized = 1;
+    /* Only the desktop preference is best effort. The module reads the
+       process policy itself, so configure it before any worker starts. */
+    const char *prefer = getenv("FYODOR_TAFFY_PREFER_CUDA");
+    int automatic = !getenv("FYODOR_SPLIT") && prefer && !strcmp(prefer,"1") && !nya_companion_set_split("host-ffn");
     nya_companion_open(&internal->companion);
+    if (automatic && !internal->companion.api && !nya_companion_set_split("0"))
+        nya_companion_open(&internal->companion);
     for (index = 0; index < server->config.settings->worker_threads; ++index) {
         internal->workers[index].internal = internal;
         internal->workers[index].client = NYA_INVALID_SOCKET;
@@ -1670,6 +1676,12 @@ static int nya_handle_models(nya_socket client, nya_server *server, const char *
 /* Both preview and execution use the same validated request-local settings. */
 static int parse_placement_options(const nya_http_request *r, nya_generation_request *out, char kv[16])
 {
+    uint64_t threads=0,batch=0;
+    int t=nya_json_optional_u64(r->body,r->body_length,"taffy_threads",&threads);
+    int b=nya_json_optional_u64(r->body,r->body_length,"taffy_batch",&batch);
+    if (t<0 || b<0 || (t && (!threads || threads>512)) || (b && (!batch || batch>8192))) return -1;
+    out->taffy_threads=(uint32_t)threads;
+    out->taffy_batch=(uint32_t)batch;
     uint64_t layers=0;
     int present=nya_json_optional_u64(r->body,r->body_length,"gpu_ffn_layers",&layers);
     if (present<0 || layers>4096) return -1;
@@ -1685,20 +1697,35 @@ static int parse_placement_options(const nya_http_request *r, nya_generation_req
 static int nya_handle_plan(nya_socket client, nya_server *server, const nya_http_request *request, const char *origin)
 {
     char path[NYA_MODEL_PATH_LIMIT], compute[16] = "", body[6144], error[512] = "";
-    uint64_t capacity = 0;
+    uint64_t capacity = 0, draft = 0, proposals = 0;
+    char base[16] = "cpu";
     nya_generation_request options={0}; char kv[16];
     if (!nya_content_type_is_json(request->content_type) || parse_placement_options(request,&options,kv) ||
         nya_json_string(request->body,request->body_length,"path",path,sizeof(path)) ||
         nya_json_optional_u64(request->body,request->body_length,"context_length",&capacity) < 0 ||
+        nya_json_optional_u64(request->body,request->body_length,"draft_model_id",&draft) < 0 ||
+        nya_json_optional_u64(request->body,request->body_length,"speculative_tokens",&proposals) < 0 ||
+        (proposals && (!draft || proposals>32)) ||
+        (nya_json_value(request->body,request->body_length,"base_compute") &&
+         (nya_json_string(request->body,request->body_length,"base_compute",base,sizeof(base)) ||
+          !nya_compute_backend_known(base))) ||
         capacity > 1048576 ||
         (nya_json_value(request->body,request->body_length,"compute") &&
          (nya_json_string(request->body,request->body_length,"compute",compute,sizeof(compute)) ||
           (!nya_compute_backend_known(compute) && !nya_companion_engine(compute)))))
         return nya_http_send_error(server,client,400,"Bad Request","invalid_plan","Expected a GGUF path, optional context_length and known compute provider.",origin);
-    if (nya_companion_engine(compute) && !((nya_server_internal *)server->internal)->companion.api)
+    const nya_companion *engine = &((nya_server_internal *)server->internal)->companion;
+    int taffy = nya_companion_engine(compute);
+    if (taffy && !engine->api)
         return nya_http_send_error(server,client,409,"Conflict","companion_unavailable","Taffy is unavailable.",origin);
+    const char *fallback = taffy ? nya_companion_fallback(engine,base,&options,draft!=0) : NULL;
+    if ((options.taffy_threads || options.taffy_batch) &&
+        (!taffy || fallback || !(engine->api->capabilities & FY_COMPANION_OPTIONS)))
+        return nya_http_send_error(server,client,400,"Bad Request","invalid_placement",
+            "Threads and batch require direct execution on a configurable Taffy module.",origin);
     if (nya_server_execution_lock(server) != 0) return -1;
-    int result = nya_plan_json_request(path,(uint32_t)capacity,compute,&options,body,sizeof(body),error,sizeof(error));
+    int result = nya_plan_json_request(path,(uint32_t)capacity,fallback ? base : compute,&options,fallback,
+                                       body,sizeof(body),error,sizeof(error));
     nya_server_execution_unlock(server);
     if (result) return nya_http_send_error(server,client,422,"Unprocessable Content","plan_failed",error,origin);
     return nya_http_send_response(server,client,200,"OK",body,origin);
@@ -2030,6 +2057,7 @@ static int nya_handle_model_run(
 }
 
 /* Native GGUF generation and compatible request adapters. */
+static void nya_generation_metrics_json(nya_text_builder *b, const nya_generation_response *out);
 #include "server_compat.inc"
 #include "server_embeddings.inc"
 #include "server_runtime.inc"
@@ -2176,7 +2204,7 @@ static int nya_handle_generate(
         return nya_api_error(server, client, http_request->api_style, 400, "Bad Request", "invalid_sampling", "top_p must be a finite number greater than 0 and at most 1.", origin);
     }
     if (parse_result > 0) request.top_p = (float)number_value;
-    if (http_request->api_style == 1 || http_request->api_style == 3) {
+    if (http_request->api_style != 2) {
         const char *fields[] = {"presence_penalty","frequency_penalty"};
         float *penalties[] = {&request.presence_penalty, &request.frequency_penalty};
         for (size_t i = 0; i < 2; ++i) {
@@ -2192,7 +2220,7 @@ static int nya_handle_generate(
 
     char engine[32] = "nya";
     const nya_companion *companion = &((nya_server_internal *)server->internal)->companion;
-    if (http_request->api_style == 0 && nya_json_value(http_request->body, http_request->body_length, "engine") &&
+    if (nya_json_value(http_request->body, http_request->body_length, "engine") &&
         (nya_json_string(http_request->body, http_request->body_length, "engine", engine, sizeof(engine)) ||
          (strcmp(engine, "nya") && !nya_companion_engine(engine)))) {
         free(prompt);
@@ -2201,10 +2229,10 @@ static int nya_handle_generate(
     int use_fork = nya_companion_engine(engine);
     char kv[16];
     if (parse_placement_options(http_request,&request,kv) ||
-        (use_fork && (request.gpu_ffn_layers || (request.kv_type && strcmp(kv,"f16"))))) {
+        (!use_fork && (request.taffy_threads || request.taffy_batch))) {
         free(prompt);
         return nya_api_error(server,client,http_request->api_style,400,"Bad Request","invalid_placement",
-            "Use a supported kv_type and nonnegative gpu_ffn_layers. Taffy uses fixed f16 KV and its own placement.",origin);
+            "Check kv_type and gpu_ffn_layers. Only Taffy accepts taffy_threads (1-512) and taffy_batch (1-8192).",origin);
     }
     if (draft_model_id == model_id) {
         free(prompt);
@@ -2213,13 +2241,13 @@ static int nya_handle_generate(
     }
     if (use_fork && !companion->api) {
         free(prompt);
-        return nya_http_send_error(server,client,409,"Conflict","companion_unavailable",
+        return nya_api_error(server,client,http_request->api_style,409,"Conflict","companion_unavailable",
             companion->error ? companion->error : "Taffy is unavailable.",origin);
     }
-    if (use_fork && (request.temperature != 0 || draft_model_id)) {
+    if (draft_model_id && (request.presence_penalty || request.frequency_penalty)) {
         free(prompt);
         return nya_http_send_error(server,client,400,"Bad Request","unsupported_sampling",
-            "Use temperature 0 and no draft model with Taffy.",origin);
+            "Token penalties require ordinary decoding. Remove penalties or the draft model.",origin);
     }
     memset(&response, 0, sizeof(response));
     generation_error[0] = '\0';
@@ -2319,6 +2347,8 @@ static int nya_handle_generate(
         return nya_api_error(server, client, http_request->api_style, 500, "Internal Server Error", "response_too_large", "Generated text could not be serialized.", origin);
     }
     response_capacity = response.text_length * 6 + 1024;
+    if (use_fork && response_capacity <= SIZE_MAX-512 && response_capacity+512 <= server->config.settings->max_output_bytes)
+        response_capacity += 512;
     if (response_capacity > server->config.settings->max_output_bytes) {
         nya_generation_response_free(&response);
         return nya_api_error(server, client, http_request->api_style, 500, "Internal Server Error", "response_too_large", "Generated JSON exceeded max_output_bytes.", origin);
@@ -2443,9 +2473,6 @@ static int nya_http_dispatch_request(
         return nya_handle_model_info(client,server,request,origin);
     if (strcmp(request->path,"/capabilities") == 0 && strcmp(request->method,"GET") == 0) {
         const nya_companion *companion = &((nya_server_internal *)server->internal)->companion;
-        const char *split = getenv("FYODOR_SPLIT");
-        int configured = companion->api && (companion->api->capabilities & FY_COMPANION_SPLIT_F16)
-            && split && *split && strcmp(split,"0");
         char body[3072];
         nya_text_builder b;
         nya_builder_init(&b, body, sizeof(body));
@@ -2453,9 +2480,12 @@ static int nya_http_dispatch_request(
             "{\"version\":1,\"ok\":true,\"api\":{\"native\":\"/api/v1\",\"openai\":\"/openai/v1\",\"anthropic\":\"/anthropic\"},"
             "\"native_streaming\":true,\"native_cancel\":true,\"native_stop_sequences\":true");
         const char *keys[] = {"taffy","llama_fyodor"};
+        nya_builder_append(&b,",\"taffy_controls\":true,\"taffy_options\":%s",
+            companion->api && (companion->api->capabilities & FY_COMPANION_OPTIONS) ? "true" : "false");
         for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); ++i) {
-            nya_builder_append(&b, ",\"%s\":%s,\"%s_split\":%s,\"%s_error\":",
-                keys[i],companion->api ? "true" : "false",keys[i],configured ? "true" : "false",keys[i]);
+            nya_builder_append(&b, ",\"%s\":%s,\"%s_split\":%s,\"%s_split_active\":%s,\"%s_error\":",
+                keys[i],companion->api ? "true" : "false",keys[i],companion->split_available ? "true" : "false",
+                keys[i],companion->split_active ? "true" : "false",keys[i]);
             nya_builder_append_json_string(&b, companion->error ? companion->error : "");
         }
         nya_builder_append(&b, ","

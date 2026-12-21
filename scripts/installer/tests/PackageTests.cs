@@ -15,6 +15,15 @@ namespace FyodorSetup
             "backend/fyodor-train.exe", "backend/fyodor-backend.exe", "backend/taffy/taffy.dll"
         };
         internal static string Fault;
+        internal static string Cuda;
+
+        internal static string[] PluginFiles(string major)
+        {
+            return new[] {
+                "backend/taffy/taffy-cuda.dll", "backend/taffy/cudart64_" + major + ".dll",
+                "backend/taffy/cublas64_" + major + ".dll", "backend/taffy/cublasLt64_" + major + ".dll"
+            };
+        }
         internal static int Calls;
 
         internal static void Compile(string stage, bool portable, Action<int, string> progress)
@@ -33,6 +42,20 @@ namespace FyodorSetup
             if (Fault == "missing") File.Delete(Path.Combine(stage, Executables.Last()));
             if (Fault == "empty") File.WriteAllText(Path.Combine(stage, Executables.First()), "");
             if (Fault == "notice") File.WriteAllText(Path.Combine(stage, "backend/font-licenses.txt"), "changed");
+            if (Cuda != null)
+            {
+                foreach (string name in PluginFiles("12").Union(PluginFiles("13"))) File.Delete(Path.Combine(stage, name));
+                if (Cuda != "none")
+                {
+                    string[] plugin = PluginFiles(Cuda == "12" ? "12" : "13");
+                    if (Cuda == "mixed") plugin[1] = PluginFiles("12")[1];
+                    foreach (string name in plugin)
+                    {
+                        File.WriteAllText(Path.Combine(stage, name), Cuda == "empty" ? "" : BuildInfo.Version + ":" + name);
+                        if (Cuda == "partial") break;
+                    }
+                }
+            }
             progress(85, "Simulated build complete");
         }
     }
@@ -86,7 +109,7 @@ namespace FyodorSetup
                 return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
         }
 
-        static void VerifyPackage(string dir, string version, string variant = "")
+        static void VerifyPackage(string dir, string version, string variant = "", string cuda = "")
         {
             Check(Package.IsInstalled(dir), "Missing installed state");
             string[] lines = File.ReadAllLines(Path.Combine(dir, Marker));
@@ -97,11 +120,19 @@ namespace FyodorSetup
             }
             else
             {
-                if (version == Previous)
+                if (version == Previous && Previous != "0.4.2")
                     Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong v2 manifest");
+                else if (cuda.Length != 0)
+                    Check(lines.Length == 32 && lines[0] == "Fyodor installation v4", "Wrong v4 manifest");
                 else
                     Check(lines.Length == 28 && lines[0] == "Fyodor installation v3", "Wrong v3 manifest");
                 Verify(dir, FontNotice, version + ":" + FontNotice);
+            }
+            foreach (string name in SourceBuild.PluginFiles("12").Union(SourceBuild.PluginFiles("13")))
+            {
+                bool expected = cuda.Length != 0 && SourceBuild.PluginFiles(cuda).Contains(name);
+                Check(File.Exists(Path.Combine(dir, name)) == expected, "Incorrect installed CUDA set: " + name);
+                Check(lines.Any(line => line.EndsWith("\t" + name)) == expected, "Incorrect CUDA ownership: " + name);
             }
             foreach (var line in lines.Skip(1))
             {
@@ -129,16 +160,19 @@ namespace FyodorSetup
             Write(Root, Database, "outside the application");
             Package.Install(App, Progress);
             Check(SourceBuild.Calls == 0, "Prebuilt setup ran the compiler");
-            // Reconstruct the actual previous manifest without Taffy.
-            string manifest = Path.Combine(App, Marker);
-            string[] lines = File.ReadAllLines(manifest)
-                .Where(line => !line.Contains("\tbackend/taffy/") && (Previous != Legacy || !line.EndsWith("\t" + FontNotice))).ToArray();
-            lines[0] = Previous == Legacy ? "Fyodor installation v1" : "Fyodor installation v2";
-            File.WriteAllLines(manifest, lines);
-            if (Previous == Legacy) File.Delete(Path.Combine(App, FontNotice));
-            File.Delete(Path.Combine(App, "backend/taffy/LICENSE.txt"));
-            File.Delete(Path.Combine(App, "backend/taffy/taffy.dll"));
-            Directory.Delete(Path.Combine(App, "backend/taffy"));
+            if (Previous != "0.4.2")
+            {
+                // Reconstruct the actual previous manifest without Taffy.
+                string manifest = Path.Combine(App, Marker);
+                string[] lines = File.ReadAllLines(manifest)
+                    .Where(line => !line.Contains("\tbackend/taffy/") && (Previous != Legacy || !line.EndsWith("\t" + FontNotice))).ToArray();
+                lines[0] = Previous == Legacy ? "Fyodor installation v1" : "Fyodor installation v2";
+                File.WriteAllLines(manifest, lines);
+                if (Previous == Legacy) File.Delete(Path.Combine(App, FontNotice));
+                File.Delete(Path.Combine(App, "backend/taffy/LICENSE.txt"));
+                File.Delete(Path.Combine(App, "backend/taffy/taffy.dll"));
+                Directory.Delete(Path.Combine(App, "backend/taffy"));
+            }
             VerifyPackage(App, Previous);
             Check(reports > 0, "Install did not report progress");
             Write(App, Database, "private database");
@@ -170,6 +204,74 @@ namespace FyodorSetup
             Check(Hash(Path.Combine(App, Marker)) == previous, "Failed upgrade rewrote the manifest");
             VerifyPackage(App, Previous);
             VerifyUserData();
+        }
+
+        static void ExerciseCuda()
+        {
+            foreach (string problem in new[] { "mixed", "partial", "empty" })
+            {
+                SourceBuild.Cuda = problem;
+                ExpectFailure(() => Package.Install(App, Progress, null, 1), "invalid source CUDA output: " + problem);
+                VerifyPackage(App, Current, "generic:");
+            }
+            SourceBuild.Cuda = "13";
+            string plugin = SourceBuild.PluginFiles("13")[0];
+            Write(App, plugin, "local");
+            ExpectFailure(() => Package.Install(App, Progress, null, 1), "unowned CUDA plugin");
+            Verify(App, plugin, "local");
+            File.Delete(Path.Combine(App, plugin));
+            VerifyPackage(App, Current, "generic:");
+            Package.Install(App, Progress, null, 1);
+            VerifyPackage(App, Current, "native:", "13");
+            string marker = Path.Combine(App, Marker);
+            byte[] original = File.ReadAllBytes(marker);
+            File.WriteAllText(marker, File.ReadAllText(marker).Replace("cudart64_13.dll", "cudart64_12.dll"));
+            Check(!Package.IsInstalled(App), "Accepted incompatible CUDA manifest");
+            ExpectFailure(() => Package.Uninstall(App, Progress), "mismatched CUDA manifest");
+            File.WriteAllBytes(marker, original);
+
+            string runtime = SourceBuild.PluginFiles("13").Last();
+            Write(App, runtime, "modified");
+            ExpectFailure(() => Package.Install(App, Progress), "removing a modified CUDA runtime");
+            Verify(App, runtime, "modified");
+            Write(App, runtime, Current + ":" + runtime);
+            VerifyPackage(App, Current, "native:", "13");
+
+            SourceBuild.Cuda = "12";
+            ExpectFailure(() => Package.Install(App, Progress, delegate {
+                VerifyPackage(App, Current, "generic:", "12");
+                throw new IOException("Simulated Windows registration error");
+            }, 2), "CUDA runtime migration rollback");
+            VerifyPackage(App, Current, "native:", "13");
+            Package.Install(App, Progress, null, 2);
+            VerifyPackage(App, Current, "generic:", "12");
+            SourceBuild.Cuda = null;
+            Package.Install(App, Progress);
+            VerifyPackage(App, Current);
+            VerifyUserData();
+        }
+
+        static void PrebuiltCuda()
+        {
+            string dir = Path.Combine(Root, "CUDA package");
+            Package.Install(dir, Progress);
+            VerifyPackage(dir, Current, "", "13");
+            string runtime = SourceBuild.PluginFiles("13").Last();
+            File.Delete(Path.Combine(dir, runtime));
+            Check(Package.IsInstalled(dir), "Cannot repair missing CUDA libraries");
+            Package.Install(dir, Progress);
+            VerifyPackage(dir, Current, "", "13");
+            SourceBuild.Cuda = "none";
+            Package.Install(dir, Progress, null, 1);
+            VerifyPackage(dir, Current, "native:");
+            Package.Install(dir, Progress);
+            VerifyPackage(dir, Current, "", "13");
+            Write(dir, Database, "private data");
+            Write(dir, runtime, "custom runtime");
+            Package.Uninstall(dir, Progress);
+            Verify(dir, runtime, "custom runtime");
+            Verify(dir, Database, "private data");
+            Check(Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Length == 2, "CUDA uninstall left files");
         }
 
         static void UpgradeAndRemove()
@@ -229,6 +331,7 @@ namespace FyodorSetup
             Package.Install(App, Progress, null, 2);
             VerifyPackage(App, Current, "generic:");
             VerifyUserData();
+            if (Previous == "0.4.1") ExerciseCuda();
 
             File.Delete(Path.Combine(App, FontNotice));
             File.Delete(Path.Combine(App, Desktop));
@@ -297,6 +400,7 @@ namespace FyodorSetup
                 {
                     case "before": Seed(); break;
                     case "after": UpgradeAndRemove(); break;
+                    case "cuda-bundle": PrebuiltCuda(); break;
                     default: RejectPayload(); break;
                 }
                 Check(Directory.GetDirectories(Root, ".fyodor-*").Length == 0, "Staging files left behind");
