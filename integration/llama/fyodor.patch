@@ -1,26 +1,48 @@
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 426c48741..c7db3bbf3 100644
+index 426c48741..cb7c4cb2d 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -72,6 +72,13 @@ target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
+@@ -72,6 +72,25 @@ target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
  find_package(Threads REQUIRED)
  target_link_libraries(llama PUBLIC ggml PRIVATE Threads::Threads)
  
 +set(LLAMA_FYODOR_DECODE "" CACHE PATH "Optional Fyodor backend/decode source directory")
 +if(LLAMA_FYODOR_DECODE)
 +    add_subdirectory("${LLAMA_FYODOR_DECODE}" fyodor-decode)
++    target_sources(fyodor-decode PRIVATE "${LLAMA_FYODOR_DECODE}/../core/turboquant.c")
++    target_include_directories(fyodor-decode PUBLIC "${LLAMA_FYODOR_DECODE}/../include")
++    set_target_properties(fyodor-decode PROPERTIES C_VISIBILITY_PRESET hidden)
 +    target_link_libraries(llama PRIVATE fyodor-decode)
 +    target_compile_definitions(llama PRIVATE LLAMA_FYODOR_DECODE=1)
++    if(GGML_CUDA)
++        enable_language(CUDA)
++        find_package(CUDAToolkit REQUIRED)
++        add_library(fyodor-tq-cuda STATIC fyodor-tq-cuda.cu)
++        set_target_properties(fyodor-tq-cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
++                              POSITION_INDEPENDENT_CODE ON CUDA_RUNTIME_LIBRARY Shared)
++        target_link_libraries(llama PRIVATE fyodor-tq-cuda CUDA::cudart)
++        target_compile_definitions(llama PRIVATE LLAMA_FYODOR_TQ_CUDA=1)
++    endif()
 +endif()
 +
  if (BUILD_SHARED_LIBS)
      set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
      target_compile_definitions(llama PRIVATE LLAMA_BUILD)
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index daf61d0ae..4bf2a4468 100644
+index daf61d0ae..e7b8d8d70 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -3247,6 +3247,10 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
+@@ -3075,6 +3075,9 @@ ggml_tensor * llm_graph_context::build_inp_pos() const {
+     cur = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, (int64_t)n_tokens*hparams.n_pos_per_embd());
+     ggml_set_input(cur);
+     cb(cur, "inp_pos", -1);
++#ifdef LLAMA_FYODOR_DECODE
++    fyodor_tq_positions = cur;
++#endif
+ 
+     res->add_input(std::move(inp));
+ 
+@@ -3247,6 +3250,10 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
      return pos_bias;
  }
  
@@ -31,7 +53,7 @@ index daf61d0ae..4bf2a4468 100644
  ggml_tensor * llm_graph_context::build_attn_mha(
           ggml_tensor * q,
           ggml_tensor * k,
-@@ -3280,6 +3284,17 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3280,6 +3287,17 @@ ggml_tensor * llm_graph_context::build_attn_mha(
  
      const bool use_flash_attn = cparams.flash_attn && (!bias || bias_idxs);
      GGML_ASSERT(use_flash_attn || kv_rows == nullptr);
@@ -49,18 +71,45 @@ index daf61d0ae..4bf2a4468 100644
      if (use_flash_attn) {
          GGML_ASSERT(!bias || bias_idxs);
  
+@@ -3585,6 +3603,12 @@ ggml_tensor * llm_graph_context::build_attn(
+ 
+     const auto * mctx_cur = inp->mctx;
+ 
++#ifdef LLAMA_FYODOR_DECODE
++    if (fyodor_tq_active(model)) {
++        if (kq_b || sinks || v_mla) { throw std::runtime_error("unsupported TurboQuant bias"); }
++        return fyodor_tq_attention(*this, mctx_cur->get_k(ctx0, il), q_cur, k_cur, v_cur, kq_scale, il, wo, wo_b);
++    }
++#endif
+     build_attn_scale_kv_inputs(ctx0, mctx_cur, k_cur, v_cur, il);
+ 
+     // these nodes are added to the graph together so that they are not reordered
+@@ -3871,6 +3895,12 @@ static ggml_tensor * build_attn_iswa_impl(
+     const auto * mctx_iswa = inp->mctx;
+     const auto * mctx_cur = is_swa ? mctx_iswa->get_swa() : mctx_iswa->get_base();
+ 
++#ifdef LLAMA_FYODOR_DECODE
++    if (fyodor_tq_active(gctx.model)) {
++        if (bias || bias_idxs || sinks || v_mla) { throw std::runtime_error("unsupported TurboQuant bias"); }
++        return fyodor_tq_attention(gctx, mctx_cur->get_k(ctx0, il), q_cur, k_cur, v_cur, kq_scale, il, wo, wo_b);
++    }
++#endif
+     build_attn_scale_kv_inputs(ctx0, mctx_cur, k_cur, v_cur, il);
+ 
+     // these nodes are added to the graph together so that they are not reordered
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 129bb6da5..6bb63a720 100644
+index 129bb6da5..80f1f6e01 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -14,6 +14,37 @@
+@@ -14,6 +14,38 @@
  #include <stdexcept>
  #include <unordered_map>
  
 +#ifdef LLAMA_FYODOR_DECODE
 +// The cache owns the physical cells and their mask. Skip fully masked pages
 +// without moving K or V. Rebuild from the live mask on every graph replay.
-+static void fyodor_index(ggml_tensor * dst, int, int, void *) {
++static void fyodor_index(ggml_tensor * dst, int ith, int, void *) {
++    if (ith != 0) { return; }
 +    const auto * mask = dst->src[0];
 +    const uint32_t rows = uint32_t(mask->ne[0]);
 +    const uint32_t page = uint32_t(dst->op_params[GGML_INTERNAL_OP_PARAMS]);
@@ -91,12 +140,28 @@ index 129bb6da5..6bb63a720 100644
  static bool ggml_is_power_of_2(int n) {
      return (n & (n - 1)) == 0;
  }
+@@ -83,7 +115,14 @@ llama_kv_cache::llama_kv_cache(
+                      bool   is_indexer) :
+     model(model), hparams(hparams), v_trans(v_trans),
+     n_seq_max(n_seq_max), n_stream(unified ? 1 : n_seq_max), n_swa(n_swa), is_indexer(is_indexer),
+-    attn_rot_bufs(no_alloc), swa_type(swa_type), ctxs_bufs(no_alloc),
++    attn_rot_bufs(no_alloc), swa_type(swa_type),
++#ifdef LLAMA_FYODOR_DECODE
++    // Preserve the upstream sequence map and shared tensor identities. The
++    // packed cache replaces all ordinary device/host tensor backing storage.
++    ctxs_bufs(no_alloc || fyodor_tq_active(model)),
++#else
++    ctxs_bufs(no_alloc),
++#endif
+     other(static_cast<llama_kv_cache *>(mem_other)),
+     v_cells_impl(other ? other->v_cells_impl : std::make_shared<llama_kv_cells_vec>()),
+     v_cells(*v_cells_impl) {
 diff --git a/src/fyodor-attention.inc b/src/fyodor-attention.inc
 new file mode 100644
-index 000000000..ea04ccddd
+index 000000000..3e53be26b
 --- /dev/null
 +++ b/src/fyodor-attention.inc
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,86 @@
 +#include <atomic>
 +#include <cstdlib>
 +#include <cstring>
@@ -181,14 +246,17 @@ index 000000000..ea04ccddd
 +    return out;
 +}
 +
++#include "fyodor-turbo.inc"
 +#include "fyodor-companion.inc"
 diff --git a/src/fyodor-companion.inc b/src/fyodor-companion.inc
 new file mode 100644
-index 000000000..fb5252cf6
+index 000000000..41df83744
 --- /dev/null
 +++ b/src/fyodor-companion.inc
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,371 @@
 +#include <memory>
++#include <cmath>
++#include <vector>
 +#include <string>
 +#include "llama-ext.h"
 +
@@ -242,8 +310,11 @@ index 000000000..fb5252cf6
 +
 +bool fyodor_cancel(void * data) {
 +    const auto & r = *static_cast<const fy_companion_request *>(data);
-+    return r.cancelled(r.user) != 0;
++    return (fyodor_tq_current && fyodor_tq_current->failed.load(std::memory_order_relaxed)) ||
++           r.cancelled(r.user) != 0;
 +}
++
++#include "fyodor-spec.inc"
 +
 +int32_t fyodor_run(const fy_companion_request * req, fy_companion_result * out) try {
 +    if (!req || req->abi != FY_COMPANION_ABI || !out || out->abi != FY_COMPANION_ABI ||
@@ -252,7 +323,20 @@ index 000000000..fb5252cf6
 +        return FY_COMPANION_INVALID;
 +    }
 +    fy_companion_options_request options{};
-+    if (req->struct_size == sizeof(options)) {
++    const fy_companion_spec_request * spec = nullptr;
++    fy_companion_spec_result * counters = nullptr;
++    if (req->struct_size == sizeof(fy_companion_spec_request)) {
++        spec = reinterpret_cast<const fy_companion_spec_request *>(req);
++        if (out->struct_size != sizeof(fy_companion_spec_result) || !spec->draft_path || !*spec->draft_path ||
++            spec->assistant > 1 || !spec->speculative_tokens || spec->speculative_tokens > 32) {
++            return FY_COMPANION_INVALID;
++        }
++        options = spec->options;
++        counters = reinterpret_cast<fy_companion_spec_result *>(out);
++        *counters = {};
++        out->struct_size = sizeof(*counters);
++        out->abi = FY_COMPANION_ABI;
++    } else if (req->struct_size == sizeof(options)) {
 +        options = *reinterpret_cast<const fy_companion_options_request *>(req);
 +    } else if (req->struct_size == sizeof(*req)) {
 +        const char * plan = std::getenv("FYODOR_SPLIT");
@@ -278,18 +362,23 @@ index 000000000..fb5252cf6
 +    const bool split = options.split != 0;
 +    const bool host_ffn = options.split == FY_COMPANION_HOST_FFN;
 +    const bool gpu = split || options.gpu_ffn;
-+    const uint32_t result_size = gpu ? sizeof(fy_companion_split_result) : sizeof(fy_companion_result);
++    const uint32_t result_size = spec ? sizeof(*counters) :
++        gpu ? sizeof(fy_companion_split_result) : sizeof(fy_companion_result);
 +    if (out->struct_size != result_size || options.threads > GGML_MAX_N_THREADS || options.batch > 8192 ||
 +        (!host_ffn && options.split > 256) || options.gpu_ffn > options.layers ||
 +        (options.gpu_ffn && (options.layers > 256 || (split && !host_ffn)))) {
 +        return FY_COMPANION_INVALID;
 +    }
++    unsigned tq_bits = 0;
 +    ggml_type kv;
 +    switch (options.kv_type) {
 +        case FY_COMPANION_KV_F16:  kv = GGML_TYPE_F16; break;
 +        case FY_COMPANION_KV_F32:  kv = GGML_TYPE_F32; break;
 +        case FY_COMPANION_KV_Q8_0: kv = GGML_TYPE_Q8_0; break;
 +        case FY_COMPANION_KV_Q4_0: kv = GGML_TYPE_Q4_0; break;
++        // F16 describes unbacked tensor metadata only, including shared views.
++        case FY_COMPANION_KV_TURBOQUANT3: kv = GGML_TYPE_F16; tq_bits = 3; break;
++        case FY_COMPANION_KV_TURBOQUANT4: kv = GGML_TYPE_F16; tq_bits = 4; break;
 +        default: return FY_COMPANION_INVALID;
 +    }
 +    auto r = *req;
@@ -301,7 +390,7 @@ index 000000000..fb5252cf6
 +    } else {
 +        return FY_COMPANION_INVALID;
 +    }
-+    if (out->page_size && (gpu || kv != GGML_TYPE_F16)) {
++    if (out->page_size && (spec || gpu || kv != GGML_TYPE_F16 || tq_bits)) {
 +        return FY_COMPANION_INVALID;
 +    }
 +    if (fyodor_cancel(&r)) {
@@ -355,6 +444,17 @@ index 000000000..fb5252cf6
 +        return FY_COMPANION_MODEL;
 +    }
 +    const uint32_t depth = uint32_t(llama_model_n_layer(model.get()));
++    if (tq_bits) {
++        const auto & hp = model->hparams;
++        if ((model->arch != LLM_ARCH_LLAMA && model->arch != LLM_ARCH_GEMMA4) ||
++            hp.use_alibi || hp.f_max_alibi_bias != 0.0f || hp.attn_soft_cap) {
++            return FY_COMPANION_MODEL;
++        }
++        for (uint32_t i = 0; i < depth; ++i) {
++            const auto width = hp.n_embd_head_k(i);
++            if (width < 32 || width > 512 || width != hp.n_embd_head_v(i)) { return FY_COMPANION_MODEL; }
++        }
++    }
 +    if ((options.layers && options.layers != depth) || (!host_ffn && options.split > depth)) {
 +        return FY_COMPANION_MODEL;
 +    }
@@ -372,16 +472,17 @@ index 000000000..fb5252cf6
 +    }
 +    auto cp = llama_context_default_params();
 +    cp.n_ctx = r.prompt_count + r.max_tokens;
-+    cp.n_batch = cp.n_ubatch = std::min<uint32_t>(r.prompt_count, options.batch ? options.batch : 512);
-+    cp.n_outputs_max = 1;
++    const auto prefill_batch = std::min<uint32_t>(r.prompt_count, options.batch ? options.batch : 512);
++    const auto outputs = spec ? 1 + std::min(spec->speculative_tokens, r.max_tokens - 1) : 1u;
++    cp.n_batch = cp.n_ubatch = std::max(prefill_batch, outputs);
++    cp.n_outputs_max = cp.n_outputs_max_per_seq = outputs;
 +    cp.n_seq_max = 1;
-+    cp.kv_unified = false;
++    // Match the planner's window plus microbatch capacity on every provider.
++    cp.kv_unified = cp.swa_full = false;
 +    cp.offload_kqv = split;
 +    cp.op_offload = split;
 +    if (split) {
 +        cp.n_threads = cp.n_threads_batch = 4;
-+        cp.swa_full = false;
-+        cp.n_outputs_max_per_seq = 1;
 +    }
 +    if (options.threads) {
 +        cp.n_threads = cp.n_threads_batch = int32_t(options.threads);
@@ -390,6 +491,7 @@ index 000000000..fb5252cf6
 +    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
 +    cp.abort_callback = fyodor_cancel;
 +    cp.abort_callback_data = &r;
++    fyodor_tq_session tq(model.get(), cp.n_ctx, tq_bits, split);
 +    std::unique_ptr<llama_context, decltype(&llama_free)> ctx(llama_init_from_model(model.get(), cp), llama_free);
 +    if (!ctx || llama_n_ctx_seq(ctx.get()) < cp.n_ctx || !llama_get_memory(ctx.get())) {
 +        return FY_COMPANION_CONTEXT;
@@ -400,13 +502,27 @@ index 000000000..fb5252cf6
 +    }
 +    if (gpu) {
 +        auto * stats = reinterpret_cast<fy_companion_split_result *>(out);
++        // The original statistics helper validates the exact split ABI size.
++        stats->base.struct_size = sizeof(*stats);
 +        const auto status = llama_fyodor_split_stats(ctx.get(), stats);
-+        if (split) {
++        stats->base.struct_size = result_size;
++        if (split && tq_bits) {
++            // GGML reports estimated sizes even for unbacked tensors. Only
++            // count the packed storage after a successful attention pass.
++            if ((status != FY_COMPANION_OK && status != FY_COMPANION_NO_DISPATCH) ||
++                !stats->device_weights_bytes) { return FY_COMPANION_NO_DISPATCH; }
++            stats->base.kv_bytes = stats->device_kv_bytes = 0;
++        } else if (split) {
 +            if (status != FY_COMPANION_OK) { return status; }
 +        } else if (status != FY_COMPANION_NO_DISPATCH || !stats->device_weights_bytes || stats->device_kv_bytes) {
 +            // For an FFN-only suffix the absence of device KV is intentional.
 +            return FY_COMPANION_NO_DISPATCH;
 +        }
++    }
++    fyodor_speculation draft;
++    if (spec) {
++        const int32_t status = draft.open(*spec, *counters, r, ctx.get(), cp, split ? devices[0] : nullptr);
++        if (status != FY_COMPANION_OK) { return status; }
 +    }
 +    std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
 +    if (!batch) {
@@ -434,15 +550,30 @@ index 000000000..fb5252cf6
 +    };
 +    const int64_t prompt_start = llama_time_us();
 +    while (position < r.prompt_count) {
-+        if (fyodor_cancel(&r) || !process(r.prompt + position, std::min(r.prompt_count - position, cp.n_batch))) {
-+            return FY_COMPANION_DECODE;
++        const uint32_t start = position;
++        const uint32_t count = std::min(r.prompt_count - start, prefill_batch);
++        if (fyodor_cancel(&r)) { return FY_COMPANION_ABORT; }
++        if (!process(r.prompt + start, count)) { return FY_COMPANION_DECODE; }
++        if (spec && !spec->assistant) {
++            const auto before = llama_time_us();
++            if (!draft.prefill(r.prompt + start, start, count)) { return FY_COMPANION_DECODE; }
++            llama_synchronize(draft.ctx.get());
++            counters->draft_us += llama_time_us() - before;
 +        }
 +    }
 +    llama_synchronize(ctx.get());
++    if (tq_bits) {
++        out->kv_bytes = tq.bytes();
++        if (!out->kv_bytes || tq.failed.load(std::memory_order_relaxed)) { return FY_COMPANION_NO_DISPATCH; }
++        if (split) { reinterpret_cast<fy_companion_split_result *>(out)->device_kv_bytes = out->kv_bytes; }
++    }
 +    if (llama_memory_seq_pos_max(llama_get_memory(ctx.get()), 0) + 1 != int64_t(r.prompt_count)) {
 +        return FY_COMPANION_CONTEXT;
 +    }
 +    out->prompt_us = uint64_t(llama_time_us() - prompt_start);
++    if (spec) {
++        return draft.generate(*spec, *counters, r, ctx.get(), batch.get());
++    }
 +    const uint64_t start_heads = llama_fyodor_heads();
 +    int64_t decode_start = 0;
 +    for (uint32_t n = 0; n < r.max_tokens; ++n) {
@@ -482,9 +613,897 @@ index 000000000..fb5252cf6
 +extern "C" LLAMA_API const fy_companion_api * llama_fyodor_companion_v1(void) {
 +    static const auto gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
 +    static const uint32_t split = gpu && !strncmp(ggml_backend_dev_name(gpu), "CUDA", 4) ? FY_COMPANION_SPLIT_F16 : 0;
++#ifdef LLAMA_FYODOR_TQ_CUDA
++    static const uint32_t packed_cuda = split ? FY_COMPANION_TURBOQUANT_CUDA : 0;
++#else
++    static const uint32_t packed_cuda = 0;
++#endif
 +    static const fy_companion_api api = {
-+        sizeof(fy_companion_api), FY_COMPANION_ABI, FY_DECODE_ABI, FY_COMPANION_GREEDY_CPU_F16 | FY_COMPANION_OPTIONS | split,
++        sizeof(fy_companion_api), FY_COMPANION_ABI, FY_DECODE_ABI,
++        FY_COMPANION_GREEDY_CPU_F16 | FY_COMPANION_OPTIONS | FY_COMPANION_TURBOQUANT | FY_COMPANION_MTP | FY_COMPANION_DRAFT | split | packed_cuda,
 +        fyodor_start, fyodor_shutdown, fyodor_run,
 +    };
 +    return &api;
++}
+diff --git a/src/fyodor-spec.inc b/src/fyodor-spec.inc
+new file mode 100644
+index 000000000..2e18ce434
+--- /dev/null
++++ b/src/fyodor-spec.inc
+@@ -0,0 +1,239 @@
++// One draft context per synchronous request. An ordinary draft owns its
++// sequence. A Gemma 4 assistant only views the target's two last KV layers.
++struct fyodor_speculation {
++    ggml_backend_dev_t devices[2] = {};
++    llama_model_tensor_buft_override placement[2] = {};
++    std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
++    std::unique_ptr<llama_context, decltype(&llama_free)> ctx{nullptr, llama_free};
++    std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch{nullptr, llama_batch_ext_free};
++    std::vector<float> hidden;
++
++    static bool compatible(const llama_model & target, const llama_model & assistant) {
++        const int32_t depth = llama_model_n_layer(&target);
++        if (target.arch != LLM_ARCH_GEMMA4 || assistant.arch != LLM_ARCH_GEMMA4_ASSISTANT ||
++            depth < 2 || !target.tok_embd || !assistant.hparams.n_layer_nextn ||
++            llama_model_n_embd_out(&target) != llama_model_n_embd_out(&assistant) ||
++            llama_model_n_embd(&target) != llama_model_n_embd_out(&assistant) ||
++            llama_model_n_swa(&target) != llama_model_n_swa(&assistant)) {
++            return false;
++        }
++        // Match the layer mapping used in llama_model::create_memory before
++        // constructing any views or invoking GGML's shape assertions.
++        const auto & a = assistant.hparams;
++        const auto & t = target.hparams;
++        for (uint32_t i = 0; i < a.n_layer_nextn; ++i) {
++            // The last local/global layers may alias earlier physical caches.
++            const auto alias = uint32_t(depth - (a.is_swa(i) ? 2 : 1));
++            const auto j = t.kv_source(alias);
++            if (j >= uint32_t(depth) || a.is_swa(i) != t.is_swa(alias) ||
++                a.is_swa(i) != t.is_swa(j) || !t.has_kv(j) ||
++                a.n_embd_head_k(i) != t.n_embd_head_k(j) || a.n_embd_head_v(i) != t.n_embd_head_v(j) ||
++                a.n_head_kv(i) != t.n_head_kv(j) || !t.n_head_kv(j) || a.n_head(i) % t.n_head_kv(j)) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    int32_t open(const fy_companion_spec_request & req, fy_companion_spec_result & stats,
++                 fy_companion_request & r, llama_context * target, const llama_context_params & params,
++                 ggml_backend_dev_t gpu) {
++        const auto & main = *llama_get_model(target);
++        if (llama_model_is_recurrent(&main) || llama_model_is_hybrid(&main) ||
++            (req.assistant && main.arch != LLM_ARCH_GEMMA4)) {
++            return FY_COMPANION_MODEL;
++        }
++        auto mp = llama_model_default_params();
++        mp.devices = devices;
++        mp.load_mtp = req.assistant != 0;
++        mp.load_mode = req.assistant ? LLAMA_LOAD_MODE_NONE : LLAMA_LOAD_MODE_MMAP;
++        mp.no_host = true;
++        mp.use_extra_bufts = false;
++        mp.n_gpu_layers = 0;
++        mp.progress_callback = [](float, void * data) { return !fyodor_cancel(data); };
++        mp.progress_callback_user_data = &r;
++        if (gpu && req.assistant) {
++            devices[0] = gpu;
++            mp.n_gpu_layers = -1;
++            placement[0].pattern = "^token_embd\\.weight$";
++            placement[0].buft = ggml_backend_dev_buffer_type(gpu);
++            mp.tensor_buft_overrides = placement;
++        }
++        model.reset(llama_model_load_from_file(req.draft_path, mp));
++        if (fyodor_cancel(&r)) { return FY_COMPANION_ABORT; }
++        if (!model || llama_model_has_encoder(model.get()) || !llama_model_has_decoder(model.get()) ||
++            llama_model_is_recurrent(model.get()) || llama_model_is_hybrid(model.get()) ||
++            llama_vocab_n_tokens(llama_model_get_vocab(model.get())) != int64_t(r.vocabulary) ||
++            llama_model_n_ctx_train(model.get()) < int64_t(params.n_ctx) ||
++            (req.assistant ? !compatible(main, *model) : model->arch == LLM_ARCH_GEMMA4_ASSISTANT)) {
++            return FY_COMPANION_MODEL;
++        }
++        auto cp = llama_context_default_params();
++        cp.n_ctx = params.n_ctx;
++        cp.n_seq_max = cp.n_outputs_max = cp.n_outputs_max_per_seq = 1;
++        cp.n_batch = cp.n_ubatch = req.assistant ? 1 : params.n_ubatch;
++        cp.n_threads = params.n_threads;
++        cp.n_threads_batch = params.n_threads_batch;
++        cp.kv_unified = cp.swa_full = false;
++        // Share the attention layout for MTP. Independent drafts match the
++        // selected standard KV format, using FP16 for a TurboQuant target.
++        const bool packed_draft = !req.assistant && req.options.kv_type >= FY_COMPANION_KV_TURBOQUANT3;
++        cp.type_k = packed_draft ? GGML_TYPE_F16 : params.type_k;
++        cp.type_v = packed_draft ? GGML_TYPE_F16 : params.type_v;
++        cp.flash_attn_type = params.flash_attn_type;
++        cp.offload_kqv = cp.op_offload = devices[0] != nullptr;
++        cp.abort_callback = fyodor_cancel;
++        cp.abort_callback_data = &r;
++        if (req.assistant) {
++            cp.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
++            cp.ctx_other = target;
++            cp.n_ctx = llama_n_ctx(target);
++            hidden.resize(size_t(llama_model_n_embd_out(&main)));
++        }
++        ctx.reset(llama_init_from_model(model.get(), cp));
++        if (!ctx || !llama_get_memory(ctx.get()) || llama_n_ctx_seq(ctx.get()) != llama_n_ctx_seq(target) ||
++            (req.assistant && llama_get_ctx_other(ctx.get()) != target)) {
++            return FY_COMPANION_CONTEXT;
++        }
++        batch.reset(llama_batch_ext_init(ctx.get()));
++        if (!batch) { return FY_COMPANION_CONTEXT; }
++        if (req.assistant) {
++            llama_set_embeddings_nextn(target, true, true);
++            llama_set_embeddings_nextn(ctx.get(), true, true);
++        }
++        for (const auto & entry : llama_get_memory_breakdown(ctx.get())) {
++            stats.draft_kv_bytes += entry.second.context;
++            if (!ggml_backend_buft_is_host(entry.first)) {
++                stats.draft_device_kv_bytes += entry.second.context;
++                stats.draft_device_weights_bytes += entry.second.model;
++            }
++        }
++        if (devices[0] && !stats.draft_device_weights_bytes) { return FY_COMPANION_NO_DISPATCH; }
++        return FY_COMPANION_OK;
++    }
++
++    static bool add(llama_batch_ext * b, uint32_t token, llama_pos pos, bool logits = true) {
++        const int32_t i = llama_batch_ext_add_token(b, 0, llama_token(token));
++        return i >= 0 && llama_batch_ext_set_pos(b, i, &pos) && llama_batch_ext_set_output_logits(b, i, logits);
++    }
++
++    bool prefill(const uint32_t * tokens, uint32_t start, uint32_t count) {
++        if (!hidden.empty()) { return true; }
++        llama_batch_ext_clear(batch.get());
++        for (uint32_t i = 0; i < count; ++i) {
++            if (!add(batch.get(), tokens[i], llama_pos(start + i), i + 1 == count)) { return false; }
++        }
++        return !llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get());
++    }
++
++    bool snapshot(llama_context * target, int32_t row) {
++        if (hidden.empty()) { return true; }
++        const float * state = llama_get_embeddings_nextn_ith(target, row);
++        if (!state) { return false; }
++        std::copy_n(state, hidden.size(), hidden.begin());
++        return true;
++    }
++
++    bool propose(uint32_t token, uint32_t depth, uint32_t offset, uint32_t vocab, uint32_t & proposal) {
++        // MTP recursively extends the state at one fixed position. Only
++        // the independent draft consumes positions while proposing.
++        llama_batch_ext_clear(batch.get());
++        if (!add(batch.get(), token, llama_pos(depth + (hidden.empty() ? offset : 0)))) { return false; }
++        if (!hidden.empty()) {
++            const float * state = offset ? llama_get_embeddings_nextn_ith(ctx.get(), 0) : hidden.data();
++            if (!state || !llama_batch_ext_set_embd_state(batch.get(), 0, {state, 1, hidden.size()})) { return false; }
++        }
++        if (llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get())) { return false; }
++        const float * logits = llama_get_logits_ith(ctx.get(), 0);
++        if (!logits) { return false; }
++        proposal = 0;
++        for (uint32_t j = 0; j < vocab; ++j) {
++            if (std::isnan(logits[j])) { return false; }
++            if (logits[j] > logits[proposal]) { proposal = j; }
++        }
++        return std::isfinite(logits[proposal]);
++    }
++
++    int32_t generate(const fy_companion_spec_request & spec, fy_companion_spec_result & stats,
++                     fy_companion_request & r, llama_context * target, llama_batch_ext * verify) {
++        uint32_t depth = r.prompt_count, produced = 0;
++        auto at_depth = [&](llama_context * c, uint32_t n) {
++            return llama_memory_seq_pos_max(llama_get_memory(c), 0) == llama_pos(n - 1);
++        };
++        auto sample = [&](int32_t row, uint32_t & next) {
++            if (fyodor_cancel(&r)) { return int32_t(FY_COMPANION_ABORT); }
++            float * logits = llama_get_logits_ith(target, row);
++            if (!logits) { return int32_t(FY_COMPANION_DECODE); }
++            const int32_t status = r.sample(r.user, logits, r.vocabulary, &next);
++            if (status < 0) { return int32_t(FY_COMPANION_ABORT); }
++            if (next >= r.vocabulary) { return int32_t(FY_COMPANION_DECODE); }
++            ++produced;
++            return status;
++        };
++        stats.target_steps = depth;
++        uint32_t seed = 0;
++        if (!at_depth(ctx.get(), depth) || !snapshot(target, -1)) { return FY_COMPANION_CONTEXT; }
++        int32_t status = sample(-1, seed);
++        if (status < 0) { return status; }
++        const int64_t begin = llama_time_us();
++        while (!status && produced < r.max_tokens) {
++            const uint32_t count = std::min(spec.speculative_tokens, r.max_tokens - produced);
++            uint32_t input[33] = {seed};
++            int64_t start = llama_time_us();
++            for (uint32_t i = 0; i < count; ++i) {
++                if (fyodor_cancel(&r)) { return FY_COMPANION_ABORT; }
++                if (!propose(input[i], depth, i, r.vocabulary, input[i+1])) { return FY_COMPANION_DECODE; }
++                ++stats.draft_tokens;
++            }
++            stats.draft_us += llama_time_us() - start;
++            if (!at_depth(ctx.get(), depth + (spec.assistant ? 0 : count))) { return FY_COMPANION_CONTEXT; }
++
++            // Verify the seed and proposed suffix in one target decode. Only
++            // target logits reach the host sampler, in committed token order.
++            start = llama_time_us();
++            llama_batch_ext_clear(verify);
++            for (uint32_t i = 0; i <= count; ++i) {
++                if (!add(verify, input[i], llama_pos(depth + i))) { return FY_COMPANION_DECODE; }
++            }
++            if (llama_process(target, LLAMA_PROCESS_TYPE_DECODE, verify)) { return FY_COMPANION_DECODE; }
++            llama_synchronize(target);
++            ++stats.verification_batches;
++            stats.target_steps += count + 1;
++            stats.verification_us += llama_time_us() - start;
++            uint32_t matched = 0;
++            for (;;) {
++                status = sample(int32_t(matched), seed);
++                if (status < 0) { return status; }
++                if (matched == count || seed != input[matched+1]) { break; }
++                ++stats.accepted_draft_tokens;
++                ++matched;
++                if (status || produced == r.max_tokens) { break; }
++            }
++            if (status || produced == r.max_tokens) { break; }
++            if (!snapshot(target, int32_t(matched))) { return FY_COMPANION_DECODE; }
++
++            // Keep the seed and accepted prefix. The correction (or bonus)
++            // is sampled, but not yet consumed by either context.
++            const uint32_t keep = depth + matched + 1;
++            if (matched < count) {
++                start = llama_time_us();
++                if (!llama_memory_seq_rm(llama_get_memory(target), 0, llama_pos(keep), -1) ||
++                    (!spec.assistant && keep < depth + count &&
++                     !llama_memory_seq_rm(llama_get_memory(ctx.get()), 0, llama_pos(keep), -1))) {
++                    return FY_COMPANION_CONTEXT;
++                }
++                stats.rollback_us += llama_time_us() - start;
++            } else if (!spec.assistant) {
++                // A fully accepted draft has not consumed its last proposal.
++                start = llama_time_us();
++                if (!prefill(input + count, keep - 1, 1)) { return FY_COMPANION_DECODE; }
++                llama_synchronize(ctx.get());
++                stats.draft_us += llama_time_us() - start;
++            }
++            if (!at_depth(target, keep) || !at_depth(ctx.get(), keep)) { return FY_COMPANION_CONTEXT; }
++            depth = keep;
++        }
++        stats.target.base.decode_us = uint64_t(llama_time_us() - begin);
++        return FY_COMPANION_OK;
++    }
++};
+diff --git a/src/fyodor-turbo.inc b/src/fyodor-turbo.inc
+new file mode 100644
+index 000000000..f3f55544e
+--- /dev/null
++++ b/src/fyodor-turbo.inc
+@@ -0,0 +1,177 @@
++// Single-sequence packed attention. GGML owns the projections and positions.
++// Each physical layer has exactly one cache on the selected device.
++#include "turboquant.h"
++#include <atomic>
++#include <memory>
++#include <stdexcept>
++#include <unordered_map>
++
++#ifdef LLAMA_FYODOR_TQ_CUDA
++extern "C" void * fyodor_tq_gpu_create(int, int, int, int, const double *, const double *, const double *, const double *);
++extern "C" void fyodor_tq_gpu_free(void *);
++extern "C" int fyodor_tq_gpu_run(void *, const float *, const float *, const float *,
++        const int32_t *, float *, int, int, int, float, int);
++#endif
++
++namespace {
++
++struct fyodor_tq_session;
++thread_local fyodor_tq_session * fyodor_tq_current = nullptr;
++
++struct fyodor_tq_layer {
++    std::unique_ptr<nya_turboquant_cache, decltype(&nya_turboquant_free)> cache{nullptr, nya_turboquant_free};
++#ifdef LLAMA_FYODOR_TQ_CUDA
++    std::unique_ptr<void, decltype(&fyodor_tq_gpu_free)> device{nullptr, fyodor_tq_gpu_free};
++#endif
++    size_t bytes = 0;
++    size_t kv_stride = 0;
++    std::atomic<bool> * failed = nullptr;
++    bool written = false;
++};
++
++struct fyodor_tq_session {
++    const llama_model * target;
++    uint32_t capacity;
++    unsigned bits;
++    bool cuda;
++    std::atomic<bool> failed{false};
++    // The persistent K tensor is the physical layer identity. Shared Gemma
++    // layers and a ctx_other assistant see that same tensor across graphs.
++    std::unordered_map<const ggml_tensor *, fyodor_tq_layer> layers;
++    fyodor_tq_session * previous;
++
++    fyodor_tq_session(const llama_model * model, uint32_t n_ctx, unsigned n_bits, bool split)
++        : target(model), capacity(n_ctx), bits(n_bits), cuda(split), previous(fyodor_tq_current) {
++        fyodor_tq_current = bits ? this : nullptr;
++    }
++
++    ~fyodor_tq_session() {
++        fyodor_tq_current = previous;
++    }
++
++    uint64_t bytes() const {
++        uint64_t total = 0;
++        for (const auto & entry : layers) {
++            if (!entry.second.written) { return 0; }
++            total += entry.second.bytes;
++        }
++        return total;
++    }
++};
++
++// Run serially for each causal batch. On speculative rejection the next graph
++// overwrites the rejected suffix at its logical positions. Queries are bounded
++// by position, never by the highest position the cache has previously seen.
++static void fyodor_tq_compute(ggml_tensor * dst, int ith, int, void * userdata) {
++    // GGML may dispatch the full graph worker pool even for one requested task.
++    if (ith != 0) { return; }
++    auto & layer = *static_cast<fyodor_tq_layer *>(userdata);
++    const auto * q = dst->src[0];
++    const auto * positions = static_cast<const int32_t *>(dst->src[1]->data);
++    const auto * keys = dst->src[2] ? static_cast<const float *>(dst->src[2]->data) : nullptr;
++    const auto * values = dst->src[3] ? static_cast<const float *>(dst->src[3]->data) : nullptr;
++    const auto * params = dst->op_params + GGML_INTERNAL_OP_PARAMS;
++    float scale;
++    memcpy(&scale, params, sizeof(scale));
++    const size_t window = uint32_t(params[1]);
++    const bool assistant = params[2] != 0;
++#ifdef LLAMA_FYODOR_TQ_CUDA
++    if (layer.device) {
++        // GGML schedules this custom op on its host backend. Only activation
++        // tiles cross the boundary. The full KV history stays on CUDA.
++        if (layer.failed->load(std::memory_order_relaxed) ||
++            fyodor_tq_gpu_run(layer.device.get(), static_cast<const float *>(q->data), keys, values,
++                positions, static_cast<float *>(dst->data), int(q->ne[1]), int(q->ne[2]),
++                int(window), scale, assistant)) {
++            layer.failed->store(true, std::memory_order_relaxed);
++            memset(dst->data, 0, ggml_nbytes(dst));
++        } else if (keys) { layer.written = true; }
++        return;
++    }
++#endif
++    for (int64_t row = 0; row < q->ne[2]; ++row) {
++        const int32_t pos = positions[row];
++        const auto stride = q->ne[0]*q->ne[1];
++        const auto * query = static_cast<const float *>(q->data) + row*stride;
++        auto * output = static_cast<float *>(dst->data) + row*stride;
++        // An MTP query is at the next position, with no self K/V of its own.
++        if (pos < int32_t(assistant) || layer.failed->load(std::memory_order_relaxed) ||
++            (keys && nya_turboquant_store(layer.cache.get(), pos,
++                        keys + row*layer.kv_stride, values + row*layer.kv_stride)) ||
++            nya_turboquant_attention(layer.cache.get(), query, q->ne[1], pos - int32_t(assistant),
++                                     window, scale, output)) {
++            layer.failed->store(true, std::memory_order_relaxed);
++            memset(dst->data, 0, ggml_nbytes(dst));
++            return;
++        }
++        if (keys) { layer.written = true; }
++    }
++}
++
++static ggml_tensor * fyodor_tq_attention(const llm_graph_context & graph, ggml_tensor * cache_view,
++        ggml_tensor * q, ggml_tensor * k, ggml_tensor * v, float scale, int il,
++        ggml_tensor * wo, ggml_tensor * wo_b) {
++    auto & session = *fyodor_tq_current;
++    auto * ctx = graph.ctx0;
++    auto * positions = graph.fyodor_tq_positions;
++    const bool assistant = graph.model.arch == LLM_ARCH_GEMMA4_ASSISTANT;
++    if (!cache_view->view_src || !positions || positions->type != GGML_TYPE_I32 ||
++        positions->ne[0] != q->ne[2] || q->ne[3] != 1 || q->ne[0] != cache_view->ne[0] ||
++        !cache_view->ne[1] || q->ne[1] % cache_view->ne[1] || bool(k) != bool(v) ||
++        (k && (assistant || !ggml_are_same_shape(k, v) || k->ne[0] != q->ne[0] ||
++               k->ne[1] != cache_view->ne[1] || k->ne[2] != q->ne[2] || k->ne[3] != 1))) {
++        throw std::runtime_error("unsupported TurboQuant attention shape");
++    }
++
++    auto & layer = session.layers[cache_view->view_src];
++    const auto stride = size_t(cache_view->ne[0]*cache_view->ne[1]);
++    if (!layer.bytes) {
++        if (!k) { throw std::runtime_error("missing shared TurboQuant cache"); }
++        layer.kv_stride = stride;
++        layer.failed = &session.failed;
++        const int width = int(cache_view->ne[0]), heads = int(cache_view->ne[1]);
++        layer.cache.reset(nya_turboquant_create(width, heads, session.cuda ? 1 : session.capacity,
++                          session.bits, UINT64_C(0x66796f646f72) + il));
++        if (!layer.cache) { throw std::runtime_error("cannot allocate TurboQuant cache"); }
++        layer.bytes = nya_turboquant_bytes(layer.cache.get());
++        if (session.cuda) {
++#ifdef LLAMA_FYODOR_TQ_CUDA
++            const auto t = nya_turboquant_parameters(layer.cache.get());
++            layer.device.reset(fyodor_tq_gpu_create(width, heads, int(session.capacity), int(session.bits),
++                                t.rotation, t.sketch, t.key_book, t.value_book));
++            layer.cache.reset();
++            layer.bytes = nya_turboquant_device_bytes(width, heads, session.capacity, session.bits);
++            if (!layer.device || !layer.bytes) { throw std::runtime_error("CUDA TurboQuant allocation failed"); }
++#else
++            throw std::runtime_error("no CUDA TurboQuant module");
++#endif
++        }
++    }
++    if (stride != layer.kv_stride) { throw std::runtime_error("incompatible shared TurboQuant cache"); }
++
++    auto contiguous = [ctx](ggml_tensor * t) {
++        if (!t) { return t; }
++        if (t->type != GGML_TYPE_F32) { t = ggml_cast(ctx, t, GGML_TYPE_F32); }
++        return ggml_is_contiguous(t) ? t : ggml_cont(ctx, t);
++    };
++    ggml_tensor * args[] = { contiguous(q), positions, contiguous(k), contiguous(v) };
++    auto * cur = ggml_custom_4d(ctx, GGML_TYPE_F32, q->ne[0]*q->ne[1], q->ne[2], 1, 1,
++                                args, k ? 4 : 2, fyodor_tq_compute, 1, &layer);
++    auto * params = cur->op_params + GGML_INTERNAL_OP_PARAMS;
++    memcpy(params, &scale, sizeof(scale));
++    const uint32_t window = graph.hparams.is_swa(il) ? graph.hparams.n_swa : 0;
++    // Exclude the assistant's own absent row from a finite sliding window.
++    params[1] = int32_t(window - uint32_t(assistant && window > 1));
++    params[2] = assistant;
++    graph.cb(cur, "kqv_out", il);
++    if (wo) { cur = graph.build_lora_mm(wo, cur); }
++    if (wo_b) { cur = ggml_add(ctx, cur, wo_b); }
++    return cur;
++}
++
++} // namespace
++
++bool fyodor_tq_active(const llama_model & model) {
++    return fyodor_tq_current &&
++        (fyodor_tq_current->target == &model || model.arch == LLM_ARCH_GEMMA4_ASSISTANT);
++}
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 84e7e41ed..5f8c2a631 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -20,6 +20,9 @@ struct ggml_tensor;
+ struct llama_cparams;
+ struct llama_layer;
+ struct llama_model;
++#ifdef LLAMA_FYODOR_DECODE
++bool fyodor_tq_active(const llama_model & model);
++#endif
+ struct llama_prec_policy;
+ struct llama_hadamard;
+ 
+@@ -1133,6 +1136,9 @@ struct llm_graph_amax_src1 {
+ };
+ 
+ struct llm_graph_context {
++#ifdef LLAMA_FYODOR_DECODE
++    mutable ggml_tensor * fyodor_tq_positions = nullptr;
++#endif
+     const llama_model & model;
+ 
+     const llama_hparams & hparams;
+diff --git a/src/models/gemma4.cpp b/src/models/gemma4.cpp
+index 2725c33a1..990a0df76 100644
+--- a/src/models/gemma4.cpp
++++ b/src/models/gemma4.cpp
+@@ -225,6 +225,11 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
+     bool prune_shared = !needs_unmasked_nextn &&
+                         hparams.n_layer_kv_from_start > 0 && hparams.n_layer_kv_from_start < n_layer &&
+                         !cparams.embeddings;
++#ifdef LLAMA_FYODOR_DECODE
++    // Packed attention uses the original logical row positions, without the
++    // dense attention masks required by the optional pruning graph.
++    if (fyodor_tq_active(model)) { prune_shared = false; }
++#endif
+     for (int il = (int) hparams.n_layer_kv_from_start; prune_shared && il <= n_layer; ++il) {
+         prune_shared = !cparams.embeddings_layer_inp[il];
+     }
+diff --git a/src/fyodor-tq-cuda.cu b/src/fyodor-tq-cuda.cu
+new file mode 100644
+index 000000000..b5e94df1d
+--- /dev/null
++++ b/src/fyodor-tq-cuda.cu
+@@ -0,0 +1,408 @@
++// Fyodor CUDA TurboQuant. Each physical layer has one packed byte array.
++// K = MSE codes + QJL residual signs; V = MSE codes. The GGML caller passes
++// host tensors, the seeded orthogonal/sketch matrices and trained codebooks.
++// No full-context float KV or score tensor is allocated on either processor.
++#include <cuda_runtime.h>
++#include <cfloat>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <new>
++
++namespace {
++
++constexpr int tq_groups = 512;
++constexpr int tq_partials = 1024;
++constexpr int tq_threads = 128;
++
++struct tq_layout {
++    int d, heads, key_bytes, head_bytes;
++    double * rotation;
++    double * sketch;
++    double * key_book;
++    double * value_book;
++    unsigned char * data;
++};
++
++struct tq_state {
++    tq_layout layout;
++    int capacity, length, bits;
++};
++
++__device__ __forceinline__ double tq_sum(double x) {
++    #pragma unroll
++    for (int offset = 16; offset > 0; offset >>= 1) {
++        x += __shfl_down_sync(0xffffffffu, x, offset);
++    }
++    return x;
++}
++
++__device__ __forceinline__ float tq_norm(const unsigned char * p) {
++    // The CPU codec has no alignment padding, even for odd head widths.
++    const unsigned v = unsigned(p[0]) | unsigned(p[1]) << 8 | unsigned(p[2]) << 16 | unsigned(p[3]) << 24;
++    return __uint_as_float(v);
++}
++
++__device__ __forceinline__ void tq_store_norm(unsigned char * p, float x) {
++    const unsigned v = __float_as_uint(x);
++    #pragma unroll
++    for (int j = 0; j < 4; ++j) { p[j] = static_cast<unsigned char>(v >> (j * 8)); }
++}
++
++template<int Bits>
++__device__ __forceinline__ unsigned tq_cell(double x, const double * book) {
++    unsigned lo = 0, hi = (1u << Bits) - 1;
++    #pragma unroll
++    for (int j = 0; j < Bits; ++j) {
++        const unsigned mid = (lo + hi) >> 1;
++        if (x > (book[mid] + book[mid + 1]) * 0.5) { lo = mid + 1; }
++        else { hi = mid; }
++    }
++    return lo;
++}
++
++template<int Bits>
++__device__ __forceinline__ unsigned tq_get(const unsigned char * src, int i) {
++    const int bit = i * Bits;
++    const int shift = bit & 7;
++    unsigned v = src[bit >> 3];
++    if (shift + Bits > 8) { v |= unsigned(src[(bit >> 3) + 1]) << 8; }
++    return (v >> shift) & ((1u << Bits) - 1);
++}
++
++template<int Bits>
++__device__ void tq_pack(unsigned char * dst, const unsigned char * codes, int d) {
++    // Assign whole bytes to lanes. Overwriting a rejected draft suffix must
++    // clear old high bits as well as replace the selected code.
++    for (int byte = threadIdx.x; byte < (d * Bits + 7) / 8; byte += blockDim.x) {
++        const int start = byte * 8;
++        int i = start / Bits;
++        unsigned v = unsigned(codes[i]) >> (start - i * Bits);
++        for (++i; i < d && i * Bits < start + 8; ++i) {
++            v |= unsigned(codes[i]) << (i * Bits - start);
++        }
++        dst[byte] = static_cast<unsigned char>(v);
++    }
++}
++
++template<int Bits>
++__global__ void tq_encode(tq_layout c, const float * keys, const float * values,
++                          const int32_t * pos, int * error) {
++    // One block per (token, KV head). Only the current vectors and residual
++    // are expanded here, independent of the number of stored tokens.
++    const int tid = threadIdx.x, lane = tid & 31;
++    const int d = c.d, row = blockIdx.x / c.heads, h = blockIdx.x % c.heads;
++    const auto * k = keys + blockIdx.x * d;
++    const auto * v = values + blockIdx.x * d;
++    auto * key = c.data + (size_t(pos[row]) * c.heads + h) * c.head_bytes;
++    auto * val = key + c.key_bytes;
++    __shared__ unsigned char kc[512], vc[512], signs[512];
++    __shared__ double centroids[512], residual[512], norms[2];
++    if (tid < 2) {
++        const auto * x = tid ? v : k;
++        double n = 0.0;
++        for (int j = 0; j < d; ++j) { n += double(x[j]) * x[j]; }
++        norms[tid] = sqrt(n);
++        if (!(norms[tid] <= FLT_MAX)) { atomicExch(error, 1); }
++        tq_store_norm(tid ? val : key, float(norms[tid]));
++    }
++    __syncthreads();
++    for (int i = tid >> 5; i < d; i += blockDim.x >> 5) {
++        double a = 0.0, b = 0.0;
++        for (int j = lane; j < d; j += 32) {
++            const double r = c.rotation[i * d + j];
++            a += r * k[j];
++            b += r * v[j];
++        }
++        a = tq_sum(a);
++        b = tq_sum(b);
++        if (lane == 0) {
++            kc[i] = tq_cell<Bits-1>(norms[0] > 0 ? a / norms[0] : 0.0, c.key_book);
++            vc[i] = tq_cell<Bits>(norms[1] > 0 ? b / norms[1] : 0.0, c.value_book);
++            centroids[i] = c.key_book[kc[i]];
++        }
++    }
++    __syncthreads();
++    tq_pack<Bits-1>(key + 8, kc, d);
++    tq_pack<Bits>(val + 4, vc, d);
++    for (int j = tid; j < d; j += blockDim.x) {
++        double estimate = 0.0;
++        for (int i = 0; i < d; ++i) { estimate += c.rotation[i*d+j] * centroids[i]; }
++        // Correct the actual F32 norm stored on the wire, as in turboquant.c.
++        residual[j] = double(k[j]) - double(float(norms[0])) * estimate;
++    }
++    __syncthreads();
++    for (int i = tid >> 5; i < d; i += blockDim.x >> 5) {
++        double dot = 0.0;
++        for (int j = lane; j < d; j += 32) { dot += c.sketch[i*d+j] * residual[j]; }
++        dot = tq_sum(dot);
++        if (lane == 0) { signs[i] = (dot >= 0.0); }
++    }
++    if (tid == 0) {
++        double n = 0.0;
++        for (int j = 0; j < d; ++j) { n += residual[j] * residual[j]; }
++        n = sqrt(n);
++        if (!(n <= FLT_MAX)) { atomicExch(error, 1); }
++        tq_store_norm(key + 4, float(n));
++    }
++    __syncthreads();
++    tq_pack<1>(key + 8 + (d * (Bits - 1) + 7) / 8, signs, d);
++}
++
++__global__ void tq_project(tq_layout c, const float * q, double * rq, double * sq, int n, int * error) {
++    const int index = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
++    if (index >= n) { return; }
++    const int d = c.d, lane = threadIdx.x & 31;
++    const int row = (index % d) * d, base = index - index % d;
++    double a = 0.0, b = 0.0;
++    for (int j = lane; j < d; j += 32) {
++        a += c.rotation[row+j] * q[base+j];
++        b += c.sketch[row+j] * q[base+j];
++    }
++    a = tq_sum(a);
++    b = tq_sum(b);
++    if (lane == 0) {
++        if (!isfinite(a) || !isfinite(b)) { atomicExch(error, 1); }
++        rq[index] = a;
++        sq[index] = b;
++    }
++}
++
++// Each warp streams a strided partition of a single head's causal prefix.
++// Keep the softmax in the rotated basis. A bounded set of partials lets a
++// one-token decode use many warps even for GQA and long contexts.
++template<int Bits, int Items>
++__global__ void tq_attention(tq_layout c, const double * rq, const double * sq, const int32_t * positions,
++                             double * partial, int count, int parts, int q_heads, int window, float scale,
++                             int assistant, int * error) {
++    const int index = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
++    if (index >= count) { return; }
++    const int d = c.d, lane = threadIdx.x & 31;
++    const int group = index / parts, h = (group % q_heads) / (q_heads / c.heads);
++    const int end = positions[group / q_heads] - assistant;
++    const int first = window && end >= window ? end - window + 1 : 0;
++    double rotated[Items], sketch[Items], acc[Items] = {};
++    #pragma unroll
++    for (int i = 0; i < Items; ++i) {
++        const int j = lane + i*32;
++        rotated[i] = j < d ? rq[group*d+j] : 0.0;
++        sketch[i] = j < d ? sq[group*d+j] : 0.0;
++    }
++    double maximum = -DBL_MAX, den = 0.0;
++    for (int64_t t = int64_t(first) + index % parts; t <= end; t += parts) {
++        const auto * k = c.data + (size_t(t) * c.heads + h) * c.head_bytes;
++        const auto * signs = k + 8 + (d * (Bits - 1) + 7) / 8;
++        const auto * v = k + c.key_bytes;
++        double dot = 0.0, correction = 0.0;
++        #pragma unroll
++        for (int i = 0; i < Items; ++i) {
++            const int j = lane + i*32;
++            if (j < d) {
++                dot += rotated[i] * c.key_book[tq_get<Bits-1>(k + 8, j)];
++                correction += tq_get<1>(signs, j) ? sketch[i] : -sketch[i];
++            }
++        }
++        dot = tq_sum(dot);
++        correction = tq_sum(correction);
++        double old = 0.0, factor = 0.0;
++        if (lane == 0) {
++            const double score = (dot * tq_norm(k) + correction * tq_norm(k + 4) *
++                                  1.2533141373155002512 / d) * scale;
++            if (!isfinite(score)) { atomicExch(error, 1); }
++            const double next = fmax(maximum, score);
++            old = exp(maximum - next);
++            const double weight = exp(score - next);
++            den = den * old + weight;
++            maximum = next;
++            factor = weight * tq_norm(v);
++        }
++        old = __shfl_sync(0xffffffffu, old, 0);
++        factor = __shfl_sync(0xffffffffu, factor, 0);
++        #pragma unroll
++        for (int i = 0; i < Items; ++i) {
++            const int j = lane + i*32;
++            if (j < d) { acc[i] = acc[i] * old + factor * c.value_book[tq_get<Bits>(v + 4, j)]; }
++        }
++    }
++    auto * dst = partial + index * (d + 2);
++    #pragma unroll
++    for (int i = 0; i < Items; ++i) {
++        const int j = lane + i*32;
++        if (j < d) { dst[j] = acc[i]; }
++    }
++    if (lane == 0) { dst[d] = maximum; dst[d+1] = den; }
++}
++
++__global__ void tq_finish(tq_layout c, const double * partial, int parts, float * output, int * error) {
++    __shared__ double weights[tq_partials], acc[512], den;
++    const int d = c.d, tid = threadIdx.x;
++    const auto * p = partial + blockIdx.x * parts * (d + 2);
++    if (tid == 0) {
++        double maximum = -DBL_MAX;
++        for (int i = 0; i < parts; ++i) { maximum = fmax(maximum, p[i*(d+2)+d]); }
++        den = 0.0;
++        for (int i = 0; i < parts; ++i) {
++            weights[i] = exp(p[i*(d+2)+d] - maximum);
++            den += weights[i] * p[i*(d+2)+d+1];
++        }
++    }
++    __syncthreads();
++    for (int j = tid; j < d; j += blockDim.x) {
++        double sum = 0.0;
++        for (int i = 0; i < parts; ++i) { sum += weights[i] * p[i*(d+2)+j]; }
++        acc[j] = sum;
++    }
++    __syncthreads();
++    for (int j = tid; j < d; j += blockDim.x) {
++        double sum = 0.0;
++        for (int i = 0; i < d; ++i) { sum += c.rotation[i*d+j] * acc[i]; }
++        sum /= den;
++        if (!(fabs(sum) <= FLT_MAX)) { atomicExch(error, 1); }
++        output[blockIdx.x * d+j] = float(sum);
++    }
++}
++
++template<int Bits>
++static void tq_launch(tq_layout c, const double * rq, const double * sq, const int32_t * positions,
++                      double * partial, int groups, int parts, int q_heads, int window, float scale,
++                      int assistant, int * error) {
++    const int count = groups * parts;
++    const int grid = (count + tq_threads/32 - 1) / (tq_threads/32);
++#define FY_TQ_DISPATCH(N) tq_attention<Bits, N><<<grid, tq_threads>>>(c, rq, sq, positions, partial, \
++    count, parts, q_heads, window, scale, assistant, error)
++    if      (c.d <=  32) { FY_TQ_DISPATCH(1); }
++    else if (c.d <=  64) { FY_TQ_DISPATCH(2); }
++    else if (c.d <= 128) { FY_TQ_DISPATCH(4); }
++    else if (c.d <= 256) { FY_TQ_DISPATCH(8); }
++    else                 { FY_TQ_DISPATCH(16); }
++#undef FY_TQ_DISPATCH
++}
++
++struct tq_device {
++    int previous = 0;
++    bool ok = cudaGetDevice(&previous) == cudaSuccess &&
++              (previous == 0 || cudaSetDevice(0) == cudaSuccess);
++    ~tq_device() { if (ok && previous != 0) { cudaSetDevice(previous); } }
++};
++
++struct tq_workspace {
++    void * ptr = nullptr;
++    ~tq_workspace() { if (ptr) { cudaFree(ptr); } }
++};
++
++} // namespace
++
++extern "C" void * fyodor_tq_gpu_create(int width, int heads, int capacity, int bits,
++        const double * rotation, const double * sketch, const double * key_book, const double * value_book) {
++    if (width < 32 || width > 512 || heads < 1 || heads > tq_groups || capacity < 1 ||
++        (bits != 3 && bits != 4) || !rotation || !sketch || !key_book || !value_book) { return nullptr; }
++    tq_device device;
++    if (!device.ok) { return nullptr; }
++    const size_t matrix = size_t(width) * width, nk = size_t(1) << (bits - 1), nv = size_t(1) << bits;
++    const size_t prefix = (2*matrix + nk + nv) * sizeof(double);
++    tq_layout c{};
++    c.d = width;
++    c.heads = heads;
++    c.key_bytes = 8 + (width*(bits-1)+7)/8 + (width+7)/8;
++    c.head_bytes = c.key_bytes + 4 + (width*bits+7)/8;
++    const size_t token_bytes = size_t(heads) * c.head_bytes;
++    if (size_t(capacity) > (SIZE_MAX - prefix) / token_bytes) { return nullptr; }
++    void * storage = nullptr;
++    if (cudaMalloc(&storage, prefix + size_t(capacity) * token_bytes) != cudaSuccess) { return nullptr; }
++    c.rotation = static_cast<double *>(storage);
++    c.sketch = c.rotation + matrix;
++    c.key_book = c.sketch + matrix;
++    c.value_book = c.key_book + nk;
++    c.data = reinterpret_cast<unsigned char *>(c.value_book + nv);
++    if (cudaMemcpy(c.rotation, rotation, matrix*sizeof(double), cudaMemcpyHostToDevice) == cudaSuccess &&
++        cudaMemcpy(c.sketch, sketch, matrix*sizeof(double), cudaMemcpyHostToDevice) == cudaSuccess &&
++        cudaMemcpy(c.key_book, key_book, nk*sizeof(double), cudaMemcpyHostToDevice) == cudaSuccess &&
++        cudaMemcpy(c.value_book, value_book, nv*sizeof(double), cudaMemcpyHostToDevice) == cudaSuccess) {
++        auto * state = new (std::nothrow) tq_state{c, capacity, 0, bits};
++        if (state) { return state; }
++    }
++    cudaFree(storage);
++    return nullptr;
++}
++
++extern "C" void fyodor_tq_gpu_free(void * ptr) {
++    auto * state = static_cast<tq_state *>(ptr);
++    if (!state) { return; }
++    tq_device device;
++    if (device.ok) { cudaFree(state->layout.rotation); }
++    delete state;
++}
++
++extern "C" int fyodor_tq_gpu_run(void * ptr, const float * q, const float * k, const float * v,
++        const int32_t * positions, float * out, int q_heads, int rows, int window, float scale, int assistant) {
++    auto * state = static_cast<tq_state *>(ptr);
++    if (!state || !q || !out || !positions || rows < 1 || q_heads < 1 || q_heads > tq_groups ||
++        q_heads % state->layout.heads || window < 0 || !std::isfinite(scale) ||
++        (assistant != 0 && assistant != 1) || (assistant && k) || bool(k) != bool(v)) { return -1; }
++    // The target appends or overwrites a contiguous suffix. MTP and shared
++    // layers only read committed positions. No stale row above that bound can
++    // affect a query following speculative rollback.
++    for (int row = 0; row < rows; ++row) {
++        const int pos = positions[row];
++        if (pos < assistant || pos - assistant >= state->capacity ||
++            (k ? (row ? pos - 1 != positions[row-1] : pos > state->length) :
++                 pos - assistant >= state->length)) { return -1; }
++    }
++    tq_device device;
++    if (!device.ok) { return -1; }
++    const auto c = state->layout;
++    const int tile = rows < tq_groups/q_heads ? rows : tq_groups/q_heads;
++    const int q_stride = q_heads * c.d, kv_stride = c.heads * c.d;
++    const int max_q = tile * q_stride, max_kv = k ? tile * kv_stride : 0;
++    // A tile has at most 512 query heads in total and at most 1024 partial
++    // softmax vectors. All scratch together stays below 16 MiB at d=512.
++    const size_t bytes = sizeof(double) * (2*max_q + tq_partials*(c.d+2)) +
++                         sizeof(float) * (max_q + 2*max_kv) + sizeof(int32_t) * tile + sizeof(int);
++    tq_workspace work;
++    if (cudaMalloc(&work.ptr, bytes) != cudaSuccess) { return -1; }
++    auto * rq = static_cast<double *>(work.ptr);
++    auto * sq = rq + max_q;
++    auto * partial = sq + max_q;
++    auto * query = reinterpret_cast<float *>(partial + tq_partials*(c.d+2));
++    auto * keys = query + max_q;
++    auto * values = keys + max_kv;
++    auto * pos = reinterpret_cast<int32_t *>(values + max_kv);
++    auto * error = reinterpret_cast<int *>(pos + tile);
++    if (cudaMemset(error, 0, sizeof(int)) != cudaSuccess) { return -1; }
++    for (int start = 0; start < rows; ) {
++        const int n = rows - start < tile ? rows - start : tile;
++        const int groups = n * q_heads;
++        const size_t q_bytes = n * q_stride * sizeof(float), kv_bytes = n * kv_stride * sizeof(float);
++        if (cudaMemcpy(pos, positions + start, n*sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess ||
++            cudaMemcpy(query, q + size_t(start)*q_stride, q_bytes, cudaMemcpyHostToDevice) != cudaSuccess) { return -1; }
++        if (k) {
++            if (cudaMemcpy(keys, k + size_t(start)*kv_stride, kv_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
++                cudaMemcpy(values, v + size_t(start)*kv_stride, kv_bytes, cudaMemcpyHostToDevice) != cudaSuccess) { return -1; }
++            if (state->bits == 3) { tq_encode<3><<<n*c.heads, 256>>>(c, keys, values, pos, error); }
++            else                  { tq_encode<4><<<n*c.heads, 256>>>(c, keys, values, pos, error); }
++            if (cudaGetLastError() != cudaSuccess) { return -1; }
++        }
++        const int grid = (groups*c.d + tq_threads/32 - 1) / (tq_threads/32);
++        tq_project<<<grid, tq_threads>>>(c, query, rq, sq, groups*c.d, error);
++        if (cudaGetLastError() != cudaSuccess) { return -1; }
++        int longest = 0;
++        for (int r = start; r < start+n; ++r) {
++            const int end = positions[r] - assistant;
++            if (longest < end) { longest = end; }
++        }
++        if (window && longest >= window) { longest = window - 1; }
++        const int desired = longest/64 + 1;
++        const int parts = desired < tq_partials/groups ? desired : tq_partials/groups;
++        if (state->bits == 3) { tq_launch<3>(c, rq, sq, pos, partial, groups, parts, q_heads, window, scale, assistant, error); }
++        else                  { tq_launch<4>(c, rq, sq, pos, partial, groups, parts, q_heads, window, scale, assistant, error); }
++        if (cudaGetLastError() != cudaSuccess) { return -1; }
++        tq_finish<<<groups, 256>>>(c, partial, parts, query, error);
++        if (cudaGetLastError() != cudaSuccess ||
++            cudaMemcpy(out + size_t(start)*q_stride, query, q_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) { return -1; }
++        start += n;
++    }
++    int invalid = 0;
++    if (cudaMemcpy(&invalid, error, sizeof(invalid), cudaMemcpyDeviceToHost) != cudaSuccess || invalid) { return -1; }
++    if (k) { state->length = positions[rows-1] + 1; }
++    return 0;
 +}

@@ -64,6 +64,18 @@ size_t nya_turboquant_required_bytes(size_t width,size_t heads,size_t capacity,u
     if (token>SIZE_MAX-overhead || capacity>(SIZE_MAX-overhead-token)/token) return 0;
     return overhead+token+capacity*token;
 }
+size_t nya_turboquant_device_bytes(size_t width,size_t heads,size_t capacity,unsigned bits)
+{
+    size_t bytes=nya_turboquant_required_bytes(width,heads,capacity,bits);
+    if (!bytes) return 0;
+    size_t token=heads*(12+(width*(bits-1)+7)/8+(width+7)/8+(width*bits+7)/8);
+    return bytes-sizeof(nya_turboquant_cache)-token+sizeof(double)*((1u<<(bits-1))+(1u<<bits));
+}
+nya_turboquant_tables nya_turboquant_parameters(const nya_turboquant_cache *c)
+{
+    if (!c) return (nya_turboquant_tables){0};
+    return (nya_turboquant_tables){c->rotation,c->sketch,c->key_book,c->value_book};
+}
 nya_turboquant_cache *nya_turboquant_create(size_t width,size_t heads,size_t capacity,unsigned bits,uint64_t seed)
 {
     size_t bytes=nya_turboquant_required_bytes(width,heads,capacity,bits);

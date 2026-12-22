@@ -65,6 +65,7 @@ namespace FyodorSetup
         const string Marker = ".fyodor-install.manifest";
         const string Legacy = "0.3.0";
         static readonly string Previous = BuildInfo.Previous;
+        static readonly bool BeforeTaffy = new Version(Previous) < new Version("0.4.2");
         const string Current = BuildInfo.Release;
         const string Desktop = "fyodor-desktop.exe";
         const string FontNotice = "backend/font-licenses.txt";
@@ -72,6 +73,7 @@ namespace FyodorSetup
         const string Database = "workspace.db";
         static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
         static readonly string App = Path.Combine(Root, "Fyodor \u96ea " + Previous);
+        static readonly string CudaApp = Path.Combine(Root, "CUDA package " + Previous);
         static int reports;
 
         static void Check(bool condition, string message)
@@ -120,7 +122,7 @@ namespace FyodorSetup
             }
             else
             {
-                if (version == Previous && Previous != "0.4.2")
+                if (version == Previous && BeforeTaffy)
                     Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong v2 manifest");
                 else if (cuda.Length != 0)
                     Check(lines.Length == 32 && lines[0] == "Fyodor installation v4", "Wrong v4 manifest");
@@ -160,7 +162,7 @@ namespace FyodorSetup
             Write(Root, Database, "outside the application");
             Package.Install(App, Progress);
             Check(SourceBuild.Calls == 0, "Prebuilt setup ran the compiler");
-            if (Previous != "0.4.2")
+            if (BeforeTaffy)
             {
                 // Reconstruct the actual previous manifest without Taffy.
                 string manifest = Path.Combine(App, Marker);
@@ -175,6 +177,14 @@ namespace FyodorSetup
             }
             VerifyPackage(App, Previous);
             Check(reports > 0, "Install did not report progress");
+            if (Previous == "0.4.3")
+            {
+                // The 0.4.3 prebuilt package was CPU-only, but local builds could add CUDA.
+                SourceBuild.Cuda = "13";
+                Package.Install(CudaApp, Progress, null, 1);
+                VerifyPackage(CudaApp, Previous, "native:", "13");
+                Write(CudaApp, Database, "private data");
+            }
             Write(App, Database, "private database");
             Write(App, Extra, "unlisted companion file");
 
@@ -253,9 +263,16 @@ namespace FyodorSetup
 
         static void PrebuiltCuda()
         {
-            string dir = Path.Combine(Root, "CUDA package");
+            string fresh = Path.Combine(Root, "Fresh CUDA package");
+            Package.Install(fresh, Progress);
+            VerifyPackage(fresh, Current, "", "13");
+            Package.Uninstall(fresh, Progress);
+
+            string dir = CudaApp;
+            VerifyPackage(dir, Previous, "native:", "13");
             Package.Install(dir, Progress);
             VerifyPackage(dir, Current, "", "13");
+            Verify(dir, Database, "private data");
             string runtime = SourceBuild.PluginFiles("13").Last();
             File.Delete(Path.Combine(dir, runtime));
             Check(Package.IsInstalled(dir), "Cannot repair missing CUDA libraries");
@@ -266,7 +283,6 @@ namespace FyodorSetup
             VerifyPackage(dir, Current, "native:");
             Package.Install(dir, Progress);
             VerifyPackage(dir, Current, "", "13");
-            Write(dir, Database, "private data");
             Write(dir, runtime, "custom runtime");
             Package.Uninstall(dir, Progress);
             Verify(dir, runtime, "custom runtime");

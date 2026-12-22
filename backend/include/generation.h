@@ -108,6 +108,8 @@ typedef struct nya_generation_metrics {
     uint64_t gpu_ffn_calls;
     /* Set when the requested engine delegated execution to another provider. */
     const char *requested_engine, *fallback_reason;
+    const char *draft_mode;
+    uint64_t draft_kv_bytes, draft_device_kv_bytes, draft_device_weights_bytes;
     uint32_t taffy_threads, taffy_batch;
 } nya_generation_metrics;
 

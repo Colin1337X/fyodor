@@ -6,7 +6,9 @@ A desktop AI workspace with an independent native model backend.
 
 The [Linux and macOS source installers](scripts/source-install/README.md) check your CPU and compile Fyodor locally. Choose the full desktop or just the command-line tools. Use `--check` to preview the build settings.
 
-**Taffy** is Fyodor’s bundled llama.cpp engine. The Windows and Linux source installers check the NVIDIA GPU and CUDA toolkit and build a CUDA split module alongside the CPU engine when supported. Select Taffy in Models or run `fyodor chat --engine taffy --device cuda --model model.gguf --prompt "Hello"` for split inference. Use `--device cpu` for CPU inference. Taffy supports [sampling, KV precision and feed-forward layer placement](docs/INFERENCE.md). Fyodor identifies requests that need nya for draft decoding, MTP or TurboQuant. The native engine remains the desktop default and the previous `llama-fyodor` name still works. See [Taffy builds](integration/llama/README.md) for requirements and diagnostics.
+**Taffy** is Fyodor’s bundled llama.cpp engine. Select it in **Models** to combine a 3-bit or 4-bit TurboQuant cache with a compatible draft model or a matching Gemma 4 MTP assistant. Taffy supports CPU and CUDA split execution. [Inference settings](docs/INFERENCE.md#configuring-taffy) explain how to combine these features and check which engine ran. The native nya engine remains the desktop default. The previous `llama-fyodor` name still works.
+
+The Windows and Linux source installers check the NVIDIA GPU and CUDA toolkit and build a CUDA split module alongside the CPU engine when supported. For split inference, run `fyodor chat --engine taffy --device cuda --model model.gguf --prompt "Hello"`. Use `--device cpu` for CPU inference. See [Taffy builds](integration/llama/README.md) for requirements and diagnostics.
 
 Open **Settings → Updates → Check for updates** to find the latest desktop release. Fyodor checks GitHub on request, selects the package for this installation and verifies the download before showing its location. [Update instructions](docs/UPDATES.md) cover regular, portable and source installations.
 

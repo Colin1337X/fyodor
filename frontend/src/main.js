@@ -2,7 +2,7 @@ import"./styles.css";
 import './typography.css';
 import './inference.css';
 import {tavernWorkspace} from './tavern.js';
-import {inferenceFields, localGenerationOptions, planOptions, runEncoder, candidates, taffyRoute} from './inference.js';
+import {inferenceFields, localGenerationOptions, planOptions, runEncoder, candidates, taffyRoute, taffyHint, draftToMove} from './inference.js';
 import logoUrl from '../app-icon.svg?url';
 import './clay.css';
 import './execution.css';
@@ -152,15 +152,19 @@ function syncHeader(){
     !s.health?'disconnected':s.engine==='nya'?'nya · C runtime':'Taffy';
   document.querySelector(".stage>header .load-model").hidden=s.provider.type!=="local"||s.view==='workspace'||s.view==='models';
   document.querySelectorAll('.rail [data-view]').forEach(n=>n.setAttribute('aria-current',n.dataset.view===s.view?'page':'false'));
+  syncFooterStats(endpointView);
+  document.querySelector('#global-model').disabled=s.busy||s.actionBusy;
+  document.querySelectorAll('.stage>header .load-model').forEach(n=>n.disabled=s.actionBusy||s.busy);
+  history();
+}
+function syncFooterStats(endpointView) {
   const activeRuntime=s.runtime?.models?.find(m=>m.model_id===s.selected);
-  const activeDevice=activeRuntime?.compute==='cpu' && s.engine==='taffy' && s.taffy.splitActive && !taffyRoute(s)
+  const split=s.taffy.splitActive || (s.taffy.controls && s.taffy.split && Number(s.params.gpu_ffn_layers)>0);
+  const activeDevice=activeRuntime?.compute==='cpu' && s.engine==='taffy' && split && !taffyRoute(s)
     ?'CPU + CUDA':activeRuntime?.compute?.toUpperCase()||'no active compute';
   const activity=s.busy?' · generating':s.actionBusy?' · loading':s.trainStatus.running?' · training':'';
   document.querySelector('#footer-stat').textContent=endpointView ? (s.provider.model?'Endpoint model selected':'Choose a model in Settings')+activity :
     `${s.models.length} ${s.models.length===1?'model':'models'} · ${activeDevice}${activity}`;
-  document.querySelector('#global-model').disabled=s.busy||s.actionBusy;
-  document.querySelectorAll('.stage>header .load-model').forEach(n=>n.disabled=s.actionBusy||s.busy);
-  history();
 }
 function render(){
   syncHeader();({workspace,resources:()=>resourceWorkspace(viewRoot),writing:()=>resourceWorkspace(viewRoot,'writing',s.selected),explore:()=>exploreWorkspace(viewRoot),datasets:()=>datasetWorkspace(viewRoot,prepareDatasetTraining,()=>s.chats,contextIdentity),evaluations:()=>evaluationWorkspace(viewRoot,s.selected),agents:()=>agentWorkspace(viewRoot,()=>s.provider),workflows:()=>workflowWorkspace(viewRoot,()=>s.provider,s.selected),context:()=>contextWorkspace(viewRoot,s.selected),models:()=>{viewRoot.innerHTML=workspaceMarkup(s,true)},benchmark:()=>benchmarkView(viewRoot,s,ui.benchmarks,backend,render,download),chat:chatView,tavern:tavernView,playground,training:trainingView,logs:logsView,api:()=>viewRoot.innerHTML=apiMarkup(s)}[s.view]||workspace)();save();paintRanges();
@@ -362,9 +366,16 @@ function paintRanges(){
   const hint=viewRoot.querySelector('[data-taffy-route]');
   if(hint){
     const route=taffyRoute(s);
-    hint.textContent=route;
-    hint.hidden=!route;
+    hint.textContent=taffyHint(s,route);
+    hint.hidden=!hint.textContent;
     viewRoot.querySelectorAll('[data-taffy-direct]').forEach(label=>label.hidden=!!route);
+    syncFooterStats(false);
+  }
+  const move=viewRoot.querySelector('[data-draft-cpu]');
+  if(move){
+    const draft=draftToMove(s);
+    move.hidden=!draft;
+    move.dataset.id=draft??'';
   }
   document.querySelectorAll('input[type="range"]').forEach(n=>{n.style.setProperty("--pct",(n.value-n.min)/(n.max-n.min)*100+"%")})}
 // Runtime data is read from the engine, including compiled capabilities and

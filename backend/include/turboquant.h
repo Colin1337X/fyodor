@@ -13,6 +13,14 @@ extern "C" {
  * Buffers must not alias. All functions return -1 on invalid input/failure.
  * This CPU reference does not select a GPU provider or change model defaults. */
 typedef struct nya_turboquant_cache nya_turboquant_cache;
+/* Exact device storage for the packed rows, two transforms and centroids.
+ * The CUDA bridge copies these borrowed parameters once, then frees the
+ * reference cache. No per-token CPU copy is retained. */
+size_t nya_turboquant_device_bytes(size_t width, size_t kv_heads, size_t capacity, unsigned bits);
+typedef struct nya_turboquant_tables {
+    const double *rotation, *sketch, *key_book, *value_book;
+} nya_turboquant_tables;
+nya_turboquant_tables nya_turboquant_parameters(const nya_turboquant_cache *cache);
 size_t nya_turboquant_required_bytes(size_t width, size_t kv_heads, size_t capacity, unsigned bits);
 nya_turboquant_cache *nya_turboquant_create(size_t width, size_t kv_heads,
     size_t capacity, unsigned bits, uint64_t seed);

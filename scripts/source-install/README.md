@@ -34,14 +34,14 @@ In Terminal, open the download directory and run the block for your system. Comp
 **Linux**
 
 ```sh
-installer=./Fyodor-0.4.3-linux-source-installer.sh
+installer=./Fyodor-0.4.4-linux-source-installer.sh
 sha256sum "$installer"
 ```
 
 **macOS**
 
 ```sh
-shasum -a 256 Fyodor-0.4.3-macos-source-installer.zip
+shasum -a 256 Fyodor-0.4.4-macos-source-installer.zip
 ```
 
 Extract the ZIP in Finder, open Terminal in the folder containing `Install Fyodor.command`, and set the installer path.

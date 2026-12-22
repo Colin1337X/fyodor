@@ -283,6 +283,11 @@ int nya_llm_generate(
     size_t error_capacity
 );
 
+/* Validate token IDs, hidden width and shared KV geometry for both engines.
+   Optional sources points to space for 256 layer indices. */
+int nya_llm_validate_draft(const nya_llm_context *target, const nya_llm_context *draft,
+    uint32_t *sources, char *error, size_t error_capacity);
+
 /* Exact rejection sampling uses the target distribution to verify a compatible
    draft. Passing NULL keeps the ordinary autoregressive path. */
 int nya_llm_generate_draft(const nya_llm_context *context, const nya_llm_context *draft,

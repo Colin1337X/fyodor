@@ -449,11 +449,13 @@ Required fields are `model_id` and `prompt`. Defaults are `max_tokens = min(128,
 
 `stop_reason` is `length`, `eos`, `context`, or `stop`. Generated tokens include accepted EOS and tokens forming a stop string. The text omits both. The prompt must leave space in the model context. Requests own a fresh KV cache. Output bounds reserve worst-case JSON escaping overhead. Invalid or incomplete final UTF-8 produces a generation error. Native responses also include the [execution metrics described below](#native-streaming-and-cancellation).
 
-Use `kv_type` to select `f32`, `f16`, `q8_0`, `q4_0`, `turboquant3` or `turboquant4` for a call. Compressed caches require an unpaged CPU target. Set `gpu_ffn_layers` to offload the last N dense feed-forward blocks during decoding to CUDA. Zero disables the split. Omitted fields inherit the runtime settings. See [deployment examples and limitations](../docs/INFERENCE.md).
+Use `kv_type` to select `f32`, `f16`, `q8_0`, `q4_0`, `turboquant3` or `turboquant4` for a call. Compressed caches on nya require an unpaged CPU target. Set `gpu_ffn_layers` to offload the last N dense feed-forward blocks during decoding to CUDA. Zero disables additional FFN offload and preserves any Taffy attention split. Omitted fields inherit the runtime settings. See [deployment examples and limitations](../docs/INFERENCE.md).
 
 To use a draft, load it and add `"draft_model_id":2,"speculative_tokens":4` to the request. The window is 1–32; omitting it selects four. Ordinary drafts require matching tokenizer IDs and normalization. MTP assistants additionally require a target with compatible hidden width and local/global KV layouts. Both mappings remain pinned for the call.
 
-Sampling verifies proposals against the target after applying temperature/top-k/top-p. Rejected suffixes are rolled back, and replacements use the positive residual distribution. EOS is honored only after target acceptance. `draft_tokens` counts proposals, `accepted_draft_tokens` counts accepted proposals, and `target_steps` counts evaluated target positions, including prefill. See [optional batching](#experimental-standalone-speculative-batching) for supported paths. Independent draft randomness is separate from target randomness, so sampled strings can differ from a non-speculative run while preserving the target distribution.
+With nya, sampling verifies proposals against the target after applying temperature/top-k/top-p. Rejected suffixes are rolled back, and replacements use the positive residual distribution. EOS is honored only after target acceptance. Independent draft randomness is separate from target randomness, so sampled strings can differ from a non-speculative run while preserving the target distribution. Set presence and frequency penalties to zero for nya speculation. See [optional batching](#experimental-standalone-speculative-batching) for supported paths.
+
+[Taffy](#taffy-inference-engine) proposes greedy continuations and verifies them using the target sampler, including presence and frequency penalties. Both engines report `draft_tokens` for proposals, `accepted_draft_tokens` for accepted proposals and `target_steps` for evaluated target positions, including prefill.
 
 ### Native streaming and cancellation
 
@@ -484,7 +486,24 @@ Taffy uses the CPU by default. In the desktop app, open **Models** and check **U
 
 For a supported dense GGUF, use `--device cuda` for terminal chat. This keeps feed-forward projections on the host and moves attention to the GPU unless a split is already configured. For server or desktop use, set `FYODOR_SPLIT=host-ffn` before launch for that placement, or set it to a positive number of final transformer layers to offload. An explicitly requested split fails visibly if CUDA is unavailable. Use `--device cpu` to override the environment for a single chat. The split requires the default CPU page setting and a CUDA-enabled Fyodor build.
 
-Bundled Taffy uses Fyodor’s sampler, token IDs, stop handling and output decoding. The CLI defaults to four threads, greedy sampling and FP16 KV. Adjust `taffy_threads`, `taffy_batch`, `kv_type`, `gpu_ffn_layers` and sampling settings per request. See [the inference guide](../docs/INFERENCE.md) for examples. Taffy requires a supported GGUF. API generation stops at the model context limit. Terminal chat checks that the entire requested reply can fit before generating. Fyodor routes draft/MTP decoding, TurboQuant and non-CPU model loads through nya. Taffy opens a read-only mapping per request, disables optional weight repacking and frees that mapping and context when generation finishes. Reopening adds setup cost. The module stays loaded until the server joins its workers. Set `FYODOR_LLAMA_PAGE_SIZE` to `16`, `32` or `64` to require the CPU page-table path during decode. A missing dispatch fails that request.
+Bundled Taffy uses Fyodor’s sampler, token IDs, stop handling and output decoding. The CLI defaults to four threads, greedy sampling and FP16 KV. Adjust `taffy_threads`, `taffy_batch`, `kv_type`, `gpu_ffn_layers` and sampling settings per request. See [the inference guide](../docs/INFERENCE.md#configuring-taffy) for examples.
+
+Check the feature flags in `GET /api/v1/capabilities` before selecting a direct Taffy path. The host accounts for the loaded module and launch settings. The request must also meet the model and placement requirements.
+
+| Flag | Direct execution requirements |
+| --- | --- |
+| `taffy_draft` | Use a tokenizer-compatible text model as `draft_model_id`. Its independent CPU cache follows the target format, except that a TurboQuant target uses an FP16 draft cache. |
+| `taffy_mtp` | Use the matching `gemma4-assistant` model as `draft_model_id`. It reads the target’s hidden state and shares the final sliding and global KV layers. It follows the attention device. |
+| `taffy_turboquant` | Use `kv_type` of `turboquant3` or `turboquant4`. Key and value heads must have the same width, from 32 to 512. |
+| `taffy_turboquant_cuda` | Also required for TurboQuant with a CUDA split or positive `gpu_ffn_layers`. Both `host-ffn` and numeric splits keep the entire packed target cache on CUDA. FFN-only offload keeps it on CPU. |
+
+Load both target and draft with CPU as their base provider. You can combine either draft mode with TurboQuant. A numeric split already places FFN layers, so leave `gpu_ffn_layers` at `0` with that split. For speculation, include `draft_model_id` and optionally `speculative_tokens` in the plan and generation requests. The direct plan reports `draft_mode`, `draft_weights_bytes` and `draft_kv_bytes`. Shared MTP layers do not need a separate draft cache. Check `metrics.engine`, `metrics.draft_mode`, `metrics.kv_type` and `metrics.verification_batches` after generation. A short reply may finish before verification starts.
+
+Leave `FYODOR_LLAMA_PAGE_SIZE` unset or set it to `0` for direct speculation and TurboQuant. Values of `16`, `32` or `64` require the single-model FP16 CPU page-table path. A missing dispatch fails that request.
+
+A compatible older module can lack some features. Unsupported features, non-CPU base providers or projected media tokens can route a request to nya. The plan and generation metrics then include `requested_engine` set to `taffy`, `engine` set to `nya` and a `fallback_reason`. Omit `taffy_threads` and `taffy_batch` for delegated runs. A request that violates nya’s own limits fails.
+
+Taffy requires a supported GGUF. API generation stops at the model context limit. Terminal chat checks that the entire requested reply can fit before generating. Taffy opens a read-only mapping per request, disables optional weight repacking and frees that mapping and context when generation finishes. Reopening adds setup cost. The module stays loaded until the server joins its workers.
 
 For a custom build, compile the patched fork as a shared library with `-DLLAMA_FYODOR_DECODE=/absolute/path/to/fyodor/backend/decode`. Keep any ggml dependencies beside it. Before launching Fyodor, set `FYODOR_TAFFY_LIBRARY` to the absolute path of the trusted library. It takes precedence over the legacy `FYODOR_LLAMA_LIBRARY` variable. A bad override disables Taffy and leaves native generation available. HTTP clients cannot select a library path.
 
@@ -536,7 +555,7 @@ Existing unprefixed native routes remain available. `/v1/chat/completions`, `/v1
 
 ### Supported compatibility subset
 
-OpenAI Chat accepts `model`, `messages`, `max_tokens` **or** `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `presence_penalty`, `frequency_penalty`, `stream`, `stream_options.include_usage`, `stop` and `n:1`. Completions accepts a single string `prompt` and uses `max_tokens`. Both accept the Fyodor extensions `kv_type`, `gpu_ffn_layers`, `draft_model_id` and `speculative_tokens`. Both support server-sent events with a final `[DONE]` marker, an optional usage event and up to four stop strings of 1–128 UTF-8 bytes. See the [SillyTavern setup guide](../docs/sillytavern.md).
+OpenAI Chat accepts `model`, `messages`, `max_tokens` **or** `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `presence_penalty`, `frequency_penalty`, `stream`, `stream_options.include_usage`, `stop` and `n:1`. Completions accepts a single string `prompt` and uses `max_tokens`. Both accept the Fyodor extensions `engine`, `kv_type`, `gpu_ffn_layers`, `draft_model_id`, `speculative_tokens`, `taffy_threads` and `taffy_batch`. Set `engine` to `taffy` to request Taffy. Both support server-sent events with a final `[DONE]` marker, an optional usage event and up to four stop strings of 1–128 UTF-8 bytes. See the [SillyTavern setup guide](../docs/sillytavern.md).
 
 Anthropic Messages accepts `model`, `messages`, required `max_tokens`, optional `system`, `temperature`, `top_p`, `top_k`, and `stream:false`. Send `anthropic-version: 2023-06-01`. Anthropic authentication accepts the local token in either `x-api-key` or `Authorization`. When both are present, both must match.
 

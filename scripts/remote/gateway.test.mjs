@@ -42,11 +42,16 @@ test('only inference routes with plain text bodies pass', () => {
 
 test('Taffy and legacy availability remain public while local diagnostics remain private', () => {
   const flags = { taffy: true, taffy_controls: true, taffy_options: true, taffy_split: true, taffy_split_active: false,
+    taffy_mtp: true, taffy_draft: true, taffy_turboquant: true, taffy_turboquant_cuda: true,
     llama_fyodor: true, llama_fyodor_split: true, llama_fyodor_split_active: false }
   assert.deepEqual(sanitize({ ...flags, taffy_error: 'private diagnostic',
     llama_fyodor_error: 'private diagnostic', taffy_library: 'local file' }, []), flags)
   const metrics = { engine: 'nya', requested_engine: 'taffy', fallback_reason: 'draft' }
   assert.deepEqual(sanitize({ metrics }, []), { metrics })
+  const direct = { engine: 'taffy', draft_mode: 'mtp', draft_weights_bytes: 2048, draft_kv_bytes: 0,
+    draft_device_kv_bytes: 0, draft_device_weights_bytes: 1024, verification_batches: 2,
+    draft_tokens: 5, accepted_draft_tokens: 4, kv_type: 'turboquant3' }
+  assert.deepEqual(sanitize({ metrics: { ...direct, draft_path: 'private path' } }, []), { metrics: direct })
 })
 
 test('generation settings are typed, bounded and confined to generation', () => {

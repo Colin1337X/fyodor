@@ -10,8 +10,8 @@ Choose a file from [GitHub Releases](https://github.com/Colin1337X/fyodor/releas
 | Apple silicon Mac | `macos-arm64.dmg` |
 | Intel Mac | `macos-x64.dmg` |
 | Command line and terminal UI | The matching `-tools.tar.gz` for your OS and CPU |
-| Build locally on Linux, x86_64 or aarch64 | `Fyodor-0.4.3-linux-source-installer.sh` |
-| Build locally on macOS, Intel or Apple silicon | `Fyodor-0.4.3-macos-source-installer.zip` |
+| Build locally on Linux, x86_64 or aarch64 | `Fyodor-0.4.4-linux-source-installer.sh` |
+| Build locally on macOS, Intel or Apple silicon | `Fyodor-0.4.4-macos-source-installer.zip` |
 
 The [source installer guide](../source-install/README.md) covers build dependencies, hardware detection, tools-only installs and restoring a previous version. Each source installer compiles on the destination computer. Linux users with a compatible NVIDIA driver and CUDA toolkit can run the source installer with `--check --gpu cuda` to preview GPU support. Install with `--gpu cuda` to require it.
 
@@ -21,7 +21,7 @@ In **Models**, select a KV cache format and optionally pair a compatible draft o
 
 ## Linux
 
-On Ubuntu, install the downloaded Debian package with `sudo apt install ./Fyodor-0.4.3-linux-x64.deb`, substituting your filename. Open Fyodor from the applications menu or run `fyodor-desktop`.
+On Ubuntu, install the downloaded Debian package with `sudo apt install ./Fyodor-0.4.4-linux-x64.deb`, substituting your filename. Open Fyodor from the applications menu or run `fyodor-desktop`.
 
 For a local install without a package manager, extract the desktop tarball and run `./bin/fyodor-desktop` inside the extracted folder. Keep `bin` and `lib` together. The archive uses the host GTK 3 and WebKitGTK 4.1 libraries. The binaries are built on Ubuntu 24.04 and may require newer libraries than older distributions provide.
 

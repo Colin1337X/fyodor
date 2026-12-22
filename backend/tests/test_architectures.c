@@ -666,8 +666,8 @@ int main(int argc, char **argv)
         memset(assistant->tokenizer.stop_tokens, 0, 8);
         request.prompt = "a"; request.max_tokens = 12; request.max_output_bytes = 2048; request.top_p = 1.0f;
         if (nya_llm_generate(target, &request, &expected, error, sizeof(error)) != 0) return 1;
-        /* Taffy delegates verification before emitting any target tokens. A
-           module without a run callback catches accidental direct decoding. */
+        /* A legacy Taffy module without MTP delegates before emitting tokens.
+           The missing run callback catches accidental direct decoding. */
         fy_companion_api module = {0};
         nya_companion engine = {0};
         engine.api = &module;

@@ -28,7 +28,7 @@ try {
   };
   if (expected !== '1') env.CUDA_VISIBLE_DEVICES = '-1';
   // A configured development fork must never mask a missing bundled library.
-  for (const key of ['FYODOR_TAFFY_LIBRARY','FYODOR_LLAMA_LIBRARY','FYODOR_SPLIT','FYODOR_TAFFY_PREFER_CUDA']) delete env[key];
+  for (const key of ['FYODOR_TAFFY_LIBRARY','FYODOR_LLAMA_LIBRARY','FYODOR_SPLIT','FYODOR_TAFFY_PREFER_CUDA','FYODOR_LLAMA_PAGE_SIZE']) delete env[key];
   const training = JSON.parse(execFileSync(trainer, ['--capabilities'], {
     // A real GPU probe also compiles the native training kernels with NVRTC.
     cwd, env, encoding: 'utf8', windowsHide: true, timeout: expected === '1' ? 180_000 : 30_000,
@@ -55,7 +55,12 @@ try {
     assert.equal(capabilities.taffy, true, capabilities.taffy_error || 'Missing bundled Taffy engine');
     assert.equal(capabilities.taffy_controls, true, 'Missing shared Taffy controls');
     assert.equal(capabilities.taffy_options, true, 'Taffy module lacks extended runtime options');
-    if (expected === '1') assert.equal(capabilities.taffy_split, true, 'Taffy CUDA split unavailable');
+    for (const feature of ['taffy_mtp', 'taffy_draft', 'taffy_turboquant'])
+      assert.equal(capabilities[feature], true, `Bundled Taffy module lacks ${feature}`);
+    if (expected === '1') {
+      assert.equal(capabilities.taffy_split, true, 'Taffy CUDA split unavailable');
+      assert.equal(capabilities.taffy_turboquant_cuda, true, 'Taffy CUDA TurboQuant unavailable');
+    }
     const encoder = await json(server.request('/api/v1/embedding', { origin }));
     assert.equal(encoder.ok, true);
     assert.equal(encoder.model, null, 'A fresh release must start with an empty encoder slot');

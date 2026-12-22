@@ -12,18 +12,49 @@ For example, to use two CPU threads, a prompt batch of 128 and an 8-bit cache, r
 fyodor chat --engine taffy --device cpu --model model.gguf --prompt "Hello" --threads 2 --batch 128 --kv-type q8_0
 ```
 
-Taffy supports `f16` (default), `f32`, `q8_0` and `q4_0` for both keys and values. The quantized formats require flash attention and head widths divisible by 32. Their reported cache footprint includes any per-layer rotation matrices. The pinned upstream engine stores `f32` caches in full precision and casts them to FP16 for flash attention. Fyodor’s optional paged attention adapter requires CPU execution and `f16`.
+Taffy defaults to `f16` for keys and values. The `q8_0` and `q4_0` formats require flash attention and head widths divisible by 32. Their reported cache footprint includes any per-layer rotation matrices. The pinned upstream engine stores `f32` caches in full precision and casts them to FP16 for flash attention. Fyodor’s optional paged attention adapter requires CPU execution, `f16` and a single model.
 
 For `POST /api/v1/generate`, set `engine` to `taffy` and supply the desired controls alongside the loaded model ID and prompt.
 
 | CLI | JSON field | Values |
 | --- | --- | --- |
-| `--kv-type` | `kv_type` | `f16`, `f32`, `q8_0`, `q4_0` |
+| `--kv-type` | `kv_type` | `f16`, `f32`, `q8_0`, `q4_0`, `turboquant3`, `turboquant4` |
 | `--threads` | `taffy_threads` | 1–512 workers for prefill and decode |
 | `--batch` | `taffy_batch` | 1–8192 prompt tokens per batch, default 512 |
 | `--gpu-ffn-layers` | `gpu_ffn_layers` | 0 to the model depth on supported dense models |
+| `--draft-model` | `draft_model_id` | GGUF path on the CLI or the loaded draft’s numeric ID over REST |
+| `--speculative-tokens` | `speculative_tokens` | 1–32 proposals per round, default 4 with a draft |
 
-The host handles sampling, including temperature, top-k, top-p, seed and penalties. Draft or MTP verification, projected media tokens and TurboQuant use the native nya path. Omit Taffy-specific thread and batch settings for those requests. Check the returned execution metrics and fallback reason to see which engine ran.
+The host handles sampling, including temperature, top-k, top-p, seed and penalties. Check `GET /api/v1/capabilities` for `taffy_draft`, `taffy_mtp`, `taffy_turboquant` and `taffy_turboquant_cuda`. The active module and placement determine availability. Projected media tokens use nya. If a request needs a feature missing from an older module, check `metrics.engine` and `metrics.fallback_reason` for the selected path. Thread and batch overrides require direct Taffy execution.
+
+### Draft models and Gemma 4 assistants
+
+Load both models with the CPU base provider. The CLI accepts either a tokenizer-compatible draft model or a matching Gemma 4 assistant through the same option.
+
+```sh
+fyodor chat --engine taffy --model target.gguf --draft-model draft.gguf --speculative-tokens 3 --prompt "Hello" --stats
+fyodor chat --engine taffy --device cpu --model gemma4-12b.gguf --draft-model mtp-gemma-4-12B-it.gguf --speculative-tokens 2 --prompt "Hello" --stats
+```
+
+An ordinary draft runs on CPU and owns an independent cache. Its format matches the target for `f16`, `f32`, `q8_0` and `q4_0`. With a TurboQuant target the independent draft uses `f16`. A Gemma 4 MTP assistant reads the target’s hidden state and shares the target’s final sliding and global KV layers. Those layers can reuse earlier caches. Their physical KV owners must match the assistant’s head dimensions and counts. The assistant uses CUDA with GPU attention and CPU with CPU attention, including FFN-only offloading.
+
+Each round starts with a token sampled from the target. The draft proposes greedy continuations, then Taffy evaluates the seed and proposals together on the target. Only target logits reach the sampler. Taffy keeps the matched prefix, discards the rejected KV suffix and continues from the sampled correction or bonus token. The target reserves up to one more verification row than the proposal count, even with a smaller prompt batch.
+
+Use `--stats` or inspect `draft_tokens`, `accepted_draft_tokens`, `target_steps`, `metrics.draft_mode` and `metrics.verification_batches`. Draft counts include rejected proposals. Target steps count evaluated rows, including prompt rows and discarded verification work. A single-token reply can finish before any proposals are needed.
+
+### TurboQuant on CPU and CUDA
+
+Choose `--kv-type turboquant3` or `--kv-type turboquant4` for packed KV on supported Llama and Gemma 4 models. Keys and values must have equal head widths from 32 to 512. Leave `FYODOR_LLAMA_PAGE_SIZE` unset or set it to `0` for either TurboQuant or speculative decoding.
+
+Both formats support ordinary drafts and Gemma 4 MTP. Check `taffy_turboquant_cuda` before using either format with GPU placement. With `host-ffn` or a numeric split the entire packed target cache lives on CUDA. With FFN-only offload it stays on CPU. See [split options](#run-a-split) for placement details.
+
+```sh
+fyodor chat --engine taffy --device cuda --model gemma4-12b.gguf --draft-model mtp-gemma-4-12B-it.gguf --kv-type turboquant4 --speculative-tokens 2 --prompt "Hello" --stats
+```
+
+The patched attention graph reads and writes Fyodor’s packed cache directly. The allocation includes per-layer transforms and space for the requested context. An MTP assistant uses this same cache. After a rejected proposal the next target decode overwrites the discarded positions.
+
+### Build the bundled engine
 
 The [Windows](../../scripts/installer/README.md) and [Linux](../../scripts/source-install/README.md) source installers check the GPU before compiling. A working NVIDIA driver, one GPU with an unambiguous NVML memory reading, and a compatible CUDA 12 or 13 toolkit enable the additional CUDA split module. The CPU engine remains installed. macOS uses the CPU engine.
 
@@ -63,7 +94,7 @@ node backend/tests/taffy_bundle.mjs /path/to/backend /path/to/dense.gguf --requi
 
 ### Test the companion ABI
 
-The [request extension](../../backend/decode/fyodor_companion.h) requires the `FY_COMPANION_OPTIONS` capability. Pass the extended request size only when the module advertises it. An original v1 request retains its environment-driven placement and FP16 cache.
+The [request extension](../../backend/decode/fyodor_companion.h) requires the `FY_COMPANION_OPTIONS` capability. Check `FY_COMPANION_MTP` or `FY_COMPANION_DRAFT` before passing the full speculative request and result sizes. Check `FY_COMPANION_TURBOQUANT` before selecting packed KV. For GPU placement, the selected CUDA module must also advertise `FY_COMPANION_TURBOQUANT_CUDA`. An original v1 request retains its environment-driven placement and FP16 cache.
 
 Run the direct test with a TinyLlama 1.1B GGUF (22 layers, 32,000 tokens) and unset `FYODOR_SPLIT`, `FYODOR_LLAMA_PAGE_SIZE` and `FYODOR_UBATCH`. This Windows example uses MinGW-w64.
 
@@ -74,6 +105,37 @@ gcc -std=c17 -O2 -Ibackend/decode integration/llama/tests/taffy_options.c -o taf
 ```
 
 The CPU test checks legacy requests, batched prefill, all four cache sizes, logits and invalid options. The CUDA test also checks one offloaded FFN with host KV and then the same FFN with GPU attention and device KV.
+
+The speculative test creates temporary Gemma 4 and assistant fixtures with deterministic weights. It forces a correction, runs independent draft and MTP verification, then compares every committed ID with a target-only run using the same sampling callback. The shared-layer case also checks the cache allocation after a 300-token prompt exceeds the attention window. The optional `--turbo` cases include both packed cache formats. No model download is required.
+
+```powershell
+gcc -std=c17 -O2 -Ibackend/decode integration/llama/tests/taffy_spec.c -o taffy-spec.exe
+node integration/llama/tests/taffy_spec_fixture.mjs .\taffy-spec.exe build/taffy/taffy.dll --turbo
+```
+
+To exercise the same cases on an NVIDIA GPU, use the CUDA companion and add `--cuda` to the fixture command. It checks the actual device allocation, token IDs and rollback, including shared-layer targets.
+
+For a separate kernel check, set `LLAMA` to the patched source tree and run the following commands from the Fyodor repository root. This compares packed device bytes and attention results with the CPU reference. Use `--quick` on the resulting executable for a shorter Compute Sanitizer run.
+
+```sh
+cc -O2 -std=c17 -DFYODOR_TQ_TEST_CPU -Ibackend/include -Ibackend/core -x c -c integration/llama/tests/taffy_tq_cuda.cu -o tq_cpu.o
+nvcc -std=c++17 -arch=native -O3 -Ibackend/include -I"$LLAMA/src" integration/llama/tests/taffy_tq_cuda.cu tq_cpu.o -o taffy_tq_cuda
+./taffy_tq_cuda
+```
+
+On Windows use an x64 Visual Studio developer command prompt.
+
+```bat
+cl /nologo /O2 /std:c17 /c /TC /DFYODOR_TQ_TEST_CPU /Ibackend/include /Ibackend/core integration/llama/tests/taffy_tq_cuda.cu /Fo:tq_cpu.obj
+nvcc -std=c++17 -arch=native -O3 -Ibackend/include -I"%LLAMA%/src" integration/llama/tests/taffy_tq_cuda.cu tq_cpu.obj -o taffy_tq_cuda.exe
+taffy_tq_cuda.exe
+```
+
+To check a local Gemma 4 release, pass its matching assistant directly. This example selects the CUDA attention split.
+
+```powershell
+.\taffy-spec.exe (Resolve-Path build/taffy/taffy-cuda.dll).Path gemma4-31b.gguf mtp-gemma-4-31B-it.gguf --mtp --cuda
+```
 
 ## Research and benchmark builds
 

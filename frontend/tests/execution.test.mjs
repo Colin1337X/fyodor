@@ -54,11 +54,11 @@ test('Saved local engines migrate to Taffy without selecting the standalone llam
   for(const bad of ['llama.cpp','llama-server','llama','<x>',null,{},['taffy']])
     assert.equal(restoreEngine(bad),'nya');
   assert.equal(engineLabel('llama.cpp'),'llama.cpp');
-  assert.deepEqual(taffyStatus(),{available:false,split:false,splitActive:false,controls:false,options:false,id:'taffy',reason:''});
+  assert.deepEqual(taffyStatus(),{available:false,split:false,splitActive:false,controls:false,options:false,draft:false,mtp:false,turboquant:false,turboquantCuda:false,id:'taffy',reason:''});
   assert.deepEqual(taffyStatus({llama_fyodor:true,llama_fyodor_split:true}),
-    {available:true,split:true,splitActive:true,controls:false,options:false,id:'llama-fyodor',reason:''});
+    {available:true,split:true,splitActive:true,controls:false,options:false,draft:false,mtp:false,turboquant:false,turboquantCuda:false,id:'llama-fyodor',reason:''});
   assert.deepEqual(taffyStatus({llama_fyodor:true,taffy:false,taffy_error:'unavailable',taffy_split:true}),
-    {available:false,split:false,splitActive:false,controls:false,options:false,id:'taffy',reason:'unavailable'});
+    {available:false,split:false,splitActive:false,controls:false,options:false,draft:false,mtp:false,turboquant:false,turboquantCuda:false,id:'taffy',reason:'unavailable'});
   assert.equal(taffyStatus({taffy:true,taffy_split:false,taffy_split_active:true}).splitActive,false);
   assert.equal(taffyStatus({taffy:true,taffy_split:true,taffy_split_active:true}).splitActive,true);
   assert.equal(taffyStatus({taffy:'false',llama_fyodor:true}).available,false);
@@ -83,6 +83,26 @@ test('Engine selection exposes unavailable Taffy or CPU requirement and escapes 
   assert.match(empty,/value="taffy" selected disabled>Taffy/);
   assert.doesNotMatch(empty,/llama-fyodor/);
 })
+test('Taffy draft, MTP and TurboQuant features require explicit booleans on a configurable host',()=>{
+  for (const feature of ['draft','mtp','turboquant']) {
+    const key='taffy_'+feature;
+    assert.equal(taffyStatus({taffy:true,taffy_controls:true,[key]:true})[feature],true);
+    assert.equal(taffyStatus({taffy:true,taffy_controls:true,[key]:'true'})[feature],false);
+    assert.equal(taffyStatus({taffy:true,[key]:true})[feature],false);
+    assert.equal(taffyStatus({llama_fyodor:true,taffy_controls:true,[key]:true})[feature],false);
+    assert.equal(taffyStatus({taffy:false,taffy_controls:true,[key]:true})[feature],false);
+  }
+});
+test('CUDA TurboQuant needs a working split module and an explicit capability, even before selecting the split',()=>{
+  const supported={taffy:true,taffy_controls:true,taffy_turboquant:true,taffy_split:true,
+    taffy_split_active:false,taffy_turboquant_cuda:true};
+  assert.equal(taffyStatus(supported).turboquantCuda,true);
+  assert.equal(taffyStatus({...supported,taffy_split_active:true}).turboquantCuda,true);
+  for(const key of ['taffy','taffy_controls','taffy_turboquant','taffy_split','taffy_turboquant_cuda']){
+    for(const value of [undefined,false,'true',1])
+      assert.equal(taffyStatus({...supported,[key]:value}).turboquantCuda,false);
+  }
+});
 test('Models offers next-launch CUDA and keeps saved preferences reversible on fallback',()=>{
   const s={engine:'taffy',models:[],chats:[],
     taffy:taffyStatus({taffy:true,taffy_split:true,taffy_split_active:false})};

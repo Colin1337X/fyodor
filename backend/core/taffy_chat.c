@@ -140,7 +140,9 @@ static int turn(const nya_companion *engine, const nya_model *model, const chat_
         fprintf(stderr," / KV %s / GPU FFN %u / seed %llu",m->kv_type?m->kv_type:"default",
                 (unsigned)m->gpu_ffn_layers,(unsigned long long)request.seed);
         if(request.draft_model)
-            fprintf(stderr," / draft %zu of %zu accepted",response.accepted_draft_tokens,response.draft_tokens);
+            fprintf(stderr," / %s %zu of %zu accepted / %zu verification batches",
+                    m->draft_mode?m->draft_mode:"draft",response.accepted_draft_tokens,
+                    response.draft_tokens,m->verification_batches);
         if(m->decode_ms>0) fprintf(stderr," / %.2f tok/s",1000.0*(double)m->decode_tokens/m->decode_ms);
         fputc('\n',stderr);
     }

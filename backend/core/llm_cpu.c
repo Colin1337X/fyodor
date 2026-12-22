@@ -1605,6 +1605,37 @@ static int nya_llm_tokenizers_match(const nya_llm_tokenizer *a, const nya_llm_to
     return 1;
 }
 
+int nya_llm_validate_draft(const nya_llm_context *c, const nya_llm_context *draft,
+    uint32_t *sources, char *error, size_t error_capacity)
+{
+    if (!c || !draft || (draft->is_assistant && draft->block_count>256)) {
+        nya_llm_cpu_error(error,error_capacity,"invalid draft model"); return -1;
+    }
+    if (!nya_llm_tokenizers_match(&c->tokenizer, &draft->tokenizer, draft->is_assistant)) {
+        nya_llm_cpu_error(error, error_capacity, "target and draft tokenizers are incompatible"); return -1;
+    }
+    if (c->is_assistant || (draft->is_assistant && (!c->is_gemma || draft->backbone_length != c->embedding_length))) {
+        nya_llm_cpu_error(error, error_capacity, "MTP assistant requires a Gemma 4 target with the matching hidden width"); return -1;
+    }
+    if (draft->is_assistant) {
+        /* Bind the last non-sharing target layer of each attention kind. This
+           matches the full/local cache dictionaries in the published assistant.
+           Shape agreement is necessary even when vocabulary IDs agree. */
+        for (size_t layer = 0; layer < draft->block_count; ++layer) {
+            const nya_llm_layer *w = &draft->layers[layer];
+            uint32_t source = UINT32_MAX;
+            for (uint32_t j = 0; j < c->block_count; ++j)
+                if (c->layers[j].kv_source == j && (c->layers[j].sliding_window != 0) == (w->sliding_window != 0)) source = j;
+            if (source == UINT32_MAX || c->layers[source].head_dimension != w->head_dimension ||
+                c->layers[source].kv_head_count != w->kv_head_count) {
+                nya_llm_cpu_error(error, error_capacity, "MTP assistant KV layout is incompatible with target"); return -1;
+            }
+            if (sources) sources[layer] = source;
+        }
+    }
+    return 0;
+}
+
 /* Exact speculative sampling (p = target, q = draft): accept x~q with
    min(1,p(x)/q(x)); after rejection draw from normalized max(p-q,0). Applying
    top-k/top-p BEFORE this rule preserves the requested target distribution.
@@ -1617,6 +1648,7 @@ static int nya_llm_tokenizers_match(const nya_llm_tokenizer *a, const nya_llm_to
 int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draft,
     const nya_generation_request *r, nya_generation_response *out, char *error, size_t error_capacity)
 {
+    uint32_t mtp_sources[256];
     nya_llm_run_state target_state = {0}, draft_state = {0};
     nya_llm_output output;
     nya_llm_probability *candidates = NULL;
@@ -1650,12 +1682,7 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
         nya_llm_output_init(&output, r->stream)) {
         nya_llm_cpu_error(error, error_capacity, "invalid speculative generation request"); return -1;
     }
-    if (!nya_llm_tokenizers_match(&c->tokenizer, &draft->tokenizer, draft->is_assistant)) {
-        nya_llm_cpu_error(error, error_capacity, "target and draft tokenizers are incompatible"); return -1;
-    }
-    if (c->is_assistant || (draft->is_assistant && (!c->is_gemma || draft->backbone_length != c->embedding_length))) {
-        nya_llm_cpu_error(error, error_capacity, "MTP assistant requires a Gemma 4 target with the matching hidden width"); return -1;
-    }
+    if (nya_llm_validate_draft(c,draft,mtp_sources,error,error_capacity)) return -1;
     double started = nya_runtime_monotonic_seconds();
     if (nya_llm_cancelled(r->stream) ||
         nya_llm_tokenize(c, r->prompt, &prompt, &prompt_count, error, error_capacity) != 0) goto cleanup;
@@ -1683,22 +1710,7 @@ int nya_llm_generate_draft(const nya_llm_context *c, const nya_llm_context *draf
         nya_compute_plan_free(draft_state.device_plan); draft_state.device_plan = NULL;
         draft_state.reference_only = 1;
     }
-    if (draft->is_assistant) {
-        /* Bind the last non-sharing target layer of each attention kind. This
-           matches the full/local cache dictionaries in the published assistant.
-           Shape agreement is necessary even when vocabulary IDs agree. */
-        for (size_t layer = 0; layer < draft->block_count; ++layer) {
-            const nya_llm_layer *w = &draft->layers[layer];
-            uint32_t source = UINT32_MAX;
-            for (uint32_t j = 0; j < c->block_count; ++j)
-                if (c->layers[j].kv_source == j && (c->layers[j].sliding_window != 0) == (w->sliding_window != 0)) source = j;
-            if (source == UINT32_MAX || c->layers[source].head_dimension != w->head_dimension ||
-                c->layers[source].kv_head_count != w->kv_head_count) {
-                nya_llm_cpu_error(error, error_capacity, "MTP assistant KV layout is incompatible with target"); goto cleanup;
-            }
-            draft_state.mtp_sources[layer] = source;
-        }
-    }
+    if (draft->is_assistant) memcpy(draft_state.mtp_sources,mtp_sources,draft->block_count*sizeof(*mtp_sources));
     window = r->speculative_tokens == 0 ? 4 : r->speculative_tokens;
     vocabulary = c->tokenizer.vocabulary_size;
     const char *batch_setting=getenv("NYA_SPECULATIVE_BATCH");

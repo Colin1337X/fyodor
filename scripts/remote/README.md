@@ -73,15 +73,48 @@ Both generation routes also accept the following per-request settings over HTTPS
 | Field | Allowed values |
 | --- | --- |
 | `engine` | `nya` (default), `taffy` or its original ID `llama-fyodor` |
-| `taffy_threads` | 1 through 512 with Taffy |
-| `taffy_batch` | 1 through 8192 with Taffy |
+| `taffy_threads` | 1 through 512 for direct Taffy execution |
+| `taffy_batch` | 1 through 8192 for direct Taffy execution |
 | `kv_type` | `f32`, `f16`, `q8_0`, `q4_0`, `turboquant3` or `turboquant4` |
-| `draft_model_id` | Positive safe integer identifying a compatible draft already loaded locally |
+| `draft_model_id` | Positive safe integer identifying a compatible draft or Gemma 4 MTP assistant already loaded locally |
 | `speculative_tokens` | Integer from 1 through 32, requires `draft_model_id` |
 | `gpu_ffn_layers` | Integer from 0 through 4096, subject to backend support |
 
-For example, add `"kv_type":"q4_0","gpu_ffn_layers":0` to a generation body.
 These options apply only to that call. The backend checks model compatibility.
+
+### Taffy from a remote client
+
+1. Check `GET /api/v1/capabilities` for `taffy`, then look for `taffy_draft`
+   for a regular draft, `taffy_mtp` for a Gemma 4 assistant and
+   `taffy_turboquant` for packed 3-bit or 4-bit KV.
+2. Use `GET /api/v1/models` for IDs and `GET /api/v1/runtime` for the base
+   providers. Direct Taffy speculation needs both models loaded on CPU.
+   A `gemma4-assistant` accepts draft requests only. Ordinary text models
+   can also have `draft_supported` set to true.
+3. For TurboQuant with GPU placement, also check `taffy_turboquant_cuda`.
+   If `taffy_split_active` is true, the host keeps the entire packed target
+   cache on CUDA even with `gpu_ffn_layers` set to zero. With no active
+   split, offloading only FFN layers keeps the cache on CPU. The host must
+   disable Taffy paging for either speculation or TurboQuant.
+   See [host configuration](../../docs/INFERENCE.md#configuring-taffy).
+
+After checking the host’s MTP and TurboQuant flags, send this body to
+`POST /api/v1/generate` over HTTPS or as the `body` of a WSS request.
+Replace 1 and 2 with your loaded Gemma 4 target and matching assistant IDs.
+
+```json
+{"model_id":1,"engine":"taffy","prompt":"Describe the phases of the Moon.",
+ "draft_model_id":2,"speculative_tokens":4,"kv_type":"turboquant4",
+ "gpu_ffn_layers":0,"max_tokens":64}
+```
+
+Inspect `metrics.engine`, `metrics.draft_mode`, `metrics.kv_type` and
+`metrics.verification_batches` to confirm execution. A compatible older
+library may delegate to nya. Check `metrics.requested_engine` and
+`metrics.fallback_reason`. Omit thread and batch overrides on delegated
+calls and keep both penalties at zero for speculation on nya.
+
+### Responses and access limits
 
 HTTPS streaming uses SSE with JSON data and a final `[DONE]` marker.
 Non-streaming calls return JSON. Error responses contain `error.message` and

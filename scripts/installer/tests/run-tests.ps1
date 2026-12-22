@@ -106,7 +106,7 @@ namespace FyodorSetup {
 if (Test-Path -LiteralPath $sandbox) { throw 'Test directory already exists' }
 $null = New-Item -Path $sandbox -ItemType Directory
 try {
-    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2') {
+    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3') {
         Write-Output "Testing Windows upgrade from $prior to $release"
         $scenarios = @('before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
             'old-root', 'no-fonts', 'no-themes', 'gateway')
@@ -114,7 +114,7 @@ try {
         $scenarios += 'after'
         foreach ($scenario in $scenarios) { New-EmbeddedFixture $scenario $prior }
     }
-    New-EmbeddedFixture cuda-bundle 0.4.1
+    New-EmbeddedFixture cuda-bundle 0.4.3
 } finally {
     $item = Get-Item -LiteralPath $sandbox -Force
     if ($item.Name -ne $runName -or $item.FullName -ne $sandbox -or

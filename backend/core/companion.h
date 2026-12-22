@@ -37,8 +37,9 @@ typedef struct nya_companion {
 /* Only before opening the module or starting worker threads. */
 int nya_companion_set_split(const char *policy);
 const char *nya_companion_kv(const nya_generation_request *request);
+uint32_t nya_companion_controls(const nya_companion *companion, const nya_generation_request *request);
 const char *nya_companion_fallback(const nya_companion *companion, const char *compute,
-    const nya_generation_request *request, int draft);
+    const nya_generation_request *request);
 void nya_companion_open(nya_companion *companion);
 void nya_companion_close(nya_companion *companion);
 int nya_companion_generate(const nya_companion *companion, const nya_model *model,

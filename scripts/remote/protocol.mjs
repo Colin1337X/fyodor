@@ -93,6 +93,7 @@ export function payload(method, path, body) {
 const publicKeys = new Set((
   'ok version status engine_version uptime_seconds native_streaming native_stop_sequences embeddings ' +
   'taffy taffy_split taffy_split_active llama_fyodor llama_fyodor_split llama_fyodor_split_active ' +
+  'taffy_mtp taffy_draft taffy_turboquant taffy_turboquant_cuda draft_mode draft_weights_bytes draft_kv_bytes draft_device_kv_bytes draft_device_weights_bytes ' +
   'taffy_controls taffy_options taffy_threads taffy_batch base_compute requested_engine fallback_reason ' +
   'kv_types models model id file_size format format_version ' +
   'tensor_count metadata_count architecture inference_supported generation_supported draft_supported ' +

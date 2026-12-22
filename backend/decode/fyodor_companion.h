@@ -7,11 +7,17 @@
 #define FY_COMPANION_GREEDY_CPU_F16 1u
 #define FY_COMPANION_SPLIT_F16 2u
 #define FY_COMPANION_OPTIONS 4u
+#define FY_COMPANION_MTP 8u
+#define FY_COMPANION_TURBOQUANT 16u
+#define FY_COMPANION_DRAFT 32u
+#define FY_COMPANION_TURBOQUANT_CUDA 64u
 
 #define FY_COMPANION_KV_F16  0u
 #define FY_COMPANION_KV_F32  1u
 #define FY_COMPANION_KV_Q8_0 2u
 #define FY_COMPANION_KV_Q4_0 3u
+#define FY_COMPANION_KV_TURBOQUANT3 4u
+#define FY_COMPANION_KV_TURBOQUANT4 5u
 #define FY_COMPANION_HOST_FFN UINT32_MAX
 enum {
     FY_COMPANION_OK = 0, FY_COMPANION_INVALID = -1, FY_COMPANION_MODEL = -2,
@@ -61,6 +67,24 @@ typedef struct fy_companion_split_result {
     fy_companion_result base;
     uint64_t device_kv_bytes, device_weights_bytes, device_scratch_bytes;
 } fy_companion_split_result;
+
+/* Negotiate MTP (assistant=1) or DRAFT (assistant=0) independently.
+   Pass &options.base and &target.base with the full enclosing sizes.
+   The host validates token equivalence before dispatch. Both models and
+   the draft path are borrowed for the synchronous call. Proposal counts
+   cover verified and discarded drafts. Target timings include verification. */
+typedef struct fy_companion_spec_request {
+    fy_companion_options_request options;
+    const char *draft_path;
+    uint32_t assistant, speculative_tokens;
+} fy_companion_spec_request;
+
+typedef struct fy_companion_spec_result {
+    fy_companion_split_result target;
+    uint64_t draft_tokens, accepted_draft_tokens, target_steps, verification_batches;
+    uint64_t draft_us, verification_us, rollback_us;
+    uint64_t draft_kv_bytes, draft_device_kv_bytes, draft_device_weights_bytes;
+} fy_companion_spec_result;
 
 /* The module owns this table until unload. The caller pairs each successful
    start with one shutdown after all active calls have returned. */

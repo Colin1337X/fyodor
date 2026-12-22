@@ -23,9 +23,13 @@ export function taffyStatus(caps) {
   // Before split_active was added, split itself meant selected.
   const active = caps?.[key+'_split_active'];
   const controls = !legacy && caps?.taffy_controls===true;
+  const turboquant = available && controls && caps?.taffy_turboquant===true;
   return {
     available, split, splitActive:split && (active===undefined || active===true),
     controls, options:controls && caps?.taffy_options===true,
+    draft:available && controls && caps?.taffy_draft===true,
+    mtp:available && controls && caps?.taffy_mtp===true,
+    turboquant, turboquantCuda:turboquant && split && caps?.taffy_turboquant_cuda===true,
     id:legacy ? previousId : 'taffy',
     reason:typeof error==='string' ? error.replaceAll(previousId, 'Taffy') : '',
   };

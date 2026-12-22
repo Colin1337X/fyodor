@@ -226,23 +226,65 @@ static const fy_companion_api *request_api(const nya_companion *c, const nya_gen
     return r->gpu_ffn_layers && c->cuda_api ? c->cuda_api : c->api;
 }
 
+uint32_t nya_companion_controls(const nya_companion *c, const nya_generation_request *r)
+{
+    const fy_companion_api *api = r ? request_api(c,r) : c->api;
+    if (!api || !(api->capabilities & FY_COMPANION_OPTIONS)) return 0;
+    uint32_t flags = api->capabilities;
+    /* A split uses the selected library. FFN-only placement can select a
+       separate CUDA sibling while default requests stay on CPU. */
+    const fy_companion_api *gpu = c->cuda_api ? c->cuda_api : c->api;
+    if (c->split_available && (gpu->capabilities & FY_COMPANION_TURBOQUANT_CUDA))
+        flags |= FY_COMPANION_TURBOQUANT_CUDA;
+    else flags &= ~FY_COMPANION_TURBOQUANT_CUDA;
+    const char *page = getenv("FYODOR_LLAMA_PAGE_SIZE");
+    if (page && *page && strcmp(page,"0"))
+        flags &= ~(FY_COMPANION_MTP | FY_COMPANION_DRAFT | FY_COMPANION_TURBOQUANT | FY_COMPANION_TURBOQUANT_CUDA);
+    if ((c->split_active || (r && r->gpu_ffn_layers)) && !(flags & FY_COMPANION_TURBOQUANT_CUDA))
+        flags &= ~FY_COMPANION_TURBOQUANT;
+    return flags;
+}
+
 /* Decide before emitting any tokens. Never retry a failed module run on a
    different engine after the client may have received part of the reply. */
 const char *nya_companion_fallback(const nya_companion *c, const char *compute,
-    const nya_generation_request *r, int draft)
+    const nya_generation_request *r)
 {
     const char *kv = nya_companion_kv(r);
-    if (draft) return "Draft and MTP verification use nya.";
     if (r->soft_token_spans) return "Projected media tokens use nya.";
     if (compute && strcmp(compute,"cpu")) return "The selected base provider uses nya.";
-    if (!strncmp(kv,"turboquant",10)) return "TurboQuant KV storage uses nya.";
+    const uint32_t flags = nya_companion_controls(c,r);
+    if (r->draft_model) {
+        const nya_llm_context *draft = r->draft_model->generation_context;
+        if (!draft || !r->draft_model->draft_supported) return "Choose a supported draft model.";
+        if (strcmp(nya_compute_name(draft->compute),"cpu")) return "The selected draft provider uses nya.";
+        if (!(flags & (draft->is_assistant ? FY_COMPANION_MTP : FY_COMPANION_DRAFT)))
+            return "This Taffy configuration lacks the selected draft or MTP support.";
+    }
+    if (!strncmp(kv,"turboquant",10) && !(flags & FY_COMPANION_TURBOQUANT))
+        return "TurboQuant requires a compatible Taffy module for the selected placement with paging disabled.";
     const fy_companion_api *api = request_api(c,r);
     if (r->gpu_ffn_layers && (!c->split_available || !api || !(api->capabilities & FY_COMPANION_SPLIT_F16)))
         return "The installed Taffy module lacks CUDA FFN placement.";
-    if ((!api || !(api->capabilities & FY_COMPANION_OPTIONS)) && (r->gpu_ffn_layers || strcmp(kv,"f16")))
+    if (!(flags & FY_COMPANION_OPTIONS) && (r->gpu_ffn_layers || strcmp(kv,"f16")))
         return "The installed Taffy module lacks configurable KV or FFN placement.";
     return NULL;
 }
+
+static int stale_model(const nya_model *model)
+{
+    uint64_t size;
+    FILE *file = nya_file_open_read(model->path);
+    int stale = !file || nya_file_regular_size(file, &size) || size != model->file_size;
+    if (file) fclose(file);
+    return stale;
+}
+
+static const char *const cache_names[] = {
+    [FY_COMPANION_KV_F16]="f16", [FY_COMPANION_KV_F32]="f32",
+    [FY_COMPANION_KV_Q8_0]="q8_0", [FY_COMPANION_KV_Q4_0]="q4_0",
+    [FY_COMPANION_KV_TURBOQUANT3]="turboquant3", [FY_COMPANION_KV_TURBOQUANT4]="turboquant4"
+};
 
 int nya_companion_generate(const nya_companion *companion, const nya_model *model,
     const nya_generation_request *r, nya_generation_response *out, char *error, size_t capacity)
@@ -258,12 +300,12 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
     memset(out, 0, sizeof(*out));
     if (!companion->api || !c || !model->generation_supported || !r->prompt ||
         !r->max_tokens || !r->max_output_bytes || r->max_output_bytes == SIZE_MAX ||
-        (!r->draft_model && r->speculative_tokens) || r->taffy_threads > 512 || r->taffy_batch > 8192 ||
+        (!r->draft_model && r->speculative_tokens) || r->speculative_tokens > 32 || r->taffy_threads > 512 || r->taffy_batch > 8192 ||
         !nya_generation_kv_type_valid(nya_companion_kv(r))) {
         snprintf(error,capacity,"Invalid Taffy request or unsupported text model.");
         return -1;
     }
-    const char *fallback = nya_companion_fallback(companion,nya_compute_name(c->compute),r,r->draft_model!=NULL);
+    const char *fallback = nya_companion_fallback(companion,nya_compute_name(c->compute),r);
     const fy_companion_api *api = request_api(companion,r);
     int options = (api->capabilities & FY_COMPANION_OPTIONS) != 0;
     if ((fallback || !options) && (r->taffy_threads || r->taffy_batch)) {
@@ -271,6 +313,10 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
         return -1;
     }
     if (fallback) {
+        if (r->draft_model && (r->presence_penalty || r->frequency_penalty)) {
+            snprintf(error,capacity,"%s Remove penalties or the draft to use nya.",fallback);
+            return -1;
+        }
         nya_model snapshot = *model;
         int rc = nya_generation_run(&snapshot,r,out,error,capacity);
         if (!rc) {
@@ -289,20 +335,20 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
         snprintf(error,capacity,"Invalid generation stream options.");
         return -1;
     }
-    uint64_t size;
-    FILE *file = nya_file_open_read(model->path);
-    int stale = !file || nya_file_regular_size(file, &size) || size != model->file_size;
-    if (file) fclose(file);
-    if (stale) {
+    if (stale_model(model) || (r->draft_model && stale_model(r->draft_model))) {
         snprintf(error, capacity, "The model file changed or became inaccessible. Reload it before generating.");
         return -1;
     }
+    const nya_llm_context *draft = r->draft_model ? r->draft_model->generation_context : NULL;
+    if (draft && nya_llm_validate_draft(c,draft,NULL,error,capacity)) return -1;
+    size_t context_limit = draft && draft->context_length < c->context_length ?
+        draft->context_length : c->context_length;
     if (companion_cancelled(&d) || nya_llm_tokenize(c, r->prompt, &prompt, &count, error, capacity)) goto failed;
-    if (!count || count >= c->context_length) {
+    if (!count || count >= context_limit) {
         snprintf(error, capacity, "The tokenized prompt fills or exceeds the model context.");
         goto failed;
     }
-    size_t limit = c->context_length - count;
+    size_t limit = context_limit - count;
     if (limit > r->max_tokens) limit = r->max_tokens;
     if (limit < r->max_tokens) out->stop_reason = NYA_GENERATION_STOP_CONTEXT;
     if (nya_plan_admit_companion(c, count + limit, r, error, capacity) ||
@@ -320,23 +366,44 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
     fy_companion_options_request input = {0};
     input.base = (fy_companion_request){options ? sizeof(input) : sizeof(input.base), FY_COMPANION_ABI, model->path, prompt,
         (uint32_t)count, (uint32_t)limit, c->tokenizer.vocabulary_size, &d, companion_cancelled, companion_sample};
-    input.kv_type = !strcmp(kv,"f32") ? FY_COMPANION_KV_F32 : !strcmp(kv,"q8_0") ? FY_COMPANION_KV_Q8_0 :
-        !strcmp(kv,"q4_0") ? FY_COMPANION_KV_Q4_0 : FY_COMPANION_KV_F16;
+    uint32_t type = 0;
+    while (type < sizeof(cache_names)/sizeof(cache_names[0]) && strcmp(kv,cache_names[type])) ++type;
+    if (type >= sizeof(cache_names)/sizeof(cache_names[0])) {
+        snprintf(error,capacity,"Unsupported Taffy cache type.");
+        goto failed;
+    }
+    input.kv_type = type;
     input.threads = r->taffy_threads;
     input.batch = r->taffy_batch;
     input.gpu_ffn = r->gpu_ffn_layers;
     input.layers = c->block_count;
     input.split = host_ffn ? FY_COMPANION_HOST_FFN : split ? (uint32_t)strtoul(policy,NULL,10) : 0;
     int gpu = split || input.gpu_ffn;
-    /* Advertise the extension only on the negotiated split path. Older CPU
-       libraries require an exact v1 struct_size, even with spare storage. */
-    fy_companion_split_result result = {0};
-    result.base.struct_size = gpu ? (uint32_t)sizeof(result) : (uint32_t)sizeof(result.base);
-    result.base.abi = FY_COMPANION_ABI;
-    int32_t status = api->run(&input.base, &result.base);
+    /* New requests keep the original structures at offset zero. Only pass
+       the larger sizes after checking the specific module capability. */
+    fy_companion_spec_request spec = {0};
+    fy_companion_spec_result stats = {0};
+    const uint32_t result_size = draft ? (uint32_t)sizeof(stats) : gpu ?
+        (uint32_t)sizeof(stats.target) : (uint32_t)sizeof(stats.target.base);
+    stats.target.base.struct_size = result_size;
+    stats.target.base.abi = FY_COMPANION_ABI;
+    if (draft) {
+        input.base.struct_size = (uint32_t)sizeof(spec);
+        spec.draft_path = r->draft_model->path;
+        spec.assistant = draft->is_assistant != 0;
+        spec.speculative_tokens = r->speculative_tokens ? (uint32_t)r->speculative_tokens : 4u;
+    }
+    spec.options = input;
+    int32_t status = api->run(&spec.options.base, &stats.target.base);
+    const fy_companion_split_result result = stats.target;
+    if (!status && (result.base.abi != FY_COMPANION_ABI || result.base.struct_size != result_size ||
+        stats.accepted_draft_tokens > stats.draft_tokens || stats.accepted_draft_tokens > out->generated_tokens ||
+        (draft && stats.target_steps < count))) {
+        snprintf(error,capacity,"Taffy returned invalid verification metrics.");
+        goto failed;
+    }
     if (gpu && (status == FY_COMPANION_NO_DISPATCH || (!status &&
-        (result.base.abi != FY_COMPANION_ABI || result.base.struct_size != sizeof(result) ||
-         result.base.page_size || result.base.paged_heads || !result.device_weights_bytes ||
+        (result.base.page_size || result.base.paged_heads || !result.device_weights_bytes ||
          (split != (result.device_kv_bytes != 0)) || result.device_kv_bytes > result.base.kv_bytes)))) {
         snprintf(error, capacity, "Taffy did not confirm CUDA weight and KV placement.");
         goto failed;
@@ -362,8 +429,20 @@ int nya_companion_generate(const nya_companion *companion, const nya_model *mode
     m->gpu_ffn_layers = input.gpu_ffn;
     m->taffy_threads = input.threads;
     m->taffy_batch = input.batch;
-    m->kv_type = input.kv_type==FY_COMPANION_KV_F32 ? "f32" : input.kv_type==FY_COMPANION_KV_Q8_0 ? "q8_0" :
-        input.kv_type==FY_COMPANION_KV_Q4_0 ? "q4_0" : "f16";
+    m->kv_type = cache_names[input.kv_type];
+    if (draft) {
+        m->draft_mode = draft->is_assistant ? "mtp" : "draft";
+        out->draft_tokens = (size_t)stats.draft_tokens;
+        out->accepted_draft_tokens = (size_t)stats.accepted_draft_tokens;
+        out->target_steps = (size_t)stats.target_steps;
+        m->verification_batches = (size_t)stats.verification_batches;
+        m->draft_ms = (double)stats.draft_us/1000;
+        m->verification_ms = (double)stats.verification_us/1000;
+        m->rollback_ms = (double)stats.rollback_us/1000;
+        m->draft_kv_bytes = stats.draft_kv_bytes;
+        m->draft_device_kv_bytes = stats.draft_device_kv_bytes;
+        m->draft_device_weights_bytes = stats.draft_device_weights_bytes;
+    }
     m->page_size = result.base.paged_heads ? result.base.page_size : 0;
     m->paged_attention_calls = result.base.paged_heads;
     m->host_kv_bytes = result.base.kv_bytes - result.device_kv_bytes;

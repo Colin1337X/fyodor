@@ -32,12 +32,34 @@ reproducibly with a smaller cache, run
 fyodor-tui chat --engine taffy --model model.gguf --temperature 0.7 --top-p 0.95 --top-k 40 --seed 42 --threads 6 --batch 256 --kv-type q8_0 --stats
 ```
 
-Use `--presence-penalty` and `--frequency-penalty` to discourage repetition.
 Use `--gpu-ffn-layers N` to move the last N feed-forward layers to CUDA.
-`--draft-model FILE` accepts a compatible draft or MTP assistant.
-`--speculative-tokens N` sets the proposal length. Draft/MTP and
-TurboQuant requests run on nya and print a notice. See `fyodor help chat`
-for ranges.
+For speculative decoding, set `--draft-model FILE` to a tokenizer-compatible
+text model or a matching Gemma 4 MTP assistant. `--speculative-tokens N`
+sets the proposal window from 1 to 32 tokens. The default is 4.
+
+To use a Gemma 4 assistant with a 4-bit TurboQuant cache on CUDA, replace
+both paths with your local GGUF files. For CPU, change `--device cuda` to
+`--device cpu`.
+
+```sh
+fyodor-tui chat --engine taffy --device cuda --model gemma4-12b.gguf --draft-model mtp-gemma-4-12B-it.gguf --speculative-tokens 2 --kv-type turboquant4 --stats
+```
+
+Leave `FYODOR_LLAMA_PAGE_SIZE` unset or set it to `0` for direct Taffy
+speculation and TurboQuant. Both `turboquant3` and `turboquant4` work
+with a draft or MTP. With a CUDA split the entire packed target cache
+and the MTP assistant run on the GPU. An ordinary draft stays on CPU.
+For FFN-only offload, leave `FYODOR_SPLIT` unset, omit `--device` and
+pass `--gpu-ffn-layers N`. This keeps the cache and MTP on CPU.
+A numeric `FYODOR_SPLIT` already controls FFN placement, so omit
+`--gpu-ffn-layers` with that split.
+
+Use `--stats` to check the actual engine, KV format, proposal acceptance
+and verification batches. A compatible older library may route a request
+to nya and print a notice. Omit `--threads` and `--batch` for delegated
+runs. Direct Taffy speculation accepts `--presence-penalty` and
+`--frequency-penalty`. Set both to zero for nya speculation.
+See `fyodor help chat` for ranges.
 
 If `fyodor doctor` reports the Taffy CUDA split as ready, use
 `--engine taffy --device cuda` to move attention to the GPU while keeping

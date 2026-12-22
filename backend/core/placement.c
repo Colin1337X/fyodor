@@ -3,6 +3,7 @@
 #include "fyodor_decode.h"
 #include "file.h"
 #include "format.h"
+#include "turboquant.h"
 
 #include <inttypes.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@ typedef struct {
 typedef struct {
     budget host, device;
     uint64_t weights, allocated, active, inactive_experts, types[32];
+    uint64_t draft_weights, draft_kv;
     uint32_t local, global, page, gpu_layers, ffn_layers;
     int host_ffn;
     const char *problem;
@@ -189,14 +191,17 @@ static const char *companion_split(const nya_llm_context *c, placement *p)
     if (c->is_assistant || c->expert_count || c->per_layer_embedding_length || c->shared_kv_layers)
         return "FYODOR_SPLIT requires a dense model with independent KV layers.";
     if (c->is_gemma) {
-        const char *unsupported = "FYODOR_SPLIT requires the supported dense Gemma 4 31B tensor layout.";
-        if (c->block_count!=60 || c->embedding_length!=5376 || c->tokenizer.vocabulary_size!=262144 ||
-            c->tensor_count!=833 || c->tensor_alignment!=32 || c->output!=c->token_embedding) return unsupported;
+        const char *unsupported = "FYODOR_SPLIT requires the supported dense Gemma 4 12B or 31B tensor layout.";
+        int small = c->block_count==48 && c->embedding_length==3840 && c->tensor_count==667;
+        int large = c->block_count==60 && c->embedding_length==5376 && c->tensor_count==833;
+        if ((!small && !large) || c->tokenizer.vocabulary_size!=262144 ||
+            c->tensor_alignment!=32 || c->output!=c->token_embedding) return unsupported;
         for (uint32_t i=0; i<c->block_count; ++i) {
             const nya_llm_layer *w = &c->layers[i];
             int local = i%6!=5;
             if (w->sliding_window!=(local?1024u:0u) || w->head_dimension!=(local?256u:512u) ||
-                w->kv_head_count!=(local?16u:4u) || w->hidden_length!=21504 || w->head_count!=32 ||
+                w->kv_head_count!=(small ? (local?8u:1u) : (local?16u:4u)) ||
+                w->hidden_length!=(small?15360u:21504u) || w->head_count!=(small?16u:32u) ||
                 !w->output_scale || (!local && w->value)) return unsupported;
         }
         for (size_t i=0; i<c->tensor_count; ++i) {
@@ -288,7 +293,20 @@ static uint64_t inactive_expert_bytes(const nya_llm_context *c)
     return inactive;
 }
 
-static int estimate(const nya_llm_context *c, uint32_t n, int device, int companion, const nya_generation_request *r, placement *p)
+/* The quantized cache owns F32 Hadamard matrices even when an assistant
+   shares its target's token storage. Budget the per-layer upper bound. */
+static int rotation_bytes(uint32_t dimension, uint64_t *bytes)
+{
+    const char *disable = getenv("LLAMA_ATTN_ROT_DISABLE");
+    *bytes = 0;
+    if (dimension%64 || (disable && atoi(disable))) return 0;
+    uint64_t width = dimension & (0u-dimension);
+    *bytes = 4u*64u*64u;
+    return add(bytes,width,width*4u);
+}
+
+static int estimate_model(const nya_llm_context *c, uint32_t n, int device, int companion,
+    const nya_generation_request *r, placement *p, int cpu_draft)
 {
     const char *kv = companion ? nya_companion_kv(r) : r && r->kv_type ? r->kv_type : getenv("NYA_KV_TYPE");
     int compressed = !companion && kv && *kv && strcmp(kv,"f32");
@@ -307,9 +325,13 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
     uint64_t widths = 2*d + (d>q?d:q) + q + 2*hidden;
     p->page = device || companion ? 0 : nya_llm_page_size();
     if (companion) {
-        p->problem = companion_split(c,p);
+        if (!cpu_draft) p->problem = companion_split(c,p);
         if (p->problem) return -1;
         batch = r && r->taffy_batch ? r->taffy_batch : 512;
+        if (r && r->draft_model) {
+            uint32_t verify = (uint32_t)(r->speculative_tokens ? r->speculative_tokens : 4) + 1;
+            if (verify > batch) batch = verify;
+        }
         if (batch > n) batch = n;
         if (r && r->gpu_ffn_layers) {
             if (p->gpu_layers && !p->host_ffn) {
@@ -367,21 +389,30 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
         uint64_t stride = (uint64_t)w->kv_head_count * w->head_dimension;
         if (!rows || stride > UINT64_MAX/8) return -1;
         budget *owner = i >= c->block_count-p->gpu_layers ? v : h;
+        if (companion && !strncmp(kv,"turboquant",10)) {
+            unsigned bits = !strcmp(kv,"turboquant3") ? 3u : 4u;
+            /* Packed attention is on one device for the entire sequence,
+               including CPU-weight layers in a numeric CUDA split. */
+            budget *packed = p->gpu_layers ? v : h;
+            size_t bytes = p->gpu_layers ?
+                nya_turboquant_device_bytes(w->head_dimension,w->kv_head_count,n,bits) :
+                nya_turboquant_required_bytes(w->head_dimension,w->kv_head_count,n,bits);
+            if (!bytes || p->page || add(&packed->kv,bytes,1) ||
+                add(&p->allocated,bytes,1) || add(&p->active,bytes,1)) {
+                p->problem = "Taffy TurboQuant needs paging disabled and head widths of 32 to 512.";
+                return -1;
+            }
+            continue;
+        }
         if (companion && (!strcmp(kv,"q8_0") || !strcmp(kv,"q4_0"))) {
             if (w->head_dimension%32) {
                 p->problem = "Taffy quantized KV requires head dimensions divisible by 32.";
                 return -1;
             }
             stride = stride/32u * (!strcmp(kv,"q8_0") ? 68u : 36u);
-            /* The quantized cache also owns F32 Hadamard rotation matrices.
-               Use the per-layer maximum for mixed head widths. */
-            const char *disable = getenv("LLAMA_ATTN_ROT_DISABLE");
-            if (w->head_dimension%64 == 0 && (!disable || !atoi(disable))) {
-                uint64_t width = w->head_dimension & (0u-w->head_dimension);
-                uint64_t rotations = 4u*64u*64u;
-                if (add(&rotations,width,width*4u) || add(&p->allocated,rotations,1) ||
-                    add(&owner->kv,rotations,1)) return -1;
-            }
+            uint64_t rotations;
+            if (rotation_bytes(w->head_dimension,&rotations) || add(&p->allocated,rotations,1) ||
+                add(&owner->kv,rotations,1)) return -1;
         } else stride *= companion && !strcmp(kv,"f16") ? 4u : 8u;
         if (compressed) {
             size_t bytes = nya_llm_kv_bytes(w->head_dimension, w->kv_head_count, (size_t)rows, kv);
@@ -403,6 +434,7 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
            scratch, metadata, staging and driver headroom for ubatch 512. */
         v->reserve = h->reserve > 2048*MIB ? h->reserve : 2048*MIB;
         if (h->reserve < 1536*MIB) h->reserve = 1536*MIB;
+        if (p->gpu_layers && !strncmp(kv,"turboquant",10) && add(&v->scratch,16,MIB)) return -1;
         if (batch>512 && (add(&v->scratch,widths,4u*(batch-512)) ||
                           add(&h->scratch,widths,4u*(batch-512)))) return -1;
         return sum_budget(h) || sum_budget(v);
@@ -442,6 +474,76 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
     return sum_budget(h) || sum_budget(v);
 }
 
+/* Count the target and draft in one admission decision. A Gemma assistant
+   shares target KV and may own separate rotation matrices. An ordinary
+   draft owns an independent CPU cache, even with CUDA target attention. */
+static int estimate(const nya_llm_context *c, uint32_t n, int device, int companion,
+    const nya_generation_request *r, placement *p)
+{
+    if (estimate_model(c,n,device,companion,r,p,0)) return -1;
+    if (!companion || !r || !r->draft_model) return 0;
+    const nya_llm_context *draft = r->draft_model->generation_context;
+    if (!draft || !r->draft_model->draft_supported || n > draft->context_length) {
+        p->problem = "Check the draft model and its context limit.";
+        return -1;
+    }
+    size_t window = r->speculative_tokens ? r->speculative_tokens : 4;
+    if (window>32) return -1;
+    uint64_t rows = window+1;
+    /* Logits for all verification positions, plus the hidden states used by MTP. */
+    if (add(&p->host.scratch,c->tokenizer.vocabulary_size,rows*4) ||
+        add(&p->host.scratch,c->embedding_length,rows*4)) return -1;
+    if (draft->is_assistant) {
+        budget *owner = p->gpu_layers ? &p->device : &p->host;
+        const char *type = nya_companion_kv(r);
+        /* The companion binds local/global KV through the last two layers,
+           including aliases of earlier owners on shared-tail Gemma models. */
+        if (c->block_count < 2 || c->sliding_window != draft->sliding_window) {
+            p->problem = "Taffy MTP needs a matching Gemma 4 attention window.";
+            return -1;
+        }
+        for (uint32_t i=0; i<draft->block_count; ++i) {
+            const nya_llm_layer *w = &draft->layers[i];
+            const nya_llm_layer *alias = &c->layers[c->block_count - (w->sliding_window ? 2 : 1)];
+            uint32_t source = alias->kv_source;
+            if (source >= c->block_count || c->layers[source].kv_source != source ||
+                alias->sliding_window != w->sliding_window || c->layers[source].sliding_window != w->sliding_window ||
+                c->layers[source].head_dimension != w->head_dimension ||
+                c->layers[source].kv_head_count != w->kv_head_count) {
+                p->problem = "Taffy MTP needs compatible local and global KV layers at the end of the target.";
+                return -1;
+            }
+            if (!strcmp(type,"q8_0") || !strcmp(type,"q4_0")) {
+                uint64_t rotations;
+                budget *where = source >= c->block_count-p->gpu_layers ? &p->device : &p->host;
+                if (rotation_bytes(w->head_dimension,&rotations) || add(&p->draft_kv,rotations,1) ||
+                    add(&where->kv,rotations,1)) return -1;
+            }
+        }
+        for (size_t i=0; i<draft->tensor_count; ++i)
+            if (add(&p->draft_weights,draft->tensors[i].data_size,1)) return -1;
+        if (add(&owner->weights,p->draft_weights,1) ||
+            add(&owner->scratch,draft->tokenizer.vocabulary_size,16) ||
+            add(&owner->scratch,draft->maximum_hidden_length,8*rows) ||
+            add(&p->host.overhead,draft->metadata_end,2)) return -1;
+    } else {
+        nya_generation_request other = {0};
+        const char *type = nya_companion_kv(r);
+        other.kv_type = !strncmp(type,"turboquant",10) ? "f16" : type;
+        other.taffy_batch = r->taffy_batch && r->taffy_batch < rows ? (uint32_t)rows : r->taffy_batch;
+        placement d = {0};
+        if (estimate_model(draft,n,0,1,&other,&d,1)) {
+            p->problem = d.problem ? d.problem : "Cannot size the draft model.";
+            return -1;
+        }
+        p->draft_weights = d.host.weights;
+        p->draft_kv = d.host.kv;
+        if (add(&p->host.weights,d.host.weights,1) || add(&p->host.kv,d.host.kv,1) ||
+            add(&p->host.scratch,d.host.scratch,1) || add(&p->host.overhead,d.host.overhead,1)) return -1;
+    }
+    return sum_budget(&p->host) || sum_budget(&p->device);
+}
+
 static const char *split_issue(const placement *p)
 {
     if (!nya_compute_backend_compiled("cuda")) return "FYODOR_SPLIT requires a CUDA build with live VRAM checks.";
@@ -450,9 +552,9 @@ static const char *split_issue(const placement *p)
     if (!p->device.total || p->device.available > p->device.total)
         return "FYODOR_SPLIT requires live VRAM from a single visible, unmapped CUDA device.";
     if (p->device.required > p->device.available)
-        return "Insufficient VRAM for the selected Taffy split, FP16 KV and reserve.";
+        return "Insufficient VRAM for the selected Taffy split, cache and reserve.";
     if (p->host.required > p->host.available)
-        return "Insufficient RAM for the selected Taffy split, FP16 KV and reserve.";
+        return "Insufficient RAM for the selected Taffy split, cache and reserve.";
     return NULL;
 }
 
@@ -613,6 +715,11 @@ int nya_plan_json_request(const char *path, uint32_t n, const char *compute,
     int supported = !nya_llm_inspect(path,size,&c,reason,sizeof(reason));
     if (supported) {
         if (!n) n = c->context_length < 4096 ? c->context_length : 4096;
+        if (companion && r && r->draft_model &&
+            nya_llm_validate_draft(c,r->draft_model->generation_context,NULL,error,error_capacity)) {
+            nya_llm_free(c);
+            return -1;
+        }
         if (estimate(c,n,gpu,companion,r,&p)) {
             nya_llm_free(c);
             snprintf(error,error_capacity,"%s",p.problem ? p.problem : "Invalid page size or memory estimate overflow.");
@@ -684,6 +791,11 @@ int nya_plan_json_request(const char *path, uint32_t n, const char *compute,
     /* These reasons are closed, static strings from nya_companion_fallback. */
     if (fallback_reason)
         snprintf(delegation,sizeof(delegation),"\"requested_engine\":\"taffy\",\"fallback_reason\":\"%s\",",fallback_reason);
+    else if (companion && r && r->draft_model && r->draft_model->generation_context) {
+        const nya_llm_context *draft = r->draft_model->generation_context;
+        snprintf(delegation,sizeof(delegation),"\"draft_mode\":\"%s\",\"draft_weights_bytes\":%" PRIu64
+            ",\"draft_kv_bytes\":%" PRIu64 ",",draft->is_assistant?"mtp":"draft",p.draft_weights,p.draft_kv);
+    }
     if (p.ffn_layers)
         snprintf(policy,sizeof(policy),"\"gpu_ffn_layers\":%u,\"execution\":\"cpu-cuda-ffn\",",p.ffn_layers);
     if (p.gpu_layers) {

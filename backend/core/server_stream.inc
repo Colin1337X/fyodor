@@ -213,6 +213,13 @@ static void nya_generation_metrics_json(nya_text_builder *b, const nya_generatio
         nya_builder_append_json_string(b,m->fallback_reason);
         nya_builder_append(b,",");
     }
+    if (m->draft_mode) {
+        nya_builder_append(b,"\"draft_mode\":\"%s\",\"draft_tokens\":%zu,\"accepted_draft_tokens\":%zu,"
+            "\"target_steps\":%zu,\"draft_kv_bytes\":%" PRIu64 ",\"draft_device_kv_bytes\":%" PRIu64 ","
+            "\"draft_device_weights_bytes\":%" PRIu64 ",",m->draft_mode,out->draft_tokens,
+            out->accepted_draft_tokens,out->target_steps,m->draft_kv_bytes,
+            m->draft_device_kv_bytes,m->draft_device_weights_bytes);
+    }
     if (m->taffy_threads) nya_builder_append(b,"\"taffy_threads\":%u,",m->taffy_threads);
     if (m->taffy_batch) nya_builder_append(b,"\"taffy_batch\":%u,",m->taffy_batch);
     nya_builder_append(b, "\"engine\":\"%s\",\"compute\":\"%s\",\"execution\":\"%s\",\"kv_type\":\"%s\","

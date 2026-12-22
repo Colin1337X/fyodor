@@ -21,7 +21,10 @@ try {
   const caps = await json(server.request('/api/v1/capabilities'));
   assert.ok(caps.taffy && caps.taffy_options && caps.taffy_controls, caps.taffy_error || 'Use a configurable Taffy module');
   assert.equal(caps.taffy_split_active, false);
-  if (mode) assert.equal(caps.taffy_split, true);
+  if (mode) {
+    assert.equal(caps.taffy_split, true);
+    assert.equal(caps.taffy_turboquant_cuda, true);
+  }
   const path = resolve(model);
   const model_id = (await post('model/load', { path })).model.id;
   const plan = extra => post('models/plan', { path, compute: 'taffy', context_length: 256, ...extra });
@@ -66,16 +69,27 @@ try {
   assert.equal(compat.choices[0].text, baseline.text);
   for (const invalid of [{ taffy_threads: 513 }, { taffy_batch: 0 }, { presence_penalty: 2.1 }])
     await post('generate', { ...data, ...invalid }, 400);
-  for (const extra of [{ kv_type: 'turboquant4' }, { draft_model_id: 2, speculative_tokens: 2 }]) {
-    const p = await plan(extra);
-    assert.equal(p.engine, 'nya');
-    assert.equal(p.requested_engine, 'taffy');
-    assert.ok(p.fallback_reason);
+  await post('models/plan', { path, compute: 'taffy', draft_model_id: 404 }, 400);
+  for (const kv_type of ['turboquant3', 'turboquant4']) {
+    const cache = await post('generate', { model_id, prompt, engine: 'taffy', max_tokens: 3, temperature: 0,
+      gpu_ffn_layers: mode ? 1 : 0, kv_type });
+    if (mode) assert.ok(cache.metrics.device_weights_bytes > 0);
+    const p = await plan({ kv_type });
+    if (caps.taffy_turboquant) {
+      assert.equal(p.engine, 'taffy');
+      assert.equal(cache.metrics.engine, 'taffy');
+      assert.equal(cache.metrics.kv_type, kv_type);
+      assert.equal(cache.metrics.device_kv_bytes, 0);
+      const actual = await plan({ kv_type, context_length: cache.prompt_tokens + 3 });
+      assert.equal(actual.kv_bytes, cache.metrics.host_kv_bytes);
+    } else {
+      for (const info of [p, cache.metrics]) {
+        assert.equal(info.engine, 'nya');
+        assert.equal(info.requested_engine, 'taffy');
+        assert.match(info.fallback_reason, /TurboQuant/);
+      }
+    }
   }
-  const fallback = await post('generate', { model_id, prompt, engine: 'taffy', max_tokens: 1, temperature: 0, kv_type: 'turboquant4' });
-  assert.equal(fallback.metrics.engine, 'nya');
-  assert.equal(fallback.metrics.requested_engine, 'taffy');
-  assert.match(fallback.metrics.fallback_reason, /TurboQuant/);
   await shutdown(server, 30_000);
   console.log('Taffy sampling, placement, compatibility and fallback checks passed.');
 } finally {

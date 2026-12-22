@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   candidates, deploymentMarkup, inferenceFields, inferenceOptions,
-  placementOptions, precisions, providerFor, runEncoder, localGenerationOptions, planOptions, taffyRoute,
+  placementOptions, precisions, providerFor, runEncoder, localGenerationOptions, planOptions, taffyRoute, taffyHint, draftToMove,
 } from '../src/inference.js';
 import {generationIssue, workspaceMarkup} from '../src/workspace.js';
 import {placementMarkup, placementTarget, planStatus, previewModel} from '../src/placement.js';
@@ -237,7 +237,7 @@ test('Taffy shares the native sampler, KV controls and GPU FFN placement without
   assert.doesNotMatch(inferenceFields(s),/taffy_threads|taffy_batch/);
 });
 
-test('Taffy fallback preserves saved direct overrides and omits them from draft, MTP, TurboQuant and GPU base requests',()=>{
+test('Older Taffy hosts preserve saved direct overrides and omit them from draft, MTP, TurboQuant and GPU base requests',()=>{
   const s=taffyState({kv_type:'q4_0',speculative_tokens:'7'});
   for (const id of ['22','33']) {
     s.params.draft_model_id=id;
@@ -265,6 +265,119 @@ test('Taffy fallback preserves saved direct overrides and omits them from draft,
   s.taffy.split=false;
   assert.deepEqual(inferenceOptions(s),{gpu_ffn_layers:2});
   assert.match(taffyRoute(s),/nya handles FFN/);
+});
+
+test('Taffy distinguishes ordinary drafts from Gemma MTP and requires the matching capability',()=>{
+  const s=taffyState({draft_model_id:'22',speculative_tokens:5},{taffy_draft:true});
+  s.models[1].draft_supported=true;
+  s.models[2].architecture='gemma4-assistant';
+  for (const [id,feature,label] of [[22,'draft','draft'],[33,'mtp','MTP']]) {
+    s.params.draft_model_id=String(id);
+    s.taffy=taffyStatus({taffy:true,taffy_controls:true,taffy_options:true,['taffy_'+feature]:true});
+    const expected={draft_model_id:id,speculative_tokens:5,taffy_threads:6,taffy_batch:512};
+    assert.deepEqual(inferenceOptions(s),expected);
+    assert.deepEqual(planOptions(s,'taffy',true),expected);
+    assert.equal(taffyRoute(s),'');
+    assert.match(taffyHint(s),new RegExp('Taffy will verify '+label));
+    assert.doesNotMatch(inferenceFields(s),/data-taffy-direct hidden|nya handles/);
+    assert.equal(localGenerationOptions(s).engine,'taffy');
+    s.params.draft_model_id=id===22?'33':'22';
+    assert.match(taffyRoute(s),/nya handles speculative/);
+    assert.equal(localGenerationOptions(s).taffy_threads,undefined);
+  }
+  s.params.draft_model_id='33';
+  delete s.models[2].architecture;
+  assert.match(taffyHint(s),/verify MTP/);
+});
+
+test('CPU-only TurboQuant hosts delegate to nya when a CUDA placement is requested',()=>{
+  const caps={taffy_mtp:true,taffy_draft:true,taffy_turboquant:true};
+  for (const kv_type of ['turboquant3','turboquant4']) {
+    const s=taffyState({kv_type},caps);
+    for (const draft of ['','22','33']) {
+      s.params.draft_model_id=draft;
+      const options=localGenerationOptions(s);
+      assert.equal(options.engine,'taffy');
+      assert.equal(options.kv_type,kv_type);
+      assert.equal(options.taffy_threads,6);
+      assert.equal(options.draft_model_id,draft?Number(draft):undefined);
+      assert.deepEqual(planOptions(s,'taffy',true),inferenceOptions(s));
+      assert.match(taffyHint(s),/Taffy will .*TurboQuant KV/);
+    }
+    s.taffy.splitActive=true;
+    assert.match(taffyRoute(s),/nya handles TurboQuant/);
+    assert.equal(planOptions(s,'taffy',true).taffy_batch,undefined);
+    s.taffy.splitActive=false;
+    s.params.gpu_ffn_layers='2';
+    assert.equal(localGenerationOptions(s).taffy_threads,undefined);
+    s.params.gpu_ffn_layers='0';
+    assert.equal(localGenerationOptions(s).taffy_threads,6);
+    s.taffy.turboquant=false;
+    assert.match(taffyRoute(s),/nya handles TurboQuant/);
+  }
+});
+
+test('CUDA TurboQuant accepts split and FFN-only placement with a single target, draft or MTP',()=>{
+  const caps={taffy_turboquant:true,taffy_turboquant_cuda:true,taffy_draft:true,taffy_mtp:true};
+  for (const kv_type of ['turboquant3','turboquant4']) {
+    for (const [active,layers] of [[true,0],[true,3],[false,3],[false,0]]) {
+      const s=taffyState({kv_type,gpu_ffn_layers:String(layers)}, {...caps,taffy_split_active:active});
+      for (const id of ['','22','33']) {
+        s.params.draft_model_id=id;
+        const expected={kv_type,gpu_ffn_layers:layers,taffy_threads:6,taffy_batch:512};
+        if (id) Object.assign(expected,{draft_model_id:Number(id),speculative_tokens:4});
+        assert.deepEqual(inferenceOptions(s),expected);
+        assert.deepEqual(planOptions(s,'taffy',true),expected);
+        const call=localGenerationOptions(s);
+        assert.equal(call.engine,'taffy');
+        assert.equal(call.taffy_threads,6);
+        assert.equal(call.presence_penalty,.5);
+        assert.equal(call.frequency_penalty,-.4);
+        assert.equal(taffyRoute(s),'');
+        const fields=inferenceFields(s);
+        assert.doesNotMatch(fields,/data-taffy-direct hidden|nya handles/);
+        if (id) assert.match(fields,id==='33'?/verify MTP/:/verify draft/);
+        if (active) assert.match(fields,/entire target KV cache stays in GPU memory/);
+        else if (layers) assert.match(fields,/CUDA runs the selected FFN layers.*cache stays on CPU/);
+        else assert.doesNotMatch(fields,/stays in GPU memory|CUDA runs/);
+      }
+    }
+  }
+});
+
+test('CUDA TurboQuant still requires a CPU base, compatible draft and no paging',()=>{
+  const s=taffyState({kv_type:'turboquant4',draft_model_id:'33'},
+    {taffy_turboquant:true,taffy_turboquant_cuda:true,taffy_mtp:true,taffy_split_active:true});
+  s.runtime.models[0].compute='cuda';
+  assert.throws(()=>localGenerationOptions(s),/Select CPU in Models/);
+  s.runtime.models[0].compute='cpu';
+  s.runtime.models[2].compute='cuda';
+  assert.throws(()=>localGenerationOptions(s),/CPU for the draft/);
+  s.runtime.models[2].compute='cpu';
+  s.taffy.mtp=false;
+  assert.match(taffyHint(s),/nya handles speculative/);
+  assert.equal(planOptions(s,'taffy',true).taffy_threads,undefined);
+  s.params.draft_model_id='';
+  // The host disables the feature flags when the paged path is active.
+  s.taffy=taffyStatus({taffy:true,taffy_controls:true,taffy_options:true,taffy_split:true,
+    taffy_split_active:true,taffy_turboquant:false,taffy_turboquant_cuda:false});
+  assert.match(taffyHint(s),/nya handles TurboQuant/);
+  assert.equal(localGenerationOptions(s).taffy_batch,undefined);
+});
+
+test('Non-CPU draft providers delegate and can be moved without losing saved Taffy settings',()=>{
+  const s=taffyState({draft_model_id:'22'},{taffy_draft:true,taffy_mtp:true});
+  s.runtime.models[1].compute='cuda';
+  assert.equal(draftToMove(s),22);
+  assert.match(taffyHint(s),/nya handles this draft provider/);
+  assert.equal(localGenerationOptions(s).taffy_threads,undefined);
+  s.params.draft_model_id='33';
+  assert.equal(draftToMove(s),null);
+  assert.equal(localGenerationOptions(s).taffy_threads,6);
+  s.params.draft_model_id='22';
+  s.runtime.models[1].compute='cpu';
+  assert.equal(draftToMove(s),null);
+  assert.equal(localGenerationOptions(s).taffy_threads,6);
 });
 
 test('Thread and batch overrides are opt-in, bounded and version gated',()=>{

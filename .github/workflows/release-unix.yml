@@ -66,6 +66,16 @@ jobs:
         run: |
           node integration/llama/build_taffy.mjs --output build-cpu/taffy --jobs 3 --portable --gpu cpu
           echo "FYODOR_TAFFY_DIR=$GITHUB_WORKSPACE/build-cpu/taffy" >> "$GITHUB_ENV"
+      - name: Check Taffy draft, MTP and packed KV against target-only decoding
+        run: |
+          module=build-cpu/taffy/libtaffy.dylib
+          libs=()
+          if test "$RUNNER_OS" = Linux; then
+            module=build-cpu/taffy/libtaffy.so
+            libs=(-ldl)
+          fi
+          cc -std=c17 -O2 -Ibackend/decode integration/llama/tests/taffy_spec.c -o build-cpu/taffy-spec "${libs[@]}"
+          node integration/llama/tests/taffy_spec_fixture.mjs build-cpu/taffy-spec "$module" --turbo
       - name: Package and exercise command-line tools
         run: bash scripts/release/package-tools.sh
       - name: Stage desktop resources in the clean runner checkout
