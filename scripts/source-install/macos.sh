@@ -24,6 +24,8 @@ fy_platform_check() {
     fail "Fyodor desktop requires macOS 14 or later. Use the tools-only installer on this Mac."
   export MACOSX_DEPLOYMENT_TARGET=14.0
   need plutil
+  need otool
+  need install_name_tool
   need node
   [[ $(node -p process.arch) == "$node_arch" ]] ||
     fail "Use the native $node_arch build of Node.js for this Mac."
@@ -67,8 +69,9 @@ fy_platform_bundle() {
 </dict>
 </plist>
 EOF
+  node "$source/scripts/release/macos-runtime.mjs" "$app" "$arch"
   plutil -lint "$contents/Info.plist"
-  for file in "$contents"/MacOS/fyodor* "$resources/taffy/libtaffy.dylib"; do
+  for file in "$contents"/Frameworks/* "$contents"/MacOS/fyodor* "$resources/taffy/libtaffy.dylib"; do
     [[ -f "$file" && -x "$file" && ! -L "$file" ]] || fail "Missing executable $file."
     [[ $(lipo -archs "$file") == "$arch" ]] || fail "Expected a native $arch executable at $file."
     codesign --force --sign - --timestamp=none "$file"
@@ -76,4 +79,8 @@ EOF
   codesign --force --sign - --timestamp=none "$app"
   codesign --verify --deep --strict "$app"
   node "$source/scripts/release/smoke-backend.mjs" "$contents/MacOS"
+  if [[ "$bin" == "$stage/bin" ]]; then
+    # The source installation's CLI must launch the same relocatable app.
+    ln -sf ../Fyodor.app/Contents/MacOS/fyodor-gui "$bin/fyodor-gui"
+  fi
 }

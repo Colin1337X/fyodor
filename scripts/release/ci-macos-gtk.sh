@@ -7,6 +7,7 @@ if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
     exit 1
 fi
 
+packages=(pkgconf gtk4 adwaita-icon-theme shared-mime-info)
 if [[ $(uname -m) == x86_64 ]]; then
     # Current formulae would build GTK and its toolchain from source on Intel.
     # This snapshot has the Sonoma x86_64 bottles for GTK 4.22.4 and its dependencies.
@@ -20,9 +21,9 @@ if [[ $(uname -m) == x86_64 ]]; then
     git -C "$core" checkout --quiet --detach "$revision"
     export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1
     export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_UPGRADE=1
-    brew install --force-bottle pkgconf gtk4
+    brew install --force-bottle "${packages[@]}"
 else
-    brew install pkgconf gtk4
+    brew install "${packages[@]}"
 fi
 pkg-config --print-errors --atleast-version=4.6 gtk4
 pkg-config --modversion gtk4

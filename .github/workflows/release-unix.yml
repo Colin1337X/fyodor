@@ -50,7 +50,9 @@ jobs:
             libgtk-4-dev file xvfb xauth
       - name: Install macOS desktop dependencies
         if: runner.os == 'macOS'
-        run: bash scripts/release/ci-macos-gtk.sh
+        run: |
+          node --test scripts/release/tests/macos-runtime.test.mjs
+          bash scripts/release/ci-macos-gtk.sh
       - name: Build native CPU executables
         run: |
           cmake -S . -B build-cpu -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFYODOR_GUI=ON \
@@ -158,7 +160,9 @@ jobs:
             app="$prefix/Fyodor.app"
             codesign --verify --deep --strict "$app"
             test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = "$RELEASE_VERSION"
-            "$app/Contents/MacOS/fyodor-gui" --help
+            test -L "$prefix/bin/fyodor-gui"
+            "$prefix/bin/fyodor-gui" --help
+            bash scripts/release/smoke-macos.sh "$app"
             node scripts/release/smoke-backend.mjs "$app/Contents/MacOS"
           else
             grep -Fxq "Exec=\"$prefix/bin/fyodor-gui\"" "$prefix/share/applications/fyodor.desktop"

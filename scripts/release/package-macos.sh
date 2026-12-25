@@ -60,7 +60,7 @@ for file in "$bin"/fyodor* "$bin/taffy/libtaffy.dylib"; do
   test "$(lipo -archs "$file")" = "$arch"
   codesign --verify --strict "$file"
 done
-"$bin/fyodor-gui" --help
+bash scripts/release/smoke-macos.sh "$app"
 node scripts/release/smoke-backend.mjs "$bin"
 hdiutil detach "$mountpoint"
 mounted=false

@@ -569,10 +569,98 @@ static char *binary_dir(const char *argv0)
 #endif
     if (!path) path = g_find_program_in_path(argv0);
     if (!path) return NULL;
+#ifdef __APPLE__
+    /* The source installer links bin/fyodor-gui into the application. */
+    char *resolved = realpath(path, NULL);
+    if (resolved) {
+        g_free(path);
+        path = g_strdup(resolved);
+        free(resolved);
+    }
+#endif
     char *dir = g_path_get_dirname(path);
     g_free(path);
     return dir;
 }
+
+#if defined(G_OS_WIN32) || defined(__APPLE__)
+static void bundle_path(const char *key, const char *root, const char *relative)
+{
+    char *path = g_canonicalize_filename(relative, root);
+    g_setenv(key, path, TRUE);
+    g_free(path);
+}
+
+/* Resolve paths before GTK or GIO caches the host's installation directories.
+ * Build-tree executables continue using the developer's installed runtime. */
+static gboolean configure_bundle(const char *bin)
+{
+    if (!bin || !g_path_is_absolute(bin)) return FALSE;
+#ifdef G_OS_WIN32
+    char *root = g_build_filename(bin, "gtk", NULL);
+#else
+    if (!g_str_has_suffix(bin, "/Contents/MacOS")) return FALSE;
+    char *root = g_canonicalize_filename("../Resources", bin);
+#endif
+    if (!g_file_test(root, G_FILE_TEST_IS_DIR)) {
+        g_free(root);
+        return FALSE;
+    }
+    g_setenv("GTK_DATA_PREFIX", root, TRUE);
+    g_setenv("GTK_EXE_PREFIX", root, TRUE);
+    bundle_path("XDG_DATA_DIRS", root, "share");
+    bundle_path("GSETTINGS_SCHEMA_DIR", root, "share/glib-2.0/schemas");
+    bundle_path("GTK_PATH", root, "lib/gtk-4.0");
+    bundle_path("GIO_MODULE_DIR", root, "lib/gio/modules");
+#ifdef __APPLE__
+    g_setenv("GSETTINGS_BACKEND", "memory", TRUE);
+    bundle_path("FONTCONFIG_PATH", root, "etc/fonts");
+    bundle_path("FONTCONFIG_FILE", root, "etc/fonts/fonts.conf");
+    bundle_path("GDK_PIXBUF_MODULE_FILE", root, "lib/gdk-pixbuf-2.0/loaders.cache");
+    bundle_path("GDK_PIXBUF_MODULEDIR", root, "../Frameworks");
+#endif
+    g_free(root);
+    return TRUE;
+}
+
+static gboolean check_bundle(gboolean smoke)
+{
+    GtkIconTheme *theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
+#ifdef G_OS_WIN32
+    char *icons = g_build_filename(g_getenv("GTK_DATA_PREFIX"), "share", "gtk-icons.gresource", NULL);
+    GError *error = NULL;
+    GResource *resource = g_resource_load(icons, &error);
+    g_free(icons);
+    if (!resource) {
+        g_printerr("Cannot load bundled GTK icons: %s\n", error->message);
+        g_error_free(error);
+        return FALSE;
+    }
+    g_resources_register(resource);
+    g_resource_unref(resource);
+    gtk_icon_theme_add_resource_path(theme, "/org/fyodor/icons");
+#endif
+    if (!smoke) return TRUE;
+    GSettingsSchemaSource *source = g_settings_schema_source_get_default();
+    GSettingsSchema *schema = source ? g_settings_schema_source_lookup(
+        source, "org.gtk.gtk4.Settings.FileChooser", TRUE) : NULL;
+    if (!schema) {
+        g_printerr("Bundled GTK file chooser schema is missing.\n");
+        return FALSE;
+    }
+    g_settings_schema_unref(schema);
+    for (int i = 0; i < PAGE_COUNT; ++i) {
+#ifdef __APPLE__
+        if (i != PAGE_RESOURCES) continue;
+#endif
+        if (!gtk_icon_theme_has_icon(theme, destinations[i].icon)) {
+            g_printerr("Missing GTK icon: %s\n", destinations[i].icon);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+#endif
 
 char *sibling(Workspace *app, const char *name)
 {
@@ -651,6 +739,11 @@ static int run(int argc, char **argv)
     }
     char *tmp = smoke ? g_dir_make_tmp("fyodor-gui-XXXXXX", NULL) : NULL;
     if (smoke && !tmp) return 1;
+    char *bin = binary_dir(argv[0]);
+    app.bin = bin;
+#if defined(G_OS_WIN32) || defined(__APPLE__)
+    gboolean bundled = configure_bundle(bin);
+#endif
     char *test_file = tmp ? g_build_filename(tmp, "workspace.db", NULL) : NULL;
     char *default_path = !app.path && !smoke ? fyodor_workspace_path() : NULL;
     if (smoke) app.path = test_file;
@@ -673,8 +766,13 @@ static int run(int argc, char **argv)
             g_free(prefs);
             goto finish;
         }
-        char *bin = binary_dir(argv[0]);
-        app.bin = bin;
+#if defined(G_OS_WIN32) || defined(__APPLE__)
+        if (bundled && !check_bundle(smoke)) {
+            app.exit_status = 1;
+            g_free(prefs);
+            goto finish;
+        }
+#endif
         char *trainer = sibling(&app, "fyodor-train");
         app.trainer = trainer;
         char *bench = sibling(&app, "fyodor-bench");
@@ -719,7 +817,6 @@ static int run(int argc, char **argv)
         }
         gtk_window_destroy(app.window);
         g_free(prefs);
-        g_free(bin);
         g_free(trainer);
         g_free(bench);
 finish:
@@ -730,6 +827,7 @@ finish:
         fyodor_resource_record_free(&app.current);
         fyodor_store_close(app.store);
     }
+    g_free(bin);
     free(default_path);
     if (tmp) {
         g_remove(test_file);

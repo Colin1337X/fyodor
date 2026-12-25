@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(fyodor VERSION 0.5.0 LANGUAGES C)
+    project(fyodor VERSION 0.5.1 LANGUAGES C)
     include(CTest)
 endif()
 
@@ -25,6 +25,7 @@ option(NYA_FETCH_ONNXRUNTIME "Download the pinned optional ONNX Runtime SDK" OFF
 option(NYA_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(NYA_ENABLE_IPO "Enable checked interprocedural optimization" OFF)
 option(NYA_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(FYODOR_COMPACT_RELEASE "Trim unused code and optimize the interface and SQLite for size in release builds" ON)
 
 if(APPLE)
     # Strict POSIX mode otherwise hides the Darwin types and file locks used
@@ -334,6 +335,9 @@ if(NOT FYODOR_GUI STREQUAL "OFF" AND EXISTS "${gui_dir}/main.c")
             if(MSVC)
                 target_link_options(fyodor-gui PRIVATE /ENTRY:mainCRTStartup)
             endif()
+        elseif(APPLE)
+            # The application packager rewrites the Homebrew dependency paths.
+            target_link_options(fyodor-gui PRIVATE "LINKER:-headerpad_max_install_names")
         endif()
         nya_copy_provider(fyodor-gui)
         install(TARGETS fyodor-gui RUNTIME DESTINATION bin)
@@ -1090,6 +1094,42 @@ if(MINGW)
     target_link_options(fyodor-tui PRIVATE -municode)
 endif()
 nya_copy_provider(fyodor-tui)
+
+# SQLite and the interface code are linked into several executables. Keep the
+# compiler's speed settings for inference and training, including CPU kernels.
+if(FYODOR_COMPACT_RELEASE AND NOT NYA_ENABLE_SANITIZERS)
+    set(compact_config "$<CONFIG:Release,MinSizeRel>")
+    set(size_targets fyodor-sqlite fyodor-app fyodor-client fyodor-theme
+                     fyodor-terminal fyodor-monitor fyodor-gui fyodor fyodor-tui)
+    foreach(target IN ITEMS ${size_targets} fyodor-plan fyodor-train fyodor-bench
+                            fyodor-backend nya-server fyodor-inference fyodor-decode nya-engine)
+        if(NOT TARGET ${target})
+            continue()
+        endif()
+        get_target_property(kind ${target} TYPE)
+        if(MSVC)
+            if(kind STREQUAL "EXECUTABLE")
+                target_link_options(${target} PRIVATE "$<${compact_config}:/OPT:REF;/OPT:ICF>")
+            endif()
+        elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            if(target IN_LIST size_targets)
+                target_compile_options(${target} PRIVATE "$<$<AND:${compact_config},$<COMPILE_LANGUAGE:C>>:-Os>")
+            endif()
+            if(NOT APPLE)
+                target_compile_options(${target} PRIVATE
+                    "$<$<AND:${compact_config},$<COMPILE_LANGUAGE:C>>:-ffunction-sections;-fdata-sections>")
+            endif()
+            if(kind STREQUAL "EXECUTABLE")
+                if(APPLE)
+                    target_link_options(${target} PRIVATE "$<${compact_config}:LINKER:-dead_strip,-x>")
+                elseif(MINGW OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                    target_link_options(${target} PRIVATE "$<${compact_config}:LINKER:--gc-sections>")
+                endif()
+            endif()
+        endif()
+    endforeach()
+endif()
+
 if(BUILD_TESTING)
     add_executable(nya-test-tui tests/test_tui_monitor.c tui/state.c tui/render.c)
     nya_target_policy(nya-test-tui)

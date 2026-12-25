@@ -34,6 +34,7 @@ if (platform === 'windows') {
   files.push('scripts/installer/compile.ps1', 'CUDA', 'optcpp');
 } else {
   if (platform === 'linux') files.push('CUDA');
+  if (platform === 'macos') files.push('scripts/release/macos-runtime.mjs');
   files.push('scripts/source-install/install.sh', 'scripts/source-install/cpu.sh',
     'scripts/source-install/' + platform + '.sh');
 }
