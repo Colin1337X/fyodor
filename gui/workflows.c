@@ -306,7 +306,7 @@ static GtkWidget *item_button(Workflows *w, const char *text, GCallback callback
     return item;
 }
 
-static void sync(Workflows *w)
+static void sync_workflow_controls(Workflows *w)
 {
     Definition *d = &w->definition;
     gboolean open = d->count > 0;
@@ -342,7 +342,7 @@ static void edited(GObject *object, Workflows *w)
     (void)object;
     if (w->updating || w->dirty) return;
     w->dirty = TRUE;
-    sync(w);
+    sync_workflow_controls(w);
 }
 
 static void picked(GObject *object, GParamSpec *spec, Workflows *w)
@@ -449,7 +449,7 @@ static void show_step(Workflows *w, guint index)
     gtk_widget_set_sensitive(w->down, index + 1 < d->count);
     gtk_widget_set_sensitive(w->remove, d->count > 1);
     w->updating = FALSE;
-    sync(w);
+    sync_workflow_controls(w);
 }
 
 static void add_step(GtkWidget *source, Workflows *w)
@@ -518,7 +518,7 @@ static void clear_editor(Workflows *w)
     set_contents(w->output, "");
     set_contents(w->trace, "");
     gtk_widget_set_visible(w->saved_panel, FALSE);
-    sync(w);
+    sync_workflow_controls(w);
 }
 
 static gboolean can_replace(Workflows *w)
@@ -700,7 +700,7 @@ static void browse(GtkWidget *source, Workflows *w)
 {
     if (source == w->history) w->runs = TRUE;
     if (source == w->definitions) w->runs = FALSE;
-    sync(w);
+    sync_workflow_controls(w);
     catalog(w, source == w->more_agents, source == w->next || source == w->more_agents);
 }
 
@@ -780,7 +780,7 @@ static void finish(Workflows *w, const char *status, const char *error)
     }
     free_run(r);
     w->running = NULL;
-    sync(w);
+    sync_workflow_controls(w);
 }
 
 static void advance(Workflows *w);
@@ -983,7 +983,7 @@ static void execute(GtkWidget *source, Workflows *w)
     w->running = run;
     set_contents(w->output, "");
     set_contents(w->trace, "");
-    sync(w);
+    sync_workflow_controls(w);
     advance(w);
 }
 
@@ -994,7 +994,7 @@ static void discard_run(GtkWidget *source, Workflows *w)
     set_contents(w->trace, "");
     set_contents(w->output, "");
     message(w, "");
-    sync(w);
+    sync_workflow_controls(w);
 }
 
 static void save_run(GtkWidget *source, Workflows *w)
@@ -1026,7 +1026,7 @@ static void save_run(GtkWidget *source, Workflows *w)
     message(w, "Saved the workflow run.");
     w->runs = TRUE;
     catalog(w, FALSE, FALSE);
-    sync(w);
+    sync_workflow_controls(w);
 }
 
 static GtkWidget *text_area(Workflows *w, GtkWidget **out, int height, gboolean editable, gboolean tracked)
@@ -1171,7 +1171,7 @@ GtkWidget *build_workflows(Workspace *app)
     append(body, w->launch = runner(w));
     append(page, resource_page(body, columns));
     g_signal_connect(page, "map", G_CALLBACK(browse), w);
-    sync(w);
+    sync_workflow_controls(w);
     return page;
 }
 

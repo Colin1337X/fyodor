@@ -473,7 +473,7 @@ static const char *provider(const char *name)
     return name;
 }
 
-static void stat(GtkWidget *parent, const char *title, const char *value)
+static void benchmark_stat(GtkWidget *parent, const char *title, const char *value)
 {
     GtkWidget *group = box(GTK_ORIENTATION_VERTICAL, 3, NULL);
     append(group, caption(title, "muted"));
@@ -541,13 +541,13 @@ static void show_parity(Report *r, GtkWidget *parent)
     GtkWidget *top = pair(header), *bottom = pair(header);
     char value[32];
     g_snprintf(value, sizeof(value), "%u / 15", r->matched);
-    stat(top, "Identical sequences", value);
+    benchmark_stat(top, "Identical sequences", value);
     g_snprintf(value, sizeof(value), "%u / 15", r->groups);
-    stat(top, "Matching MTP groups", value);
+    benchmark_stat(top, "Matching MTP groups", value);
     g_snprintf(value, sizeof(value), "%u / 3", r->baseline);
-    stat(bottom, "At least as fast", value);
+    benchmark_stat(bottom, "At least as fast", value);
     g_snprintf(value, sizeof(value), "%u / 3", r->target);
-    stat(bottom, "Fyodor ≥ 30 tok/s", value);
+    benchmark_stat(bottom, "Fyodor ≥ 30 tok/s", value);
     line(header, "type", "%s", r->target < 3 ? "30 tok/s target missed" : "Release unverified");
     GtkWidget *chart = section(parent, "MEDIAN DECODE   /   TOKENS PER SECOND");
     GtkWidget *goal = gtk_check_button_new_with_label("Mark the 30 tok/s goal");

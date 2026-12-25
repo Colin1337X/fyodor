@@ -39,7 +39,7 @@ static GtkWidget *pane(GtkWidget *parent, const char *title)
     return card;
 }
 
-static GtkWidget *stat(GtkWidget *parent, const char *title)
+static GtkWidget *dashboard_stat(GtkWidget *parent, const char *title)
 {
     GtkWidget *card = pane(parent, title);
     GtkWidget *value = label("—", "metric");
@@ -66,8 +66,8 @@ static GtkWidget *overview(Workspace *app, Dashboard *d)
     append(hero, buttons);
     GtkWidget *row = box(GTK_ORIENTATION_HORIZONTAL, 12, NULL);
     gtk_box_set_homogeneous(GTK_BOX(row), TRUE);
-    d->model_count = stat(row, "LOADED");
-    d->runtime = stat(row, "RUNTIME");
+    d->model_count = dashboard_stat(row, "LOADED");
+    d->runtime = dashboard_stat(row, "RUNTIME");
     append(body, row);
     GtkWidget *columns = box(GTK_ORIENTATION_VERTICAL, 12, NULL);
     append(body, columns);
