@@ -89,10 +89,12 @@ printf '[Updates]\nDaily=true\nDownload=true\n' > "$work/workspace.db.upgrade.in
 PATH=/usr/bin:/bin:/usr/sbin:/sbin "$client/Contents/MacOS/fyodor-gui" \
   --store "$work/workspace.db" --namespace upgrade --page settings &
 pid=$!
-for ((i=0; i<180; i++)); do
+# On hosted Intel Macs the first desktop launch and the transfer together
+# can take over two minutes. Leave headroom for slower runners.
+for ((i=0; i<300; i++)); do
   kill -0 "$pid" 2>/dev/null || fail 'Previous desktop exited before downloading the update.'
   [[ ! -f "$download" ]] || break
-  if ((i == 45 || i == 120)); then
+  if ((i == 45 || i == 120 || i == 240)); then
     ps -p "$pid" -o state,etime,pcpu,comm
     find "$folder" -maxdepth 1 -name '.fyodor-*.part' -exec stat -f 'Partial download %z bytes' {} \;
   fi
