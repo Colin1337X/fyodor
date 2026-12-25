@@ -14,10 +14,9 @@ const copy = (src, dest) => { mkdir(dirname(dest)); copyFileSync(src, dest); };
 const material = /^(authors?|copying|copyright|licen[cs]e|notice|lgpl|gpl|ftl)([._-]|$)/i;
 
 export function loadCommands(text) {
-  const result = { deps: [], paths: [], min: '0', signed: false };
+  const result = { deps: [], paths: [], min: '0' };
   for (const block of text.split(/^Load command \d+$/m)) {
     const cmd = block.match(/^\s*cmd (LC_\w+)/m)?.[1];
-    if (cmd === 'LC_CODE_SIGNATURE') result.signed = true;
     if (cmd === 'LC_BUILD_VERSION' || cmd === 'LC_VERSION_MIN_MACOSX')
       result.min = block.match(/^\s*(?:minos|version) ([\d.]+)/m)?.[1] || '0';
     if (!/^LC_(?:(?:LOAD|LOAD_WEAK|REEXPORT|LAZY_LOAD|LOAD_UPWARD|ID)_DYLIB|RPATH)$/.test(cmd)) continue;
@@ -169,7 +168,8 @@ function bundle(app, arch) {
       args.push('-change', name, '@loader_path/' + relative(dirname(dest), next));
     }
     if (!args.length) continue;
-    if (info.signed) run('codesign', '--remove-signature', dest);
+    // Stripping the existing signature first can leave padding in __LINKEDIT
+    // that install_name_tool rejects. Sign all relocated images after editing.
     run('install_name_tool', ...args, dest);
     const linked = inspect(dest);
     assert.ok(!linked.paths.length && linked.deps.every(name => system(name) ||

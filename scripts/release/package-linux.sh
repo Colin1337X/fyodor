@@ -57,6 +57,10 @@ printf 'Snow falls. %.0s' {1..10} > "$work/corpus"
   --steps 35 --lr 0.02 --threads 1 --dimension 16 --ff 32 --layers 1 --heads 2 \
   --kv-heads 1 --context 32768 > "$work/train.log"
 smoke=("$root/bin/fyodor" gui --smoke-test --model "$work/tiny model.gguf")
+# Exercise the same symlinked temporary directory layout used by macOS.
+mkdir "$work/scratch"
+ln -s "$work/scratch" "$work/tmp"
+export TMPDIR="$work/tmp"
 if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
   timeout 30s "${smoke[@]}"
 else

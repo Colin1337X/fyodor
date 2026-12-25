@@ -31,7 +31,7 @@ Load command 5
 Load command 6
           cmd LC_CODE_SIGNATURE`);
   assert.deepEqual(info, {
-    id: '/opt/homebrew/lib/libGTK.dylib', min: '14.2', signed: true, paths: ['/Users/Test Folder/lib'],
+    id: '/opt/homebrew/lib/libGTK.dylib', min: '14.2', paths: ['/Users/Test Folder/lib'],
     deps: ['/usr/lib/libSystem.B.dylib', '@rpath/libgdk.dylib', '/opt/homebrew/lib/libcairo.dylib'],
   });
   assert.throws(() => loadCommands('Load command 0\n cmd LC_LOAD_DYLIB\n name ???'), /Unrecognized/);

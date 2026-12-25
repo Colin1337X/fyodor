@@ -1,3 +1,6 @@
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
 #include "gui.h"
 #include "compute.h"
 #include "gui_assets.h"
@@ -780,6 +783,17 @@ static int run(int argc, char **argv)
         }
     }
     char *tmp = smoke ? g_dir_make_tmp("fyodor-gui-XXXXXX", NULL) : NULL;
+#ifndef G_OS_WIN32
+    /* A macOS TMPDIR under /var passes through a symlink. Resolve just the
+     * test directory so SQLite's no-follow policy still protects chat files. */
+    if (tmp) {
+        char *physical = realpath(tmp, NULL);
+        if (!physical) g_rmdir(tmp);
+        g_free(tmp);
+        tmp = g_strdup(physical);
+        free(physical);
+    }
+#endif
     if (smoke && !tmp) return 1;
     char *bin = binary_dir(argv[0]);
     app.bin = bin;
