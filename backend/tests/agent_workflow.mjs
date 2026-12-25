@@ -169,7 +169,9 @@ test('authenticated local CPU model through installed CLI', { skip: !cli, timeou
     FYODOR_MODEL: '' };
   delete env.FYODOR_STORE_PATH;
   const data = join(root, 'corpus'), model = join(root, 'tiny.gguf');
-  writeFileSync(data, 'Snow falls. '.repeat(10));
+  // Each byte has one successor. The tiny model learns a complete ASCII
+  // cycle even when the server chooses a different sampling seed per turn.
+  writeFileSync(data, 'Snow. '.repeat(20));
   await run([cli], ['train', '--compute', 'cpu', '--data', data, '--output', model, '--steps', '35',
     '--lr', '0.02', '--threads', '1', '--dimension', '16', '--ff', '32', '--layers', '1', '--heads', '2',
     '--kv-heads', '1', '--context', '32768'], env, '', 30000);
