@@ -38,7 +38,7 @@ export function showCompanion(getProvider, status) {
   if (document.querySelector("dialog[open]")) return;
   status.textContent = "";
   const windows = /^Win/i.test(navigator.userAgentData?.platform || navigator.platform);
-  const available = windows && !!window.__TAURI_INTERNALS__;
+  const available = windows && !!(import.meta.env.DEV && window.fyodorTestHost);
   const dialog = document.createElement("dialog");
   dialog.id = "companion-launch";
   dialog.setAttribute("aria-labelledby", "companion-title");
@@ -74,7 +74,7 @@ export function showCompanion(getProvider, status) {
   document.body.append(dialog);
   if (!available) {
     element("#companion-options").hidden = true;
-    problem.textContent = "Open Fyodor Desktop on Windows to start Companion.";
+    problem.textContent = "Run fyodor agent --desktop on Windows to start Companion.";
     start.hidden = true;
     cancel.textContent = "Close";
     dialog.showModal();

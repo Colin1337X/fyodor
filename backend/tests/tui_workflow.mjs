@@ -24,13 +24,24 @@ workspace('fyodor-tui-', root => {
     assert(!out.includes('\x1b'));
   }
   run(tui, base);
-  run(tui, [], { expected: 2 });
+  // Bare invocation uses the desktop store and workspace namespace. Always
+  // redirect the default store into this test's temporary directory.
+  const env = { ...process.env, FYODOR_STORE_PATH: join(root, 'default store 文.db') };
+  contains(run(tui, [], { env, input: ':resource create note Welcome "My draft"\nquit\n' }), 'Command exit 0');
+  contains(run(tui, ['--snapshot'], { env }), 'workspace', 'Welcome', 'My draft');
+  contains(run(tui, ['--snapshot', '--store', env.FYODOR_STORE_PATH], { env }), 'Welcome');
+  contains(run(tui, ['--namespace', 'other', '--snapshot', '--size', '45x14'], { env }),
+    'GET STARTED', 'Your workspace is empty', ':resource create note Ideas "My draft"');
+  contains(run(tui, [...base, '--snapshot'], { env }), 'Note 00');
+  for (const args of [['--store'], ['--namespace'], ['--store', '--snapshot'], ['--namespace', 'test', '--namespace', 'other']]) {
+    run(tui, args, { env, expected: 2 });
+  }
   for (const options of [['--theme', 'not-a-theme'], ['--color', 'invalid']]) {
-    run(tui, [...base, ...options], { input: 'quit\n', expected: 2 });
+    run(tui, [...base, ...options], { expected: 2 });
   }
   assert.equal(lines(run(tui, ['--themes'])).length, 10);
   contains(run(tui, ['--licenses']), 'Copyright (c) 2021 Catppuccin');
-  contains(run(tui, ['--help']), '--filter', '--snapshot');
+  contains(run(tui, ['--help']), '--filter', '--kind', '--preview', '--snapshot');
 
   function browse(args, input = '', expected = 0) {
     const out = run(tui, [...base, ...args], { input, expected });
@@ -68,6 +79,38 @@ workspace('fyodor-tui-', root => {
   contains(frame, 'Recent note 21', 'r2 ');
   assert(!frame.includes('Note 00'));
   contains(browse(['--snapshot', '--filter', 'zzzzzz']), 'No matching resources');
+  // At the split threshold a preview belongs to the right pane. On a
+  // narrower display opt-in previews stack below the rows, leaving room for
+  // the selected row, metadata and content. Footer keys are always complete.
+  for (const [width, height] of [[45, 8], [45, 13], [45, 14], [58, 14], [64, 15], [80, 24],
+    [94, 20], [95, 14], [128, 29], [160, 32], [300, 100]]) {
+    for (const mode of ['auto', 'on', 'off']) {
+      const frame = lines(browse(['--snapshot', '--preview', mode, '--size', width + 'x' + height]));
+      assert.equal(frame.length, height);
+      assert(frame.every(row => row.length < width));
+      assert(frame.slice(-2).every(row => !row.includes('...')));
+      contains(frame.at(-1), 'q Quit');
+      const preview = frame.findIndex(row => row.includes('PREVIEW'));
+      if (height < 14 || mode === 'off' || (mode === 'auto' && width < 95)) {
+        assert.equal(preview, -1);
+        assert(!frame.join('').includes('injected'));
+        if (width >= 80) contains(frame[2], 'UPDATED');
+      } else {
+        assert(width < 95 ? preview > 3 : preview === 2);
+        contains(frame.join('\n'), 'Note 00', 'body', escaped);
+      }
+    }
+  }
+  run(cli, [...base, 'resource', 'create', 'document', 'Recent note document', 'document text']);
+  const docs = browse(['--snapshot', '--kind', 'document', '--filter', 'rEcEnt']);
+  contains(docs, '[document]', '/rEcEnt', 'Recent note document', 'document text');
+  assert(!docs.includes('Recent note 21'));
+  out = browse(['--kind', 'note'], 'list\nnext\nfilter recent\nkind document\nkind all\nkind unknown\nclear\n');
+  contains(out, 'Kind: note', 'Page 2   2 items', 'Recent note 21', 'Kind: document', 'Recent note document',
+    'Page 1   2 items\n', 'Unknown resource kind', 'Page 1   20 items');
+  for (const options of [['--preview', 'maybe'], ['--kind', 'unknown'], ['--preview'], ['--kind']]) {
+    browse(options, '', 2);
+  }
   for (const size of ['-1x20', '300x0', '301x25', '100x101', '80x24oops']) {
     browse(['--snapshot', '--size', size], '', 2);
   }

@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { json, startBackend, terminate, text, waitExit } from './native_http.mjs';
 
 async function check(server, model, engine, env) {
-  const origin = 'http://tauri.localhost';
+  const origin = 'http://localhost:5173';
   const post = (route, data, status = 200) =>
     server.request('/api/v1/' + route, { data, origin, status, timeout: 20_000 });
   const request = (route, data) => json(post(route, data));

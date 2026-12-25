@@ -15,9 +15,14 @@ workspace('fyodor-resource-pty-', root => {
   }
   const steps = [
     ['', 'local administrator'],
+    ['f', '[note]'],
+    ['f', '/ Search title'],
+    ['v', 'UPDATED'],
+    ['v', 'PREVIEW'],
     ['\x1b[B\r', 'UNIQUE_DETAIL_1'],
     ['b\x1bOA\r', 'UNIQUE_DETAIL_0'],
     ['\x1b[F', 'LONG_LINE_049'],
+    ['j', 'LONG_LINE_027'], // End keeps the final 23 rows visible.
     ['\x1b[H', 'UNIQUE_DETAIL_0'],
     ['\x1b[6~', 'LONG_LINE_025'],
     ['\x1b[5~', 'UNIQUE_DETAIL_0'],

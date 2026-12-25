@@ -325,7 +325,7 @@ function trainingView(){
     viewRoot.querySelector('#train-qlora').focus();
   };
   updateTrainingDevices();
-  if(window.__TAURI_INTERNALS__&&!ui.trainingDevicesChecked)refreshTrainingDevices();
+  if((import.meta.env.DEV && window.fyodorTestHost)&&!ui.trainingDevicesChecked)refreshTrainingDevices();
   updateTrainingLive();
 }
 function trainingNumber(id,label,min,extra=""){return `<label>${label}<input data-train="${id}" type="number" min="${min}" value="${esc(s.training[id])}" ${extra}></label>`}
@@ -381,7 +381,7 @@ function paintRanges(){
 // Runtime data is read from the engine, including compiled capabilities and
 // the actual provider attached to each model. Never label an offline model CPU.
 async function loadSplitPreference(){
-  if(!window.__TAURI_INTERNALS__)return;
+  if(!(import.meta.env.DEV && window.fyodorTestHost))return;
   try {
     const choice=await invokeDesktop('taffy_split_preference');
     if(typeof choice?.enabled!=='boolean'||typeof choice.overridden!=='boolean')return;
@@ -439,7 +439,7 @@ function reconcileDraft(){
 async function changeAuxiliary(role){
   if (s.actionBusy || s.busy) return;
   try {
-    const path=role==='unload' ? '' : window.__TAURI_INTERNALS__ ? await chooseModel() : window.prompt('Local GGUF path')?.trim();
+    const path=role==='unload' ? '' : (import.meta.env.DEV && window.fyodorTestHost) ? await chooseModel() : window.prompt('Local GGUF path')?.trim();
     if(role!=='unload'&&!path)return;
     if(s.actionBusy||s.busy)return;
     s.actionBusy=true;
@@ -523,7 +523,7 @@ function inspectMemory(){
 async function load(recent){
   if(s.actionBusy||s.busy)return;
   try {
-    const path=recent||(window.__TAURI_INTERNALS__?await chooseModel():window.prompt("Local model path (for example D:/Models/model.gguf)")?.trim());
+    const path=recent||((import.meta.env.DEV && window.fyodorTestHost)?await chooseModel():window.prompt("Local model path (for example D:/Models/model.gguf)")?.trim());
     if(!path)return;
     if(/\.gguf$/i.test(path))memoryPreview({path,onLoad:()=>registerModel(path),
       compute:s.engine==='taffy'?s.engine:undefined});
@@ -686,11 +686,11 @@ async function generate(prompt,source="chat"){
 function updateTrainingDevices(){
   const note=document.querySelector('#training-backend-note');
   if(!note)return;
-  const desktop=!!window.__TAURI_INTERNALS__, pending=ui.trainingDevicesPending;
+  const desktop=!!(import.meta.env.DEV && window.fyodorTestHost), pending=ui.trainingDevicesPending;
   const busy=s.trainStatus.running || ui.launchingTraining;
   const cuda=ui.trainingDevices?.cuda===true && !pending;
   const qloraReady=!pending && supportsQLoRA(ui.trainingDevices);
-  note.textContent=!desktop?'Open Fyodor Desktop to start training.':
+  note.textContent=!desktop?'Run fyodor train in a terminal to start training.':
     pending?'Checking available devices…':ui.trainingDevicesError ||
     (cuda?'CPU and CUDA available.':'CPU available. CUDA requires a compatible GPU and trainer build.');
   document.querySelector('#refresh-training').disabled=!desktop || pending || busy;
@@ -708,7 +708,7 @@ function updateTrainingDevices(){
     ui.trainingDevices?.[s.training.compute]!==true || (s.training.qlora && !qloraReady);
 }
 async function refreshTrainingDevices(){
-  if(ui.trainingDevicesPending || !window.__TAURI_INTERNALS__)return;
+  if(ui.trainingDevicesPending || !(import.meta.env.DEV && window.fyodorTestHost))return;
   ui.trainingDevicesPending=true;ui.trainingDevicesChecked=true;updateTrainingDevices();
   try {
     ui.trainingDevices=await invokeDesktop('training_capabilities');
@@ -722,7 +722,7 @@ async function refreshTrainingDevices(){
   }
 }
 async function refreshTraining(){
-  if(!window.__TAURI_INTERNALS__)return;
+  if(!(import.meta.env.DEV && window.fyodorTestHost))return;
   try {
     s.trainStatus=await invokeDesktop('training_status');
     jobs.update();
@@ -739,7 +739,7 @@ async function refreshTraining(){
     updateTrainingLive();
   } catch(error){log(error.message,'trainer')}
 }
-async function refreshLogs(){if(window.__TAURI_INTERNALS__)try{s.logs=(await invokeDesktop("runtime_logs")).slice(-2000).map(sanitize)}catch(error){log(error.message,"ui")}if(s.view==="logs")updateLogOutput()}
+async function refreshLogs(){if((import.meta.env.DEV && window.fyodorTestHost))try{s.logs=(await invokeDesktop("runtime_logs")).slice(-2000).map(sanitize)}catch(error){log(error.message,"ui")}if(s.view==="logs")updateLogOutput()}
 function updateTrainingLive(){
   const n=document.querySelector('#training-live');if(!n)return;
   const lines=currentTrainingLines(s.logs),points=[];
@@ -825,7 +825,7 @@ document.addEventListener("click",async event=>{
   }
   if(event.target.closest("#stop-training"))try{await invokeDesktop("stop_training");await refreshTraining()}catch(error){toast(error.message,"error")}
   if(event.target.closest("#refresh-logs"))refreshLogs();if(event.target.closest("#copy-logs")){await navigator.clipboard.writeText([...s.appLogs,...s.logs].join("\n"));toast("logs copied","success")}
-  if(event.target.closest("#clear-logs")){s.appLogs=[];if(window.__TAURI_INTERNALS__)await invokeDesktop("clear_runtime_logs");s.logs=[];logsView()}
+  if(event.target.closest("#clear-logs")){s.appLogs=[];if((import.meta.env.DEV && window.fyodorTestHost))await invokeDesktop("clear_runtime_logs");s.logs=[];logsView()}
 });
 document.addEventListener("input",event=>{
   if(event.target.id==="prompt"){chat().draft=event.target.value;save()}

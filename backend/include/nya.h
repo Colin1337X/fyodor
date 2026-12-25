@@ -3,8 +3,8 @@
 
 /* The public engine version is kept in one place for logs and API replies. */
 #define NYA_VERSION_MAJOR 0
-#define NYA_VERSION_MINOR 4
-#define NYA_VERSION_PATCH 4
+#define NYA_VERSION_MINOR 5
+#define NYA_VERSION_PATCH 0
 
 /* Every JSON reply uses this protocol version. */
 #define NYA_API_VERSION 1

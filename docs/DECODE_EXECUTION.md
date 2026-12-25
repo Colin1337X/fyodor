@@ -8,15 +8,7 @@ The [Windows x64 installer](E:/fyodor-run/packaging/frontend/src-tauri/target/re
 
 Open Models, choose a readable text GGUF and review the preview before loading. The planned capacity is an estimate. Actual generation allocates for the tokenized request and requested continuation. Open Chat, send a message, use Stop to retain a partial answer and open Memory for the last measured execution. In Benchmarks, run a short diagnostic or import `report.json` from a CLI run. Imports never count as a local measurement. Results stay in the current window until exported.
 
-For a development launch from this checkout, use the existing lockfile and an installed Rust/Tauri toolchain. Set explicit paths so the preparation script picks the freshly built sidecars. Use `cuda23` for both paths to try the native CUDA build with NVRTC. The optional CPU fork has separate [setup and upstream refresh instructions](../integration/llama/README.md).
-
-```powershell
-$env:FYODOR_BACKEND_BIN = 'E:/fyodor-run/c23/fyodor-backend.exe'
-$env:FYODOR_TRAIN_BIN = 'E:/fyodor-run/c23/fyodor-train.exe'
-Set-Location frontend
-# Run npm ci first on a new checkout.
-npm run desktop:dev
-```
+For a development launch from the current checkout, follow the [C desktop guide](../gui/README.md). The installer and verification results above refer to the historical build. The optional CPU fork has separate [setup and upstream refresh instructions](../integration/llama/README.md).
 
 ## Run the experiment
 

@@ -61,6 +61,12 @@ static void *open_taffy(const char *module, int *custom, const char **error)
         n = GetModuleFileNameW(NULL, wide, 32768);
         if (!n || n >= 32768) return NULL;
         wchar_t *leaf = wcsrchr(wide, L'\\');
+        /* Windows Setup places the desktop one level above the tools. */
+        if (leaf && !_wcsicmp(leaf + 1, L"fyodor-desktop.exe")) {
+            if ((size_t)(leaf - wide) + 10 >= 32768) return NULL;
+            memcpy(leaf + 1, L"backend\\", 8 * sizeof(wchar_t));
+            leaf += 8;
+        }
         if (!leaf || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, module, -1,
                                           leaf+1, (int)(32768 - (leaf+1-wide)))) return NULL;
         n = (DWORD)wcslen(wide);

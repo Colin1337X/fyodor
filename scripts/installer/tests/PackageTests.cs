@@ -177,9 +177,9 @@ namespace FyodorSetup
             }
             VerifyPackage(App, Previous);
             Check(reports > 0, "Install did not report progress");
-            if (Previous == "0.4.3")
+            if (Previous == "0.4.3" || Previous == "0.4.4")
             {
-                // The 0.4.3 prebuilt package was CPU-only, but local builds could add CUDA.
+                // Prior installations can also have a full Taffy CUDA bundle.
                 SourceBuild.Cuda = "13";
                 Package.Install(CudaApp, Progress, null, 1);
                 VerifyPackage(CudaApp, Previous, "native:", "13");

@@ -115,12 +115,17 @@ try {
         if (![IO.File]::Exists($path) -and ![IO.Directory]::Exists($path)) { throw "Incomplete portable staging folder. Missing $path." }
         if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "Linked staging path rejected. Check $path." }
     }
-    $toolHint = 'Add 64-bit w64devkit (MinGW GCC and mingw32-make) to PATH, then restart Setup.'
+    $toolHint = 'Install MSYS2 UCRT64 GCC, Make, pkgconf and GTK 4.6+. Add its bin folder to PATH and restart Setup.'
     $make = Get-BuildTool 'mingw32-make.exe' $toolHint
-    $gcc = Join-Path (Split-Path -Parent $make) 'gcc.exe'
-    if (![IO.File]::Exists($gcc)) { $gcc = Get-BuildTool 'gcc.exe' $toolHint }
-    $gxx = Join-Path (Split-Path -Parent $gcc) 'g++.exe'
-    if (![IO.File]::Exists($gxx)) { throw 'Install MinGW-w64 with g++ to compile Taffy.' }
+    $bin = Split-Path -Parent $make
+    $gcc = Join-Path $bin 'gcc.exe'
+    $gxx = Join-Path $bin 'g++.exe'
+    $rc = Join-Path $bin 'windres.exe'
+    $pkg = Join-Path $bin 'pkg-config.exe'
+    foreach ($file in $gcc, $gxx, $rc, $pkg, "$bin\libgtk-4-1.dll") {
+        if (![IO.File]::Exists($file)) { throw "Missing $file. $toolHint" }
+    }
+    Invoke-BuildTool $pkg @('--atleast-version=4.6','gtk4') $toolHint
     $null = Get-BuildTool 'git.exe' 'Install Git for Windows to build Taffy.'
     $machine = & $gcc -dumpmachine
     if ($LASTEXITCODE -or $machine -notmatch '^x86_64-.*mingw32$') { throw $toolHint }
@@ -129,41 +134,25 @@ try {
     if ($LASTEXITCODE -or ($cmakeVersion -join ' ') -notmatch 'cmake version (\d+\.\d+)' -or [version]$Matches[1] -lt [version]'3.25') {
         throw 'Install CMake 3.25 or newer and restart Setup.'
     }
-    $nodeHint = 'Install Node.js 22.12 or newer with npm and restart Setup.'
+    $nodeHint = 'Install Node.js 22.12 or newer to build and verify Taffy, then restart Setup.'
     $node = Get-BuildTool 'node.exe' $nodeHint
-    $npm = Get-BuildTool 'npm.cmd' $nodeHint
     $nodeVersion = & $node -p 'process.versions.node'
     if ($LASTEXITCODE -or [version]$nodeVersion -lt [version]'22.12') { throw $nodeHint }
-    $rustHint = 'Install stable Rust and Cargo for 64-bit Windows with rustup, then restart Setup.'
-    $rust = Get-BuildTool 'rustc.exe' $rustHint
-    $cargo = Get-BuildTool 'cargo.exe' $rustHint
-    $rustVersion = & $rust -vV
-    if ($LASTEXITCODE -or ($rustVersion -join ' ') -notmatch 'host: x86_64-pc-windows-(msvc|gnu)\b') { throw $rustHint }
-    $msvc = $Matches[1] -eq 'msvc'
-    $version = (Get-Content -LiteralPath "$root\frontend\package.json" -Raw | ConvertFrom-Json).version
+    $project = Get-Content -LiteralPath "$root\CMakeLists.txt" -Raw
+    $version = [regex]::Match($project, '(?m)^project\(fyodor\s+VERSION\s+(\d+\.\d+\.\d+)\s').Groups[1].Value
+    if (!$version) { throw 'Missing Fyodor version in CMakeLists.txt.' }
     $build = Join-Path $root 'build'
     if (Test-Path -LiteralPath $build) { throw 'Use a freshly extracted source tree with no existing build folder.' }
     $native = Join-Path $build 'native'
     $env:TMP = $env:TEMP = [IO.Directory]::CreateDirectory("$build\tmp").FullName
-    $env:CARGO_TARGET_DIR = "$build\target"
-    if ($env:FYODOR_BUILD_CACHE) {
-        if ($env:FYODOR_BUILD_CACHE -notmatch '^[a-zA-Z]:[\\/]') { throw 'FYODOR_BUILD_CACHE must be an absolute local directory.' }
-        $env:CARGO_TARGET_DIR = [IO.Path]::GetFullPath($env:FYODOR_BUILD_CACHE)
-    } else {
-        $env:CARGO_HOME = "$build\cargo"
-        $env:npm_config_cache = "$build\npm"
-    }
-    $env:CARGO_BUILD_JOBS = '2'
-    $env:CARGO_BUILD_TARGET = $env:RUSTFLAGS = $env:CARGO_ENCODED_RUSTFLAGS = $null
     $env:CMAKE_TOOLCHAIN_FILE = $env:CMAKE_GENERATOR_PLATFORM = $env:CMAKE_GENERATOR_TOOLSET = $null
     $env:NODE_OPTIONS = $env:NYA_CUDA_BLAS_LIBRARY = $env:NYA_CUDA_CUTLASS_LIBRARY = $null
-    if ($msvc) { Enable-MsvcTools }
     Set-Location -LiteralPath $build
 
     Write-SetupStep 'Detecting the CPU, NVIDIA GPU and CUDA build tools'
     $gpu = if ($env:FYODOR_TAFFY_GPU) { $env:FYODOR_TAFFY_GPU } else { 'auto' }
     if ($gpu -cnotin 'auto','cpu','cuda') { throw 'FYODOR_TAFFY_GPU must be auto, cpu or cuda.' }
-    if ($gpu -ne 'cpu' -and !$msvc) {
+    if ($gpu -ne 'cpu') {
         try { Enable-MsvcTools } catch {
             if ($gpu -eq 'cuda') { throw }
             [Console]::Out.WriteLine('CUDA needs MSVC. Taffy will use the CPU.')
@@ -196,6 +185,7 @@ try {
     if ($device.enabled -and !$withCuda) { throw 'Taffy CUDA split requires native CUDA 12 or 13 headers and NVRTC.' }
     $options = @('-S', $root, '-B', $native, '-G', 'MinGW Makefiles',
         "-DCMAKE_MAKE_PROGRAM=$make", "-DCMAKE_C_COMPILER=$gcc", "-DCMAKE_C_FLAGS=$flags",
+        "-DCMAKE_RC_COMPILER=$rc", "-DPKG_CONFIG_EXECUTABLE=$pkg", '-DFYODOR_GUI=ON',
         '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DNYA_C_STANDARD=17',
         '-DNYA_ENABLE_COMPANIONS=ON', '-DNYA_ENABLE_VULKAN=OFF', '-DNYA_ENABLE_ROCM=OFF', '-DNYA_ENABLE_MLX=OFF')
     $env:NYA_CUDA_NVRTC = $null
@@ -212,9 +202,17 @@ try {
         $options += '-DNYA_ENABLE_CUDA=OFF'
         [Console]::Out.WriteLine('Building the CPU engine without native CUDA support.')
     }
-    Write-SetupStep "Compiling the $provider engine and command-line tools ($cpuLabel)"
-    Invoke-BuildTool $cmake $options 'CMake configuration failed. Check the MinGW and SDK paths.'
-    Invoke-BuildTool $cmake (@('--build', $native, '--parallel', '2', '--target') + $names) 'Native compilation failed. Check the compiler diagnostics and available disk space.'
+    Write-SetupStep "Compiling the C desktop, $provider engine and command-line tools ($cpuLabel)"
+    Invoke-BuildTool $cmake $options 'CMake configuration failed. Check the MSYS2 MinGW, GTK 4 and SDK paths.'
+    Invoke-BuildTool $cmake (@('--build', $native, '--parallel', '2', '--target', 'fyodor-gui') + $names) 'Native compilation failed. Check the compiler diagnostics and available disk space.'
+
+    $desktop = Join-Path $native 'fyodor-gui.exe'
+    Assert-X64Executable $desktop
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($desktop).ProductVersion -ne $version) {
+        throw "The desktop executable does not match Fyodor $version."
+    }
+    $check = Start-Process -FilePath $desktop -ArgumentList '--help' -Wait -PassThru -WindowStyle Hidden
+    if ($check.ExitCode) { throw "The new desktop could not start. $toolHint" }
 
     $mode = if ($device.enabled) { "CPU and $($device.reason)" } else { 'CPU' }
     Write-SetupStep "Compiling Taffy ($mode)"
@@ -245,45 +243,6 @@ try {
     Write-SetupStep 'Verifying the compiled Taffy libraries, native backend and trainer'
     foreach ($name in $names) { Assert-X64Executable "$native\$name.exe" }
     Invoke-BuildTool $node @("$root\scripts\release\smoke-backend.mjs", $native) 'The newly compiled backend or trainer failed its smoke test.'
-
-    Write-SetupStep 'Installing the locked desktop dependencies'
-    # Keep generated frontend resources and node_modules in this private build.
-    foreach ($name in 'frontend','frontend\src-tauri','scripts','scripts\release','scripts\function_atlas') {
-        $null = [IO.Directory]::CreateDirectory("$build\$name")
-    }
-    foreach ($name in 'app-icon.svg','index.html','package.json','package-lock.json','vite.config.js','public','scripts','src') {
-        Copy-Item -LiteralPath "$root\frontend\$name" -Destination "$build\frontend" -Recurse
-    }
-    foreach ($name in 'build.rs','capabilities','Cargo.toml','Cargo.lock','icons','src','tauri.conf.json','tauri.windows.conf.json') {
-        Copy-Item -LiteralPath "$root\frontend\src-tauri\$name" -Destination "$build\frontend\src-tauri" -Recurse
-    }
-    foreach ($name in 'package_resources.mjs','fyodor_agent.mjs','fyodor_desktop_tools.mjs','fyodor_desktop_win32.cs','Fyodor-Companion.ps1','neutrino_fyodor.mjs') {
-        Copy-Item -LiteralPath "$root\scripts\$name" -Destination "$build\scripts"
-    }
-    Copy-Item -LiteralPath "$root\scripts\release\taffy-runtime.mjs" -Destination "$build\scripts\release"
-    foreach ($name in 'atlas.js','template.html','snapshot.json.gz') {
-        Copy-Item -LiteralPath "$root\scripts\function_atlas\$name" -Destination "$build\scripts\function_atlas"
-    }
-    Set-Location -LiteralPath "$build\frontend"
-    Invoke-BuildTool $npm @('ci','--no-audit','--no-fund') 'npm ci failed. Check registry access and disk space.'
-
-    Write-SetupStep 'Building the desktop assets and staging the new engine'
-    $env:FYODOR_BACKEND_BIN = "$native\fyodor-backend.exe"
-    $env:FYODOR_TRAIN_BIN = "$native\fyodor-train.exe"
-    Invoke-BuildTool $npm @('run','prepare:sidecar') 'Failed to prepare the native sidecars.'
-    if ($withCuda) {
-        # The portable layout uses a dedicated SDK notice beside nvrtc*.dll.
-        Copy-Item -LiteralPath "$stage\backend\CUDA-LICENSE.txt" -Destination "$build\frontend\src-tauri\resources\backend\CUDA-LICENSE.txt" -Force
-    }
-    Invoke-BuildTool $npm @('run','build') 'Vite failed to build the desktop interface.'
-    Write-SetupStep 'Compiling the desktop with locked Rust dependencies'
-    Set-Location -LiteralPath $build
-    Invoke-BuildTool $cargo @('build','--locked','--release','--features','tauri/custom-protocol','--manifest-path','frontend/src-tauri/Cargo.toml') 'Cargo build failed. Check the Windows SDK, Rust version, registry access and disk space.'
-    $desktop = Join-Path $env:CARGO_TARGET_DIR 'release\fyodor-desktop.exe'
-    Assert-X64Executable $desktop
-    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($desktop).ProductVersion -ne $version) {
-        throw "The desktop executable does not match Fyodor $version. Clear FYODOR_BUILD_CACHE and retry."
-    }
 
     Write-SetupStep 'Staging the desktop, native tools and Taffy'
     # Setup owns this disposable folder. A failure causes the entire stage

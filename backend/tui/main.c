@@ -73,6 +73,7 @@ int fyodor_monitor_run(int argc,char **argv)
                  "  Check training devices with fyodor train --capabilities\n"
                  "  --view overview|model|training\n"
                  "  --chart loss|rate|gradient|memory|validation|learning\n"
+                 "  --zoom              Expand the chart (z toggles)\n"
                  "  --snapshot [--size COLSxROWS]    Plain text, default 100x28\n"
                  "  --theme ID   --color auto|truecolor|256|16|none\n"
                  "  --themes     --licenses\n"
@@ -80,6 +81,7 @@ int fyodor_monitor_run(int argc,char **argv)
             return 0;
         }
         if(!strcmp(argv[i],"--snapshot")) {snapshot=1;continue;}
+        if(!strcmp(argv[i],"--zoom")) {state.zoom=1;continue;}
         if(!strcmp(argv[i],"--size") && i+1<argc) {requested_size=argv[++i];continue;}
         if(!strcmp(argv[i],"--chart") && i+1<argc) {requested_chart=argv[++i];continue;}
         if(!strcmp(argv[i],"--view") && i+1<argc) {requested_view=argv[++i];continue;}
@@ -98,6 +100,7 @@ int fyodor_monitor_run(int argc,char **argv)
         return 2;
     }
     if(requested_chart && tui_chart(&state,requested_chart)) {fprintf(stderr,"%s\n",state.status);return 2;}
+    if(state.zoom) state.view=2;
     if(requested_view) {
         if(!strcmp(requested_view,"overview")) state.view=0;
         else if(!strcmp(requested_view,"model")) state.view=1;

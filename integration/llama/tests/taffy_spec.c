@@ -92,6 +92,9 @@ int main(int argc, char **argv) {
     req.options.split = split ? FY_COMPANION_HOST_FFN : 0;
     req.options.kv_type = kv_type;
     req.options.threads = fixture ? 1 : 4;
+    // More workers than query or KV heads exercises idle decode workers,
+    // concurrent K/V writes and interleaved prompt rows in the CPU fixture.
+    if (fixture && !split && kv_type >= FY_COMPANION_KV_TURBOQUANT3) req.options.threads = 3;
     req.options.batch = mtp ? 32 : 2;
     req.draft_path = argv[3];
     req.assistant = mtp;
@@ -138,6 +141,21 @@ int main(int argc, char **argv) {
         CHECK(!api->run(&req.options.base, &res.target.base));
         puts("");
         CHECK(reference.count == got.count && !memcmp(got.ids, reference.ids, got.count * sizeof(uint32_t)));
+        if (fixture && mtp && !split) {
+            // With one token left the target seed alone produces the reply.
+            // No proposal or discarded verification row should be charged.
+            struct capture tail = {0};
+            req.options.base.user = &tail;
+            req.options.base.struct_size = sizeof(req);
+            req.options.base.max_tokens = 2;
+            res.target.base.struct_size = sizeof(res);
+            printf("CPU MTP tail:");
+            CHECK(!api->run(&req.options.base, &res.target.base));
+            puts("");
+            CHECK(tail.count == 2 && !memcmp(tail.ids, reference.ids, 2 * sizeof(uint32_t)));
+            CHECK(!res.draft_tokens && !res.accepted_draft_tokens && res.verification_batches == 1);
+            CHECK(res.target_steps == req.options.base.prompt_count + 1);
+        }
     }
     api->shutdown();
 #ifdef _WIN32

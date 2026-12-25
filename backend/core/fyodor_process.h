@@ -5,10 +5,15 @@
 #include <wchar.h>
 typedef wchar_t tool_path[32768];
 
-static int sibling(tool_path path, const char *name, int exe)
+static int tool_self(tool_path path)
 {
     DWORD n=GetModuleFileNameW(NULL,path,32768);
-    if(!n || n>=32768) return 0;
+    return n>0 && n<32768;
+}
+
+static int sibling(tool_path path, const char *name, int exe)
+{
+    if(!tool_self(path)) return 0;
     wchar_t *leaf=wcsrchr(path,L'\\');
     if(!leaf) return 0;
     ++leaf;
@@ -97,7 +102,7 @@ static int execute(const wchar_t *path,char **args)
 #endif
 typedef char tool_path[4096];
 
-static int sibling(tool_path path, const char *name, int exe)
+static int tool_self(tool_path path)
 {
 #ifdef __APPLE__
     uint32_t len=4096;
@@ -107,6 +112,12 @@ static int sibling(tool_path path, const char *name, int exe)
     if(len<1 || len>=4095) return 0;
     path[len]=0;
 #endif
+    return 1;
+}
+
+static int sibling(tool_path path, const char *name, int exe)
+{
+    if(!tool_self(path)) return 0;
     (void)exe;
     char *leaf=strrchr(path,'/');
     if(!leaf || (size_t)(leaf-path)+2+strlen(name)>4096) return 0;

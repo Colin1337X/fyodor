@@ -59,7 +59,7 @@ $license = Get-AndroidDependency 'https://www.apache.org/licenses/LICENSE-2.0.tx
 Copy-Item -LiteralPath $license -Destination "$work\assets\Apache-2.0.txt"
 Copy-Item -LiteralPath "$PSScriptRoot\NOTICE.txt" -Destination "$work\assets"
 Copy-Item -Path "$PSScriptRoot\res\*" -Destination "$work\res" -Recurse -Force
-Copy-Item -Path "$repo\frontend\src-tauri\icons\android\*" -Destination "$work\res" -Recurse -Force
+Copy-Item -Path "$repo\gui\icons\android\*" -Destination "$work\res" -Recurse -Force
 $manifest = [xml](Get-Content -LiteralPath "$PSScriptRoot\AndroidManifest.xml" -Raw)
 $version = $manifest.manifest.GetAttribute('versionName', 'http://schemas.android.com/apk/res/android')
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric Android versionName.' }

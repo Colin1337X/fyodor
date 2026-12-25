@@ -95,6 +95,10 @@ try{
   console.log('Resources/Explore/Writing revision comparisons, live draft focus, dirty-copy guards and exact saved reload passed');
   console.log('Native model inspection/tokenizer, exact token download, input invalidation, modal focus and delayed-response replacement passed');
   const agentEvidence=JSON.parse(await readFile(evidence,'utf8'));
+  const folderChild=exportResource(agentEvidence.folder_child_uri),folderGrand=exportResource(agentEvidence.folder_grand_uri),folderNote=exportResource(agentEvidence.folder_note_uri);
+  assert.equal(folderChild.title,'Renamed arc');assert.equal(Object.hasOwn(folderChild.metadata,'writing_parent'),false);
+  assert.equal(folderGrand.metadata.writing_parent,agentEvidence.folder_child_uri);assert.equal(folderNote.metadata.writing_parent,agentEvidence.folder_grand_uri);assert.equal(folderNote.content,'Native nested note. Draft kept.');
+  console.log('Writing nested folder navigation, paged chooser, retained drafts, native ancestry refresh and cycle denial persist through CLI export');
   const agent=exportResource(agentEvidence.agent_uri),agentRun=exportResource(agentEvidence.agent_run_uri),agentStopped=exportResource(agentEvidence.agent_stopped_uri);
   assert.equal(agent.metadata.agent_studio.kind,'definition');assert.deepEqual(JSON.parse(agent.content).tools,['runtime_status']);
   const observed=JSON.parse(agentRun.content);assert.equal(observed.status,'completed');assert.equal(observed.agent.uri,agentEvidence.agent_uri);assert.equal(observed.agent.revision,'2');
@@ -114,7 +118,7 @@ try{
   console.log('Workflow native generation -> check -> saved Agent composition, input bindings, exact references, Stop and independent native run export passed');
   // Keep only this checkpoint's new evidence. The full palette/workflow matrix
   // runs privately rather than overwriting unrelated tracked images mid-test.
-  for(const label of ['writing-review','writing-review-dark','writing-review-mobile'])for(const suffix of ['','-sources'])await copyFile(path.join(folder,'screenshots',label+suffix+'.png'),path.resolve('frontend/qa/themes',label+suffix+'.png'));
+  for(const label of ['writing-folders-navigation','writing-folders-navigation-dark','writing-folders-navigation-mobile'])await copyFile(path.join(folder,'screenshots',label+'.png'),path.resolve('frontend/qa/themes',label+'.png'));
   console.log('Writing preview comparison, actual counters, exact download, permission revocation/regrant and draft-safe discard passed');
   console.log('Desktop resource create/save/reload and native CLI export passed');
 }finally{

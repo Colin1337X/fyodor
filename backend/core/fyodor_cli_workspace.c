@@ -12,7 +12,7 @@ typedef struct {
     int json;
 } list_options;
 
-static fyodor_resource_kind parse_kind(const char *name)
+fyodor_resource_kind fy_cli_kind(const char *name)
 {
     for (int n=FYODOR_RESOURCE_MODEL; n<=FYODOR_RESOURCE_WORKFLOW; ++n) {
         fyodor_resource_kind kind=(fyodor_resource_kind)n;
@@ -102,7 +102,7 @@ static int parse_options(int argc, char **argv, list_options *options, FILE *err
         const char *flag=argv[i++];
         if (!strcmp(flag,"--json") && !options->json) options->json=1;
         else if (!strcmp(flag,"--kind") && !options->kind && i<argc) {
-            options->kind=parse_kind(argv[i++]);
+            options->kind=fy_cli_kind(argv[i++]);
             if (!options->kind)
                 return fy_cli_usage_error(error,"resource",command,"Unknown kind. Try fyodor resource kinds.");
         } else if (!strcmp(flag,"--limit") && !options->limit && i<argc) {
@@ -296,7 +296,7 @@ int fy_cli_workspace(const char *path, const char *name_space, int argc, char **
         options.json=argc==2;
     } else if (create || id) {
         if ((id && argc!=2) || (create && argc!=3 && argc!=4) ||
-            !standalone(ref.kind=parse_kind(argv[1])))
+            !standalone(ref.kind=fy_cli_kind(argv[1])))
             return fy_cli_usage_error(error,"resource",cmd,"Supply a top-level kind. Try fyodor resource kinds.");
         if (create && (!argv[2][0] || strlen(argv[2])>1024 || (argc==4 && strlen(argv[3])>FYODOR_STORE_CONTENT_LIMIT)))
             return fy_cli_usage_error(error,"resource",cmd,"Use a title of 1 to 1024 bytes and text up to 1 MiB.");

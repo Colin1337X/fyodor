@@ -21,6 +21,18 @@ export function contains(output, ...strings) {
   for (const text of strings) assert(output.includes(text), 'Missing ' + JSON.stringify(text) + '\n' + output);
 }
 
+// Shared by the private Windows console and POSIX pseudo-terminal.
+export const launcherSession = [
+  ['', 'Choose 1-3 or q'],
+  ['9\r', '2 (TUI)'],
+  ['1\r', 'fyodor>'],
+  ['doctor\r', 'Installed commands'],
+  ["resource create note 'unterminated\r", 'Check quotes'],
+  ['resource create note "A short note" "c:\\data\\한글"\r', '"revision":1'],
+  ['overview --json\r', '"total":1'],
+  ['menu\r', 'Choose 1-3 or q'],
+];
+
 // Frame raw input bytes and expected output separately for the POSIX helper.
 export function pty(helper, tui, args, steps) {
   const chunks = [];

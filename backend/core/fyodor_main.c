@@ -18,8 +18,7 @@ static int run(int argc,char **argv)
     if(argc>1 && !strcmp(argv[1],"chat")) return fyodor_tools_run(argc,argv);
     return terminal_run(argc,argv);
 #else
-    int result=fyodor_tools_run(argc,argv);
-    return result<0?fyodor_command_run(argc,argv,stdin,stdout,stderr):result;
+    return fyodor_launcher_run(argc,argv);
 #endif
 }
 #ifdef _WIN32

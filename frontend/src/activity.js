@@ -31,7 +31,7 @@ export function installJobs({trigger, getState, getRequest, getBenchmarkJob, sto
     status('generation',busy ? request?.controller?.signal.aborted ? 'Stopping…' : request?.chatId ? 'Chat running' : 'Playground running' : 'Idle');
     status('benchmark',bench.progress || (bench.running?'Running':'Idle'));
     status('training',t.running ? t.stopping ? 'Saving and stopping…' : 'Running · Open for Stop & save' :
-      t.exitCode!=null ? 'Exited with code '+t.exitCode : window.__TAURI_INTERNALS__ ? 'Idle' : 'Desktop only');
+      t.exitCode!=null ? 'Exited with code '+t.exitCode : (import.meta.env.DEV && window.fyodorTestHost) ? 'Idle' : 'Use fyodor train');
     const abort=dialog.querySelector('#job-abort');
     abort.hidden=!request?.controller;
     abort.disabled=!!request?.controller?.signal.aborted;

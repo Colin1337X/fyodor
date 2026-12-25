@@ -1,8 +1,8 @@
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 426c48741..cb7c4cb2d 100644
+index 426c48741..5b441cb66 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -72,6 +72,25 @@ target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
+@@ -72,6 +72,29 @@ target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
  find_package(Threads REQUIRED)
  target_link_libraries(llama PUBLIC ggml PRIVATE Threads::Threads)
  
@@ -14,6 +14,10 @@ index 426c48741..cb7c4cb2d 100644
 +    set_target_properties(fyodor-decode PROPERTIES C_VISIBILITY_PRESET hidden)
 +    target_link_libraries(llama PRIVATE fyodor-decode)
 +    target_compile_definitions(llama PRIVATE LLAMA_FYODOR_DECODE=1)
++    if(TARGET ggml-cpu AND NOT GGML_CUDA)
++        target_include_directories(ggml-cpu PRIVATE "${LLAMA_FYODOR_DECODE}")
++        target_compile_definitions(ggml-cpu PRIVATE GGML_FYODOR_VERIFY=1)
++    endif()
 +    if(GGML_CUDA)
 +        enable_language(CUDA)
 +        find_package(CUDAToolkit REQUIRED)
@@ -250,15 +254,18 @@ index 000000000..3e53be26b
 +#include "fyodor-companion.inc"
 diff --git a/src/fyodor-companion.inc b/src/fyodor-companion.inc
 new file mode 100644
-index 000000000..41df83744
+index 000000000..bb996eb1b
 --- /dev/null
 +++ b/src/fyodor-companion.inc
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,450 @@
 +#include <memory>
 +#include <cmath>
 +#include <vector>
 +#include <string>
++#include "ggml-cpu.h"
++#include "fyodor_proposal.hpp"
 +#include "llama-ext.h"
++#include "fyodor_fused_weights.hpp"
 +
 +extern "C" LLAMA_API int32_t llama_fyodor_split_stats(const llama_context * ctx, fy_companion_split_result * out) try {
 +    if (!ctx || !out || out->base.abi != FY_COMPANION_ABI || out->base.struct_size != sizeof(*out)) {
@@ -301,6 +308,8 @@ index 000000000..41df83744
 +
 +void fyodor_shutdown() {
 +    try {
++        fyodor_tq_tables.clear();
++        fy_packed_clear();
 +        llama_log_set(fyodor_log, fyodor_log_user);
 +        llama_backend_free();
 +    } catch (...) {
@@ -312,6 +321,28 @@ index 000000000..41df83744
 +    const auto & r = *static_cast<const fy_companion_request *>(data);
 +    return (fyodor_tq_current && fyodor_tq_current->failed.load(std::memory_order_relaxed)) ||
 +           r.cancelled(r.user) != 0;
++}
++
++// Dynamic CPU backends own their pool implementation. Ask the same backend
++// that llama_context will use, and retain GGML's default when unavailable.
++using fyodor_pool = std::unique_ptr<ggml_threadpool, decltype(&ggml_threadpool_free)>;
++
++fyodor_pool fyodor_request_pool(bool split, int threads) {
++    fyodor_pool pool(nullptr, nullptr);
++    const char * enabled = std::getenv("FYODOR_CUDA_THREADPOOL");
++    if (!split || threads < 2 || (enabled && !std::strcmp(enabled, "0"))) { return pool; }
++    auto * cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
++    if (!cpu) { return pool; }
++    auto * reg = ggml_backend_dev_backend_reg(cpu);
++    auto * create = reinterpret_cast<decltype(&ggml_threadpool_new)>(
++        ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
++    auto * destroy = reinterpret_cast<decltype(&ggml_threadpool_free)>(
++        ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
++    if (create && destroy && ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool")) {
++        auto params = ggml_threadpool_params_default(threads);
++        pool = fyodor_pool(create(&params), destroy);
++    }
++    return pool;
 +}
 +
 +#include "fyodor-spec.inc"
@@ -362,6 +393,12 @@ index 000000000..41df83744
 +    const bool split = options.split != 0;
 +    const bool host_ffn = options.split == FY_COMPANION_HOST_FFN;
 +    const bool gpu = split || options.gpu_ffn;
++    const bool moe_split = split && !host_ffn && options.layers == 30 && req->vocabulary == 262144;
++    const char * vocab = std::getenv("FYODOR_CUDA_VOCAB");
++    const bool gpu_vocab = moe_split && vocab && !std::strcmp(vocab, "1");
++    const char * experts = std::getenv("FYODOR_CUDA_EXPERTS_ONLY");
++    const bool host_experts = gpu_vocab && options.split < options.layers &&
++                              experts && !std::strcmp(experts, "1");
 +    const uint32_t result_size = spec ? sizeof(*counters) :
 +        gpu ? sizeof(fy_companion_split_result) : sizeof(fy_companion_result);
 +    if (out->struct_size != result_size || options.threads > GGML_MAX_N_THREADS || options.batch > 8192 ||
@@ -427,23 +464,44 @@ index 000000000..41df83744
 +            ++next;
 +        }
 +        if (split) {
-+            mp.n_gpu_layers = host_ffn ? -1 : int32_t(options.split) + 1;
++            mp.n_gpu_layers = (host_ffn || host_experts) ? -1 : int32_t(options.split) + 1;
++            if (host_experts) {
++                // Keep attention, the router and shared FFN on CUDA. Only the
++                // routed expert banks of the earlier blocks stay on the CPU.
++                ffn_pattern = "^blk\\.(";
++                for (uint32_t i = 0; i < options.layers - options.split; ++i) {
++                    if (i) { ffn_pattern += "|"; }
++                    ffn_pattern += std::to_string(i);
++                }
++                ffn_pattern += ")\\.ffn_(gate_up_exps\\.weight|down_exps\\.(weight|scale))$";
++                next->pattern = ffn_pattern.c_str();
++                next->buft = ggml_backend_cpu_buffer_type();
++                ++next;
++            }
 +            next->pattern = host_ffn ?
-+                "^(token_embd|output|output_norm|blk\\.[0-9]+\\.ffn_(gate|up|down))\\.weight$" :
++                "^(token_embd|output|output_norm|blk\\.[0-9]+\\.ffn_(gate|up|down|gate_inp|gate_up_exps|gate_exps|up_exps|down_exps))\\.weight$|^blk\\.[0-9]+\\.ffn_(gate_inp|down_exps)\\.scale$" :
 +                "^(token_embd|output|output_norm)\\.weight$";
-+            next->buft = ggml_backend_cpu_buffer_type();
++            next->buft = gpu_vocab ? ggml_backend_dev_buffer_type(devices[0]) : ggml_backend_cpu_buffer_type();
 +        }
 +        mp.tensor_buft_overrides = overrides;
 +    }
 +    mp.progress_callback = [](float, void * data) { return !fyodor_cancel(data); };
 +    mp.progress_callback_user_data = &r;
-+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model(llama_model_load_from_file(r.path, mp), llama_model_free);
++    std::unique_ptr<llama_model, decltype(&llama_model_free)> model(nullptr, llama_model_free);
++    fy_packed_request packed_target(r.path, !gpu);
++    model.reset(llama_model_load_from_file(r.path, mp));
 +    if (!model || llama_model_has_encoder(model.get()) || !llama_model_has_decoder(model.get()) ||
 +        llama_vocab_n_tokens(llama_model_get_vocab(model.get())) != int64_t(r.vocabulary) ||
 +        llama_model_n_ctx_train(model.get()) < int64_t(r.prompt_count + r.max_tokens)) {
 +        return FY_COMPANION_MODEL;
 +    }
 +    const uint32_t depth = uint32_t(llama_model_n_layer(model.get()));
++    const bool gemma_moe = moe_split && model->arch == LLM_ARCH_GEMMA4 &&
++                           model->hparams.n_expert == 128 && model->hparams.n_embd == 2816;
++    if (gpu_vocab && (!gemma_moe || !model->tok_embd || !model->output ||
++            !model->tok_embd->buffer || !model->output->buffer ||
++            ggml_backend_buffer_is_host(model->tok_embd->buffer) ||
++            ggml_backend_buffer_is_host(model->output->buffer))) { return FY_COMPANION_NO_DISPATCH; }
 +    if (tq_bits) {
 +        const auto & hp = model->hparams;
 +        if ((model->arch != LLM_ARCH_LLAMA && model->arch != LLM_ARCH_GEMMA4) ||
@@ -470,6 +528,19 @@ index 000000000..41df83744
 +            }
 +        }
 +    }
++    if (host_experts) {
++        for (uint32_t i = 0; i < depth; ++i) {
++            const auto & layer = model->layers.at(i);
++            const bool host = i < depth - options.split;
++            for (const auto * tensor : { layer.ffn_gate_up_exps, layer.ffn_down_exps }) {
++                if (!tensor || !tensor->buffer || ggml_backend_buffer_is_host(tensor->buffer) != host) {
++                    return FY_COMPANION_NO_DISPATCH;
++                }
++            }
++        }
++    }
++    packed_target.attach(*model, r);
++    if (fyodor_cancel(&r)) return FY_COMPANION_ABORT;
 +    auto cp = llama_context_default_params();
 +    cp.n_ctx = r.prompt_count + r.max_tokens;
 +    const auto prefill_batch = std::min<uint32_t>(r.prompt_count, options.batch ? options.batch : 512);
@@ -480,7 +551,8 @@ index 000000000..41df83744
 +    // Match the planner's window plus microbatch capacity on every provider.
 +    cp.kv_unified = cp.swa_full = false;
 +    cp.offload_kqv = split;
-+    cp.op_offload = split;
++    const char * offload = std::getenv("FYODOR_CUDA_OP_OFFLOAD");
++    cp.op_offload = split && !host_experts && (!offload || std::strcmp(offload, "0"));
 +    if (split) {
 +        cp.n_threads = cp.n_threads_batch = 4;
 +    }
@@ -492,10 +564,14 @@ index 000000000..41df83744
 +    cp.abort_callback = fyodor_cancel;
 +    cp.abort_callback_data = &r;
 +    fyodor_tq_session tq(model.get(), cp.n_ctx, tq_bits, split);
++    // The target and MTP assistant take turns on this thread. Create their
++    // CPU workers once per request, before either context, to outlive both.
++    auto workers = fyodor_request_pool(split, std::max(cp.n_threads, cp.n_threads_batch));
 +    std::unique_ptr<llama_context, decltype(&llama_free)> ctx(llama_init_from_model(model.get(), cp), llama_free);
 +    if (!ctx || llama_n_ctx_seq(ctx.get()) < cp.n_ctx || !llama_get_memory(ctx.get())) {
 +        return FY_COMPANION_CONTEXT;
 +    }
++    if (workers) { llama_attach_threadpool(ctx.get(), workers.get(), nullptr); }
 +    out->kv_bytes = 0;
 +    for (const auto & entry : llama_get_memory(ctx.get())->memory_breakdown()) {
 +        out->kv_bytes += entry.second;
@@ -523,6 +599,7 @@ index 000000000..41df83744
 +    if (spec) {
 +        const int32_t status = draft.open(*spec, *counters, r, ctx.get(), cp, split ? devices[0] : nullptr);
 +        if (status != FY_COMPANION_OK) { return status; }
++        if (workers && spec->assistant) { llama_attach_threadpool(draft.ctx.get(), workers.get(), nullptr); }
 +    }
 +    std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)> batch(llama_batch_ext_init(ctx.get()), llama_batch_ext_free);
 +    if (!batch) {
@@ -564,8 +641,14 @@ index 000000000..41df83744
 +    llama_synchronize(ctx.get());
 +    if (tq_bits) {
 +        out->kv_bytes = tq.bytes();
-+        if (!out->kv_bytes || tq.failed.load(std::memory_order_relaxed)) { return FY_COMPANION_NO_DISPATCH; }
-+        if (split) { reinterpret_cast<fy_companion_split_result *>(out)->device_kv_bytes = out->kv_bytes; }
++        if (!out->kv_bytes || !fyodor_tq_valid()) { return FY_COMPANION_NO_DISPATCH; }
++        if (split) {
++            auto * stats = reinterpret_cast<fy_companion_split_result *>(out);
++            stats->device_kv_bytes = out->kv_bytes;
++#ifdef LLAMA_FYODOR_TQ_CUDA
++            stats->device_scratch_bytes += fyodor_tq_gpu_workspace_bytes(tq.workspace_owner);
++#endif
++        }
 +    }
 +    if (llama_memory_seq_pos_max(llama_get_memory(ctx.get()), 0) + 1 != int64_t(r.prompt_count)) {
 +        return FY_COMPANION_CONTEXT;
@@ -578,7 +661,7 @@ index 000000000..41df83744
 +    int64_t decode_start = 0;
 +    for (uint32_t n = 0; n < r.max_tokens; ++n) {
 +        float * logits = llama_get_logits_ith(ctx.get(), -1);
-+        if (!logits || fyodor_cancel(&r)) {
++        if (!logits || !fyodor_tq_valid() || fyodor_cancel(&r)) {
 +            return FY_COMPANION_DECODE;
 +        }
 +        uint32_t token;
@@ -627,7 +710,7 @@ index 000000000..41df83744
 +}
 diff --git a/src/fyodor-spec.inc b/src/fyodor-spec.inc
 new file mode 100644
-index 000000000..2e18ce434
+index 000000000..adaf5c176
 --- /dev/null
 +++ b/src/fyodor-spec.inc
 @@ -0,0 +1,239 @@
@@ -679,7 +762,8 @@ index 000000000..2e18ce434
 +        auto mp = llama_model_default_params();
 +        mp.devices = devices;
 +        mp.load_mtp = req.assistant != 0;
-+        mp.load_mode = req.assistant ? LLAMA_LOAD_MODE_NONE : LLAMA_LOAD_MODE_MMAP;
++        // CPU assistants can read the output head directly from the GGUF mapping.
++        mp.load_mode = gpu && req.assistant ? LLAMA_LOAD_MODE_NONE : LLAMA_LOAD_MODE_MMAP;
 +        mp.no_host = true;
 +        mp.use_extra_bufts = false;
 +        mp.n_gpu_layers = 0;
@@ -714,7 +798,8 @@ index 000000000..2e18ce434
 +        cp.type_k = packed_draft ? GGML_TYPE_F16 : params.type_k;
 +        cp.type_v = packed_draft ? GGML_TYPE_F16 : params.type_v;
 +        cp.flash_attn_type = params.flash_attn_type;
-+        cp.offload_kqv = cp.op_offload = devices[0] != nullptr;
++        cp.offload_kqv = devices[0] != nullptr;
++        cp.op_offload = cp.offload_kqv && params.op_offload;
 +        cp.abort_callback = fyodor_cancel;
 +        cp.abort_callback_data = &r;
 +        if (req.assistant) {
@@ -778,13 +863,7 @@ index 000000000..2e18ce434
 +        }
 +        if (llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get())) { return false; }
 +        const float * logits = llama_get_logits_ith(ctx.get(), 0);
-+        if (!logits) { return false; }
-+        proposal = 0;
-+        for (uint32_t j = 0; j < vocab; ++j) {
-+            if (std::isnan(logits[j])) { return false; }
-+            if (logits[j] > logits[proposal]) { proposal = j; }
-+        }
-+        return std::isfinite(logits[proposal]);
++        return fyodor_tq_valid() && fyodor_proposal(logits, vocab, proposal);
 +    }
 +
 +    int32_t generate(const fy_companion_spec_request & spec, fy_companion_spec_result & stats,
@@ -810,7 +889,10 @@ index 000000000..2e18ce434
 +        if (status < 0) { return status; }
 +        const int64_t begin = llama_time_us();
 +        while (!status && produced < r.max_tokens) {
-+            const uint32_t count = std::min(spec.speculative_tokens, r.max_tokens - produced);
++            // The seed and accepted proposals already yield a bonus token.
++            // At the CPU MTP length limit the last proposal would go unused.
++            const bool cpu_mtp = spec.assistant && !spec.options.split && !spec.options.gpu_ffn;
++            const uint32_t count = std::min(spec.speculative_tokens, r.max_tokens - produced - uint32_t(cpu_mtp));
 +            uint32_t input[33] = {seed};
 +            int64_t start = llama_time_us();
 +            for (uint32_t i = 0; i < count; ++i) {
@@ -830,6 +912,7 @@ index 000000000..2e18ce434
 +            }
 +            if (llama_process(target, LLAMA_PROCESS_TYPE_DECODE, verify)) { return FY_COMPANION_DECODE; }
 +            llama_synchronize(target);
++            if (!fyodor_tq_valid()) { return FY_COMPANION_DECODE; }
 +            ++stats.verification_batches;
 +            stats.target_steps += count + 1;
 +            stats.verification_us += llama_time_us() - start;
@@ -872,20 +955,31 @@ index 000000000..2e18ce434
 +};
 diff --git a/src/fyodor-turbo.inc b/src/fyodor-turbo.inc
 new file mode 100644
-index 000000000..f3f55544e
+index 000000000..f3d6f6bec
 --- /dev/null
 +++ b/src/fyodor-turbo.inc
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,361 @@
 +// Single-sequence packed attention. GGML owns the projections and positions.
 +// Each physical layer has exactly one cache on the selected device.
 +#include "turboquant.h"
 +#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
 +#include <memory>
++#include <mutex>
 +#include <stdexcept>
 +#include <unordered_map>
 +
 +#ifdef LLAMA_FYODOR_TQ_CUDA
 +extern "C" void * fyodor_tq_gpu_create(int, int, int, int, const double *, const double *, const double *, const double *);
++extern "C" void * fyodor_tq_gpu_create_fast(int, int, int, int, const double *, const double *, const double *, const double *);
++extern "C" void fyodor_tq_gpu_share_workspace(void *, void *);
++extern "C" size_t fyodor_tq_gpu_workspace_bytes(void *);
++extern "C" int fyodor_tq_gpu_enable_direct(void *);
++extern "C" int fyodor_tq_gpu_direct_error(void *);
++extern "C" int fyodor_tq_gpu_run_device(void *, const float *, const float *, const float *,
++        const int32_t *, float *, int, int, int, float, int, void *);
 +extern "C" void fyodor_tq_gpu_free(void *);
 +extern "C" int fyodor_tq_gpu_run(void *, const float *, const float *, const float *,
 +        const int32_t *, float *, int, int, int, float, int);
@@ -896,13 +990,64 @@ index 000000000..f3f55544e
 +struct fyodor_tq_session;
 +thread_local fyodor_tq_session * fyodor_tq_current = nullptr;
 +
++// Only transforms and codebooks are reusable. The one-head owners
++// never see model activations. Each request gets fresh, private packed rows.
++struct fyodor_tq_pool {
++    using owner = std::shared_ptr<const nya_turboquant_cache>;
++    std::mutex lock;
++    std::unordered_map<uint64_t, owner> entries;
++    size_t bytes = 0;
++
++    owner acquire(int il, int width, unsigned bits, uint64_t seed) {
++        const char * mode = std::getenv("NYA_TQ_FAST_TRANSFORM");
++        const bool fast = bits == 4 && width >= 32 && width <= 512 && !(width & (width - 1)) &&
++                          mode && !std::strcmp(mode, "1");
++        const uint64_t key = (uint64_t(uint32_t(il)) << 32) | (uint64_t(fast) << 20) |
++                             (uint64_t(width) << 8) | bits;
++        {
++            std::lock_guard<std::mutex> guard(lock);
++            auto it = entries.find(key);
++            if (it != entries.end()) { return it->second; }
++        }
++        // Construct outside the lock so unrelated requests can make progress.
++        auto create = fast ? nya_turboquant_create_fast : nya_turboquant_create;
++        owner item(create(width, 1, 1, bits, seed), nya_turboquant_free);
++        const char * trace = std::getenv("NYA_TQ_TRACE");
++        if (item && trace && !std::strcmp(trace, "1")) {
++            std::fprintf(stderr, "fyodor-tq layer=%d width=%d transform=%s\n",
++                         il, width, fast ? "structured" : "dense");
++        }
++        if (!item) { return {}; }
++        const size_t size = nya_turboquant_bytes(item.get());
++        std::lock_guard<std::mutex> guard(lock);
++        auto it = entries.find(key);
++        if (it != entries.end()) { return it->second; }
++        constexpr size_t budget = size_t(64) << 20;
++        // Keep the working set bounded even on models with many large layers.
++        // Active borrowers keep their own reference after eviction.
++        if (bytes + size > budget) { entries.clear(); bytes = 0; }
++        entries.emplace(key, item);
++        bytes += size;
++        return item;
++    }
++    void clear() {
++        std::lock_guard<std::mutex> guard(lock);
++        entries.clear();
++        bytes = 0;
++    }
++};
++static fyodor_tq_pool fyodor_tq_tables;
++
 +struct fyodor_tq_layer {
++    fyodor_tq_pool::owner tables;
 +    std::unique_ptr<nya_turboquant_cache, decltype(&nya_turboquant_free)> cache{nullptr, nya_turboquant_free};
 +#ifdef LLAMA_FYODOR_TQ_CUDA
 +    std::unique_ptr<void, decltype(&fyodor_tq_gpu_free)> device{nullptr, fyodor_tq_gpu_free};
++    bool direct = false;
++    int physical_layer = -1;
 +#endif
 +    size_t bytes = 0;
-+    size_t kv_stride = 0;
++    int64_t width = 0, kv_heads = 0;
 +    std::atomic<bool> * failed = nullptr;
 +    bool written = false;
 +};
@@ -912,6 +1057,9 @@ index 000000000..f3f55544e
 +    uint32_t capacity;
 +    unsigned bits;
 +    bool cuda;
++#ifdef LLAMA_FYODOR_TQ_CUDA
++    void * workspace_owner = nullptr;
++#endif
 +    std::atomic<bool> failed{false};
 +    // The persistent K tensor is the physical layer identity. Shared Gemma
 +    // layers and a ctx_other assistant see that same tensor across graphs.
@@ -937,17 +1085,69 @@ index 000000000..f3f55544e
 +    }
 +};
 +
-+// Run serially for each causal batch. On speculative rejection the next graph
-+// overwrites the rejected suffix at its logical positions. Queries are bounded
-+// by position, never by the highest position the cache has previously seen.
-+static void fyodor_tq_compute(ggml_tensor * dst, int ith, int, void * userdata) {
-+    // GGML may dispatch the full graph worker pool even for one requested task.
-+    if (ith != 0) { return; }
++// Invoked after the existing synchronization on target or assistant logits.
++static bool fyodor_tq_valid() {
++    const auto * session = fyodor_tq_current;
++    if (!session) { return true; }
++#ifdef LLAMA_FYODOR_TQ_CUDA
++    if (session->workspace_owner && fyodor_tq_gpu_direct_error(session->workspace_owner)) { return false; }
++#endif
++    return !session->failed.load(std::memory_order_relaxed);
++}
++
++#ifdef LLAMA_FYODOR_TQ_CUDA
++static void fyodor_tq_compute_device(ggml_tensor * dst, void * stream) {
++    const auto * p = dst->op_params + GGML_INTERNAL_OP_PARAMS;
++    fyodor_tq_layer * layer = nullptr;
++    memcpy(&layer, p+6, sizeof(layer));
++    const auto * q = dst->src[0];
++    const auto * k = dst->src[2] ? static_cast<const float *>(dst->src[2]->data) : nullptr;
++    const auto * v = dst->src[3] ? static_cast<const float *>(dst->src[3]->data) : nullptr;
++    float scale;
++    memcpy(&scale, p, sizeof(scale));
++    if (fyodor_tq_gpu_run_device(layer->device.get(), static_cast<const float *>(q->data), k, v,
++            static_cast<const int32_t *>(dst->src[1]->data), static_cast<float *>(dst->data),
++            int(q->ne[1]), int(q->ne[2]), p[1], scale, p[2], stream)) {
++        layer->failed->store(true, std::memory_order_relaxed);
++    } else if (k && !layer->written) {
++        layer->written = true;
++        const char * trace = std::getenv("NYA_TQ_TRACE");
++        if (trace && !std::strcmp(trace, "1")) {
++            std::fprintf(stderr, "fyodor-tq direct layer=%d\n", layer->physical_layer);
++        }
++    }
++}
++#endif
++
++// Pass the positions through a CPU store node. The graph dependency joins
++// all packed writers before any worker reads the causal prefix. A rejected
++// speculative suffix is overwritten starting at its first rejected position.
++static void fyodor_tq_store(ggml_tensor * dst, int ith, int nth, void * userdata) {
++    auto & layer = *static_cast<fyodor_tq_layer *>(userdata);
++    const auto * positions = static_cast<const int32_t *>(dst->src[0]->data);
++    const auto * keys = static_cast<const float *>(dst->src[1]->data);
++    const auto * values = static_cast<const float *>(dst->src[2]->data);
++    const int64_t rows = dst->ne[0];
++    if (ith == 0) {
++        memcpy(dst->data, positions, ggml_nbytes(dst));
++        // The single-sequence companion supplies contiguous logical positions.
++        for (int64_t row = 1; row < rows; ++row) {
++            if (positions[row] != positions[0] + row) {
++                layer.failed->store(true, std::memory_order_relaxed);
++                return;
++            }
++        }
++    }
++    if (positions[0] < 0 || layer.failed->load(std::memory_order_relaxed) ||
++        nya_turboquant_store_task(layer.cache.get(), positions[0], rows, keys, values, ith, nth)) {
++        layer.failed->store(true, std::memory_order_relaxed);
++    } else if (ith == 0) { layer.written = true; }
++}
++
++static void fyodor_tq_compute(ggml_tensor * dst, int ith, int nth, void * userdata) {
 +    auto & layer = *static_cast<fyodor_tq_layer *>(userdata);
 +    const auto * q = dst->src[0];
 +    const auto * positions = static_cast<const int32_t *>(dst->src[1]->data);
-+    const auto * keys = dst->src[2] ? static_cast<const float *>(dst->src[2]->data) : nullptr;
-+    const auto * values = dst->src[3] ? static_cast<const float *>(dst->src[3]->data) : nullptr;
 +    const auto * params = dst->op_params + GGML_INTERNAL_OP_PARAMS;
 +    float scale;
 +    memcpy(&scale, params, sizeof(scale));
@@ -955,6 +1155,10 @@ index 000000000..f3f55544e
 +    const bool assistant = params[2] != 0;
 +#ifdef LLAMA_FYODOR_TQ_CUDA
 +    if (layer.device) {
++        // GGML may dispatch the full worker pool even for a single CUDA task.
++        if (ith != 0) { return; }
++        const auto * keys = dst->src[2] ? static_cast<const float *>(dst->src[2]->data) : nullptr;
++        const auto * values = dst->src[3] ? static_cast<const float *>(dst->src[3]->data) : nullptr;
 +        // GGML schedules this custom op on its host backend. Only activation
 +        // tiles cross the boundary. The full KV history stays on CUDA.
 +        if (layer.failed->load(std::memory_order_relaxed) ||
@@ -967,22 +1171,25 @@ index 000000000..f3f55544e
 +        return;
 +    }
 +#endif
-+    for (int64_t row = 0; row < q->ne[2]; ++row) {
++    // Interleave prompt rows to balance causal prefix lengths. For short
++    // verification batches and decode, split adjacent heads across workers.
++    const int64_t rows = q->ne[2], heads = q->ne[1];
++    const bool split_heads = rows < nth || (rows % nth && heads % (4*nth) == 0);
++    const int64_t begin = split_heads ? heads*ith/nth : 0;
++    const int64_t end = split_heads ? heads*(ith + 1)/nth : heads;
++    if (begin == end) { return; }
++    for (int64_t row = split_heads ? 0 : ith; row < rows; row += split_heads ? 1 : nth) {
 +        const int32_t pos = positions[row];
 +        const auto stride = q->ne[0]*q->ne[1];
 +        const auto * query = static_cast<const float *>(q->data) + row*stride;
 +        auto * output = static_cast<float *>(dst->data) + row*stride;
 +        // An MTP query is at the next position, with no self K/V of its own.
 +        if (pos < int32_t(assistant) || layer.failed->load(std::memory_order_relaxed) ||
-+            (keys && nya_turboquant_store(layer.cache.get(), pos,
-+                        keys + row*layer.kv_stride, values + row*layer.kv_stride)) ||
-+            nya_turboquant_attention(layer.cache.get(), query, q->ne[1], pos - int32_t(assistant),
-+                                     window, scale, output)) {
++            nya_turboquant_attention_heads(layer.cache.get(), query, heads, pos - int32_t(assistant),
++                                           window, scale, output, begin, end - begin)) {
 +            layer.failed->store(true, std::memory_order_relaxed);
-+            memset(dst->data, 0, ggml_nbytes(dst));
-+            return;
++            std::fill(output + begin*q->ne[0], output + end*q->ne[0], 0.0f);
 +        }
-+        if (keys) { layer.written = true; }
 +    }
 +}
 +
@@ -995,37 +1202,63 @@ index 000000000..f3f55544e
 +    const bool assistant = graph.model.arch == LLM_ARCH_GEMMA4_ASSISTANT;
 +    if (!cache_view->view_src || !positions || positions->type != GGML_TYPE_I32 ||
 +        positions->ne[0] != q->ne[2] || q->ne[3] != 1 || q->ne[0] != cache_view->ne[0] ||
-+        !cache_view->ne[1] || q->ne[1] % cache_view->ne[1] || bool(k) != bool(v) ||
++        q->ne[0] < 32 || q->ne[0] > 512 || q->ne[1] <= 0 || q->ne[1] > INT32_MAX ||
++        q->ne[2] <= 0 || q->ne[2] > INT32_MAX ||
++        cache_view->ne[1] <= 0 || q->ne[1] % cache_view->ne[1] || bool(k) != bool(v) ||
 +        (k && (assistant || !ggml_are_same_shape(k, v) || k->ne[0] != q->ne[0] ||
 +               k->ne[1] != cache_view->ne[1] || k->ne[2] != q->ne[2] || k->ne[3] != 1))) {
 +        throw std::runtime_error("unsupported TurboQuant attention shape");
 +    }
 +
 +    auto & layer = session.layers[cache_view->view_src];
-+    const auto stride = size_t(cache_view->ne[0]*cache_view->ne[1]);
 +    if (!layer.bytes) {
 +        if (!k) { throw std::runtime_error("missing shared TurboQuant cache"); }
-+        layer.kv_stride = stride;
++        layer.width = cache_view->ne[0];
++        layer.kv_heads = cache_view->ne[1];
 +        layer.failed = &session.failed;
 +        const int width = int(cache_view->ne[0]), heads = int(cache_view->ne[1]);
-+        layer.cache.reset(nya_turboquant_create(width, heads, session.cuda ? 1 : session.capacity,
-+                          session.bits, UINT64_C(0x66796f646f72) + il));
++        const uint64_t seed = UINT64_C(0x66796f646f72) + il;
++        const bool fast_cuda = session.cuda && nya_turboquant_cuda_fast_enabled(width, session.bits);
++        if (session.cuda) {
++            const auto create = fast_cuda ? nya_turboquant_create_fast : nya_turboquant_create;
++            layer.cache.reset(create(width, heads, 1, session.bits, seed));
++        } else {
++            layer.tables = fyodor_tq_tables.acquire(il, width, session.bits, seed);
++            layer.cache.reset(nya_turboquant_from_tables(layer.tables.get(), heads, session.capacity));
++        }
 +        if (!layer.cache) { throw std::runtime_error("cannot allocate TurboQuant cache"); }
 +        layer.bytes = nya_turboquant_bytes(layer.cache.get());
 +        if (session.cuda) {
 +#ifdef LLAMA_FYODOR_TQ_CUDA
-+            const auto t = nya_turboquant_parameters(layer.cache.get());
-+            layer.device.reset(fyodor_tq_gpu_create(width, heads, int(session.capacity), int(session.bits),
++            const auto params = fast_cuda ? nya_turboquant_fast_parameters : nya_turboquant_parameters;
++            const auto create = fast_cuda ? fyodor_tq_gpu_create_fast : fyodor_tq_gpu_create;
++            const auto allocation = fast_cuda ? nya_turboquant_fast_device_bytes : nya_turboquant_device_bytes;
++            const auto t = params(layer.cache.get());
++            layer.device.reset(create(width, heads, int(session.capacity), int(session.bits),
 +                                t.rotation, t.sketch, t.key_book, t.value_book));
 +            layer.cache.reset();
-+            layer.bytes = nya_turboquant_device_bytes(width, heads, session.capacity, session.bits);
++            layer.bytes = allocation(width, heads, session.capacity, session.bits);
++            const char * trace = std::getenv("NYA_TQ_TRACE");
++            if (layer.device && trace && !std::strcmp(trace, "1")) {
++                std::fprintf(stderr, "fyodor-tq cuda layer=%d width=%d transform=%s bytes=%zu\n",
++                             il, width, fast_cuda ? "structured" : "dense", size_t(layer.bytes));
++            }
 +            if (!layer.device || !layer.bytes) { throw std::runtime_error("CUDA TurboQuant allocation failed"); }
++            if (!session.workspace_owner) { session.workspace_owner = layer.device.get(); }
++            else { fyodor_tq_gpu_share_workspace(layer.device.get(), session.workspace_owner); }
++            const char * mode = std::getenv("NYA_TQ_CUDA_DIRECT");
++            if (fast_cuda && q->ne[1] <= 256 && (!mode || std::strcmp(mode, "0")) &&
++                graph.model.dev_layer(il) == ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU)) {
++                layer.physical_layer = il;
++            }
 +#else
 +            throw std::runtime_error("no CUDA TurboQuant module");
 +#endif
 +        }
 +    }
-+    if (stride != layer.kv_stride) { throw std::runtime_error("incompatible shared TurboQuant cache"); }
++    if (layer.width != cache_view->ne[0] || layer.kv_heads != cache_view->ne[1]) {
++        throw std::runtime_error("incompatible shared TurboQuant cache");
++    }
 +
 +    auto contiguous = [ctx](ggml_tensor * t) {
 +        if (!t) { return t; }
@@ -1033,8 +1266,42 @@ index 000000000..f3f55544e
 +        return ggml_is_contiguous(t) ? t : ggml_cont(ctx, t);
 +    };
 +    ggml_tensor * args[] = { contiguous(q), positions, contiguous(k), contiguous(v) };
-+    auto * cur = ggml_custom_4d(ctx, GGML_TYPE_F32, q->ne[0]*q->ne[1], q->ne[2], 1, 1,
-+                                args, k ? 4 : 2, fyodor_tq_compute, 1, &layer);
++    if (k && !session.cuda) {
++        args[1] = ggml_custom_4d(ctx, GGML_TYPE_I32, q->ne[2], 1, 1, 1,
++                                 args + 1, 3, fyodor_tq_store, GGML_N_TASKS_MAX, &layer);
++    }
++    auto make = [&](ggml_custom_op_t fun, void * user) {
++        return ggml_custom_4d(ctx, GGML_TYPE_F32, q->ne[0]*q->ne[1], q->ne[2], 1, 1,
++                              args, k && session.cuda ? 4 : 2, fun, session.cuda ? 1 : GGML_N_TASKS_MAX, user);
++    };
++    ggml_tensor * cur = nullptr;
++#ifdef LLAMA_FYODOR_TQ_CUDA
++    if (layer.physical_layer >= 0) {
++        // The internal op is CUDA-only. A module built with an unmodified
++        // GGML archive can use the staged bridge instead, before first use.
++        static char id[] = "ggml_internal_fyodor_tq4";
++        cur = make(nullptr, id);
++        auto * p = cur->op_params + GGML_INTERNAL_OP_PARAMS;
++        auto callback = &fyodor_tq_compute_device;
++        auto * ptr = &layer;
++        static_assert(sizeof(callback) <= 8 && sizeof(ptr) <= 8 &&
++                      (GGML_INTERNAL_OP_PARAMS + 8) * sizeof(int32_t) <= GGML_MAX_OP_PARAMS);
++        memcpy(p + 4, &callback, sizeof(callback));
++        memcpy(p + 6, &ptr, sizeof(ptr));
++        auto * gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
++        if (!gpu || !ggml_backend_dev_supports_op(gpu, cur)) {
++            if (layer.direct) { throw std::runtime_error("incompatible direct CUDA TurboQuant reader"); }
++            layer.physical_layer = -1;
++            cur = nullptr;
++        } else if (!layer.direct) {
++            if (fyodor_tq_gpu_enable_direct(layer.device.get())) {
++                throw std::runtime_error("CUDA TurboQuant direct workspace unavailable");
++            }
++            layer.direct = true;
++        }
++    }
++#endif
++    if (!cur) { cur = make(fyodor_tq_compute, &layer); }
 +    auto * params = cur->op_params + GGML_INTERNAL_OP_PARAMS;
 +    memcpy(params, &scale, sizeof(scale));
 +    const uint32_t window = graph.hparams.is_swa(il) ? graph.hparams.n_swa : 0;
@@ -1095,13 +1362,13 @@ index 2725c33a1..990a0df76 100644
      }
 diff --git a/src/fyodor-tq-cuda.cu b/src/fyodor-tq-cuda.cu
 new file mode 100644
-index 000000000..b5e94df1d
+index 000000000..961c62c47
 --- /dev/null
 +++ b/src/fyodor-tq-cuda.cu
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,738 @@
 +// Fyodor CUDA TurboQuant. Each physical layer has one packed byte array.
-+// K = MSE codes + QJL residual signs; V = MSE codes. The GGML caller passes
-+// host tensors, the seeded orthogonal/sketch matrices and trained codebooks.
++// K = MSE codes + QJL residual signs; V = MSE codes. GPU layers can operate
++// on GGML's device tensors directly. CPU projections use the staged bridge.
 +// No full-context float KV or score tensor is allocated on either processor.
 +#include <cuda_runtime.h>
 +#include <cfloat>
@@ -1118,16 +1385,61 @@ index 000000000..b5e94df1d
 +
 +struct tq_layout {
 +    int d, heads, key_bytes, head_bytes;
++    bool fast;
 +    double * rotation;
 +    double * sketch;
 +    double * key_book;
 +    double * value_book;
 +    unsigned char * data;
++    // Null in the synchronous bridge. Direct graphs read the current number
++    // of causal partitions from device memory on every replay.
++    const int * active_parts;
++};
++
++// Independent of the growable synchronous bridge. GPU projection layers
++// are chained by the residual stream, and the assistant runs only after
++// target synchronization. The direct workspace cannot move during graph
++// replay. Its upper bound and the bridge together fit the 16 MiB allowance.
++constexpr int tq_direct_groups = 256;
++constexpr int tq_direct_partials = 512;
++constexpr int tq_direct_layers = 256;
++struct tq_direct {
++    int error;
++    int active_parts;
++    int length[tq_direct_layers];
++    double rq[tq_direct_groups * 512];
++    double sq[tq_direct_groups * 512];
++    double partial[tq_direct_partials * (512 + 2)];
++};
++static_assert(sizeof(tq_direct) + sizeof(double)*(2*tq_groups*512 + tq_partials*514)
++              + sizeof(float)*3*tq_groups*512 + sizeof(int)*(tq_groups + 1) <= (16u << 20));
++
++struct tq_workspace {
++    void * ptr = nullptr;
++    size_t capacity = 0;
++    tq_direct * direct = nullptr;
++    int n_layers = 0;
++    bool reserve(size_t bytes) {
++        if (bytes <= capacity) { return true; }
++        if (ptr && cudaFree(ptr) != cudaSuccess) { return false; }
++        ptr = nullptr;
++        capacity = 0;
++        if (cudaMalloc(&ptr, bytes) != cudaSuccess) { return false; }
++        capacity = bytes;
++        return true;
++    }
++    ~tq_workspace() {
++        if (ptr) { cudaFree(ptr); }
++        if (direct) { cudaFree(direct); }
++    }
 +};
 +
 +struct tq_state {
 +    tq_layout layout;
 +    int capacity, length, bits;
++    tq_workspace local{};
++    tq_workspace * work = &local;
++    int slot = -1;
 +};
 +
 +__device__ __forceinline__ double tq_sum(double x) {
@@ -1250,6 +1562,152 @@ index 000000000..b5e94df1d
 +    tq_pack<1>(key + 8 + (d * (Bits - 1) + 7) / 8, signs, d);
 +}
 +
++// One or two adjacent shared rows, each a power of two from 32 to 512.
++// All 256 threads enter with the inputs ready and leave with the outputs
++// synchronized. Pairing K/V or the two Q projections shares every barrier.
++__device__ __forceinline__ void tq_transform_rows(double * x, const double * a, const double * b,
++                                                   int d, bool transpose) {
++    const int tid = threadIdx.x, n = b ? 2*d : d;
++    // Forward is H D2 H D1. The transpose is D1 H D2 H.
++    #pragma unroll
++    for (int pass = 0; pass < 2; ++pass) {
++        for (int i = tid; i < n; i += blockDim.x) {
++            const double * diag = i < d ? a : b;
++            double v = x[i];
++            if (pass || !transpose) { v = __dmul_rn(v, diag[pass*d + (i & (d-1))]); }
++            // Rows start and end on warp boundaries. For a pair (u,v)
++            // the lower lane receives u+v and the upper receives u-v.
++            #pragma unroll
++            for (int s = 1; s < 32; s <<= 1) {
++                const double other = __shfl_xor_sync(0xffffffffu, v, s);
++                v = (i & s) ? other - v : v + other;
++            }
++            x[i] = v;
++        }
++        __syncthreads();
++        // One thread owns four coordinates for two successive stages.
++        // Preserve increasing stride order and synchronize once per pair.
++        int s = 32;
++        for (; s <= d/4; s *= 4) {
++            if (tid < n/4) {
++                const int i = (tid & (s-1)) + 4*(tid & ~(s-1));
++                const double u = x[i], v = x[i+s], w = x[i+2*s], z = x[i+3*s];
++                const double lo = u+v, hi = u-v, lo2 = w+z, hi2 = w-z;
++                x[i] = lo+lo2;
++                x[i+s] = hi+hi2;
++                x[i+2*s] = lo-lo2;
++                x[i+3*s] = hi-hi2;
++            }
++            __syncthreads();
++        }
++        if (s < d) {
++            if (tid < n/2) {
++                const int i = tid < s ? tid : tid+s;
++                const double u = x[i], v = x[i+s];
++                x[i] = u+v;
++                x[i+s] = u-v;
++            }
++            __syncthreads();
++        }
++    }
++    if (transpose) {
++        for (int i = tid; i < n; i += blockDim.x) {
++            x[i] = __dmul_rn(x[i], (i < d ? a : b)[i & (d-1)]);
++        }
++        __syncthreads();
++    }
++}
++
++__device__ inline void tq_transform_fast(double * x, const double * a, int d, bool transpose) {
++    tq_transform_rows(x, a, nullptr, d, transpose);
++}
++
++// Keep the scalar norm reduction in coordinate order. Explicit rounding
++// also prevents contraction of the residual square and its accumulation.
++__device__ __forceinline__ double tq_row_norm_fast(const double * x, int d, unsigned char * dst, int * error) {
++    double n = 0.0;
++    for (int i = 0; i < d; i += 8) {
++        #pragma unroll
++        for (int j = 0; j < 8; ++j) {
++            const double v = x[i+j];
++            n = __dadd_rn(n, __dmul_rn(v, v));
++        }
++    }
++    n = __dsqrt_rn(n);
++    if (!(n <= FLT_MAX)) { atomicExch(error, 1); }
++    tq_store_norm(dst, __double2float_rn(n));
++    return n;
++}
++
++__global__ void tq_encode_fast(tq_layout c, const float * keys, const float * values,
++                               const int32_t * pos, int * error) {
++    if (c.active_parts && !*c.active_parts) { return; }
++    const int tid = threadIdx.x, d = c.d;
++    const int row = blockIdx.x / c.heads, h = blockIdx.x % c.heads;
++    const auto * k = keys + blockIdx.x*d;
++    const auto * v = values + blockIdx.x*d;
++    auto * key = c.data + (size_t(pos[row])*c.heads + h)*c.head_bytes;
++    auto * val = key + c.key_bytes;
++    __shared__ double x[1024], norms[2];
++    for (int j = tid; j < d; j += blockDim.x) {
++        x[j] = k[j];
++        x[d+j] = v[j];
++    }
++    __syncthreads();
++    if (tid < 2) { norms[tid] = tq_row_norm_fast(x + tid*d, d, tid ? val : key, error); }
++    __syncthreads();
++    tq_transform_rows(x, c.rotation, c.rotation, d, false);
++
++    // Each lane owns a whole packed byte. Retain its two key cells until
++    // both sign bits are known, then overwrite any stale speculative row.
++    unsigned packed = 0;
++    if (tid < d/2) {
++        unsigned value = 0;
++        #pragma unroll
++        for (int i = 0; i < 2; ++i) {
++            const int j = 2*tid + i;
++            const unsigned kc = tq_cell<3>(norms[0] > 0 ? x[j] / norms[0] : 0.0, c.key_book);
++            const unsigned vc = tq_cell<4>(norms[1] > 0 ? x[d+j] / norms[1] : 0.0, c.value_book);
++            packed |= kc << (4*i);
++            value |= vc << (4*i);
++            x[j] = c.key_book[kc];
++        }
++        val[4+tid] = static_cast<unsigned char>(value);
++    }
++    __syncthreads();
++    tq_transform_fast(x, c.rotation, d, true);
++    // The CPU corrects the actual stored float norm, not the FP64 norm
++    // used to choose the cells. Round the product before subtracting.
++    const double stored = double(__double2float_rn(norms[0]));
++    for (int j = tid; j < d; j += blockDim.x) {
++        x[j] = __dsub_rn(double(k[j]), __dmul_rn(stored, x[j]));
++    }
++    __syncthreads();
++    if (tid == 0) { tq_row_norm_fast(x, d, key + 4, error); }
++    __syncthreads();
++    tq_transform_fast(x, c.sketch, d, false);
++    if (tid < d/2) {
++        packed |= x[2*tid] >= 0.0 ? 8u : 0u;
++        packed |= x[2*tid+1] >= 0.0 ? 128u : 0u;
++        key[8+tid] = static_cast<unsigned char>(packed);
++    }
++}
++
++__global__ void tq_project_fast(tq_layout c, const float * q, double * rq, double * sq, int * error) {
++    const int tid = threadIdx.x, d = c.d, base = blockIdx.x*d;
++    __shared__ double x[1024];
++    for (int j = tid; j < d; j += blockDim.x) {
++        x[j] = x[d+j] = q[base+j];
++    }
++    __syncthreads();
++    tq_transform_rows(x, c.rotation, c.sketch, d, false);
++    for (int j = tid; j < d; j += blockDim.x) {
++        if (!isfinite(x[j]) || !isfinite(x[d+j])) { atomicExch(error, 1); }
++        rq[base+j] = x[j];
++        sq[base+j] = x[d+j];
++    }
++}
++
 +__global__ void tq_project(tq_layout c, const float * q, double * rq, double * sq, int n, int * error) {
 +    const int index = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
 +    if (index >= n) { return; }
@@ -1272,10 +1730,15 @@ index 000000000..b5e94df1d
 +// Each warp streams a strided partition of a single head's causal prefix.
 +// Keep the softmax in the rotated basis. A bounded set of partials lets a
 +// one-token decode use many warps even for GQA and long contexts.
-+template<int Bits, int Items>
++template<int Bits, int Items, bool Fast>
 +__global__ void tq_attention(tq_layout c, const double * rq, const double * sq, const int32_t * positions,
 +                             double * partial, int count, int parts, int q_heads, int window, float scale,
 +                             int assistant, int * error) {
++    if (c.active_parts) {
++        const int groups = count / parts;
++        parts = *c.active_parts;
++        count = groups * parts;
++    }
 +    const int index = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
 +    if (index >= count) { return; }
 +    const int d = c.d, lane = threadIdx.x & 31;
@@ -1292,15 +1755,22 @@ index 000000000..b5e94df1d
 +    double maximum = -DBL_MAX, den = 0.0;
 +    for (int64_t t = int64_t(first) + index % parts; t <= end; t += parts) {
 +        const auto * k = c.data + (size_t(t) * c.heads + h) * c.head_bytes;
-+        const auto * signs = k + 8 + (d * (Bits - 1) + 7) / 8;
 +        const auto * v = k + c.key_bytes;
 +        double dot = 0.0, correction = 0.0;
 +        #pragma unroll
 +        for (int i = 0; i < Items; ++i) {
 +            const int j = lane + i*32;
 +            if (j < d) {
-+                dot += rotated[i] * c.key_book[tq_get<Bits-1>(k + 8, j)];
-+                correction += tq_get<1>(signs, j) ? sketch[i] : -sketch[i];
++                if constexpr (Fast) {
++                    // A single nibble contains both the centroid and the QJL sign.
++                    const unsigned code = tq_get<4>(k + 8, j);
++                    dot += rotated[i] * c.key_book[code & 7];
++                    correction += (code & 8) ? sketch[i] : -sketch[i];
++                } else {
++                    const auto * signs = k + 8 + (d * (Bits - 1) + 7) / 8;
++                    dot += rotated[i] * c.key_book[tq_get<Bits-1>(k + 8, j)];
++                    correction += tq_get<1>(signs, j) ? sketch[i] : -sketch[i];
++                }
 +            }
 +        }
 +        dot = tq_sum(dot);
@@ -1337,6 +1807,13 @@ index 000000000..b5e94df1d
 +__global__ void tq_finish(tq_layout c, const double * partial, int parts, float * output, int * error) {
 +    __shared__ double weights[tq_partials], acc[512], den;
 +    const int d = c.d, tid = threadIdx.x;
++    if (c.active_parts) {
++        parts = *c.active_parts;
++        if (!parts) {
++            for (int j = tid; j < d; j += blockDim.x) { output[blockIdx.x*d + j] = 0.0f; }
++            return;
++        }
++    }
 +    const auto * p = partial + blockIdx.x * parts * (d + 2);
 +    if (tid == 0) {
 +        double maximum = -DBL_MAX;
@@ -1354,22 +1831,24 @@ index 000000000..b5e94df1d
 +        acc[j] = sum;
 +    }
 +    __syncthreads();
++    if (c.fast) { tq_transform_fast(acc, c.rotation, d, true); }
 +    for (int j = tid; j < d; j += blockDim.x) {
 +        double sum = 0.0;
-+        for (int i = 0; i < d; ++i) { sum += c.rotation[i*d+j] * acc[i]; }
++        if (c.fast) { sum = acc[j]; }
++        else { for (int i = 0; i < d; ++i) { sum += c.rotation[i*d+j] * acc[i]; } }
 +        sum /= den;
 +        if (!(fabs(sum) <= FLT_MAX)) { atomicExch(error, 1); }
 +        output[blockIdx.x * d+j] = float(sum);
 +    }
 +}
 +
-+template<int Bits>
++template<int Bits, bool Fast = false>
 +static void tq_launch(tq_layout c, const double * rq, const double * sq, const int32_t * positions,
 +                      double * partial, int groups, int parts, int q_heads, int window, float scale,
-+                      int assistant, int * error) {
++                      int assistant, int * error, cudaStream_t stream = nullptr) {
 +    const int count = groups * parts;
 +    const int grid = (count + tq_threads/32 - 1) / (tq_threads/32);
-+#define FY_TQ_DISPATCH(N) tq_attention<Bits, N><<<grid, tq_threads>>>(c, rq, sq, positions, partial, \
++#define FY_TQ_DISPATCH(N) tq_attention<Bits, N, Fast><<<grid, tq_threads, 0, stream>>>(c, rq, sq, positions, partial, \
 +    count, parts, q_heads, window, scale, assistant, error)
 +    if      (c.d <=  32) { FY_TQ_DISPATCH(1); }
 +    else if (c.d <=  64) { FY_TQ_DISPATCH(2); }
@@ -1386,22 +1865,19 @@ index 000000000..b5e94df1d
 +    ~tq_device() { if (ok && previous != 0) { cudaSetDevice(previous); } }
 +};
 +
-+struct tq_workspace {
-+    void * ptr = nullptr;
-+    ~tq_workspace() { if (ptr) { cudaFree(ptr); } }
-+};
-+
 +} // namespace
 +
-+extern "C" void * fyodor_tq_gpu_create(int width, int heads, int capacity, int bits,
++static void * tq_create(bool fast, int width, int heads, int capacity, int bits,
 +        const double * rotation, const double * sketch, const double * key_book, const double * value_book) {
++    if (fast && (bits != 4 || width < 32 || width > 512 || (width & (width - 1)))) { return nullptr; }
 +    if (width < 32 || width > 512 || heads < 1 || heads > tq_groups || capacity < 1 ||
 +        (bits != 3 && bits != 4) || !rotation || !sketch || !key_book || !value_book) { return nullptr; }
 +    tq_device device;
 +    if (!device.ok) { return nullptr; }
-+    const size_t matrix = size_t(width) * width, nk = size_t(1) << (bits - 1), nv = size_t(1) << bits;
++    const size_t matrix = size_t(width) * (fast ? 2 : width), nk = size_t(1) << (bits - 1), nv = size_t(1) << bits;
 +    const size_t prefix = (2*matrix + nk + nv) * sizeof(double);
 +    tq_layout c{};
++    c.fast = fast;
 +    c.d = width;
 +    c.heads = heads;
 +    c.key_bytes = 8 + (width*(bits-1)+7)/8 + (width+7)/8;
@@ -1426,6 +1902,124 @@ index 000000000..b5e94df1d
 +    return nullptr;
 +}
 +
++extern "C" void * fyodor_tq_gpu_create(int width, int heads, int capacity, int bits,
++        const double * rotation, const double * sketch, const double * key_book, const double * value_book) {
++    return tq_create(false, width, heads, capacity, bits, rotation, sketch, key_book, value_book);
++}
++
++extern "C" void * fyodor_tq_gpu_create_fast(int width, int heads, int capacity, int bits,
++        const double * rotation, const double * sketch, const double * key_book, const double * value_book) {
++    return tq_create(true, width, heads, capacity, bits, rotation, sketch, key_book, value_book);
++}
++
++// Only called during graph construction on physical layers owned by
++// the same session. KV data and logical lengths remain per-layer.
++extern "C" void fyodor_tq_gpu_share_workspace(void * layer, void * owner) {
++    static_cast<tq_state *>(layer)->work = &static_cast<tq_state *>(owner)->local;
++}
++
++extern "C" size_t fyodor_tq_gpu_workspace_bytes(void * owner) {
++    if (!owner) { return 0; }
++    const auto & work = static_cast<tq_state *>(owner)->local;
++    return work.capacity + (work.direct ? sizeof(tq_direct) : 0);
++}
++
++// Called once per physical layer during graph construction, outside stream
++// capture. A layer is either direct or staged for its entire lifetime.
++extern "C" int fyodor_tq_gpu_enable_direct(void * ptr) {
++    auto * state = static_cast<tq_state *>(ptr);
++    if (!state || !state->layout.fast || state->length || state->slot >= 0) { return -1; }
++    auto & work = *state->work;
++    if (work.n_layers >= tq_direct_layers) { return -1; }
++    if (!work.direct) {
++        tq_device device;
++        if (!device.ok || cudaMalloc(&work.direct, sizeof(tq_direct)) != cudaSuccess) { return -1; }
++        if (cudaMemset(work.direct, 0, sizeof(tq_direct)) != cudaSuccess ||
++            cudaStreamSynchronize(nullptr) != cudaSuccess) { return -1; }
++    }
++    state->slot = work.n_layers++;
++    return 0;
++}
++
++// Called at the existing logits synchronization points, never inside
++// capture or once per layer. Errors are sticky for the whole session.
++extern "C" int fyodor_tq_gpu_direct_error(void * owner) {
++    if (!owner) { return 0; }
++    const auto * work = static_cast<tq_state *>(owner)->local.direct;
++    if (!work) { return 0; }
++    tq_device device;
++    int error = 0;
++    if (!device.ok || cudaMemcpy(&error, &work->error, sizeof(error), cudaMemcpyDeviceToHost) != cudaSuccess) {
++        return -1;
++    }
++    return error;
++}
++
++// Every graph replay sees fresh positions. Validate the entire tile before
++// permitting any KV address calculation. Appending or replacing a suffix
++// changes the valid length. Assistant queries are read-only at pos - 1.
++static __global__ void tq_validate_direct(tq_direct * work, int slot, int capacity, const int32_t * pos,
++                                         int n, int assistant, bool write, int window, int max_parts) {
++    work->active_parts = 0;
++    if (work->error) { return; }
++    const int length = work->length[slot];
++    int longest = 0;
++    for (int i = 0; i < n; ++i) {
++        const int p = pos[i];
++        if (p < assistant || p - assistant >= capacity ||
++            (write ? (i ? p - 1 != pos[i-1] : p > length) : p - assistant >= length)) {
++            work->error = 1;
++            return;
++        }
++        if (p - assistant > longest) { longest = p - assistant; }
++    }
++    if (write) { work->length[slot] = pos[n-1] + 1; }
++    if (window && longest >= window) { longest = window - 1; }
++    const int wanted = longest / 64 + 1;
++    work->active_parts = wanted < max_parts ? wanted : max_parts;
++}
++
++extern "C" int fyodor_tq_gpu_run_device(void * ptr, const float * q, const float * k, const float * v,
++        const int32_t * positions, float * out, int q_heads, int rows, int window, float scale,
++        int assistant, void * stream_ptr) {
++    auto * state = static_cast<tq_state *>(ptr);
++    if (!state || state->slot < 0 || !q || !out || !positions || rows < 1 ||
++        q_heads < 1 || q_heads > tq_direct_groups || q_heads % state->layout.heads || window < 0 ||
++        !std::isfinite(scale) || (assistant != 0 && assistant != 1) || (assistant && k) ||
++        bool(k) != bool(v)) { return -1; }
++    const auto stream = static_cast<cudaStream_t>(stream_ptr);
++    auto * work = state->work->direct;
++    auto c = state->layout;
++    c.active_parts = &work->active_parts;
++    const int tile = tq_direct_groups / q_heads;
++    const int bound = window && window < state->capacity ? window : state->capacity;
++    const int wanted = (bound - 1) / 64 + 1;
++    for (int start = 0; start < rows; ) {
++        const int n = rows - start < tile ? rows - start : tile;
++        const int groups = n * q_heads;
++        const int parts = wanted < tq_direct_partials / groups ? wanted : tq_direct_partials / groups;
++        const auto * pos = positions + start;
++        const size_t qo = size_t(start) * q_heads * c.d;
++        tq_validate_direct<<<1, 1, 0, stream>>>(work, state->slot, state->capacity, pos, n,
++                                                assistant, k != nullptr, window, parts);
++        if (cudaGetLastError() != cudaSuccess) { return -1; }
++        if (k) {
++            const size_t ko = size_t(start) * c.heads * c.d;
++            tq_encode_fast<<<n*c.heads, 256, 0, stream>>>(c, k+ko, v+ko, pos, &work->error);
++            if (cudaGetLastError() != cudaSuccess) { return -1; }
++        }
++        tq_project_fast<<<groups, 256, 0, stream>>>(c, q+qo, work->rq, work->sq, &work->error);
++        if (cudaGetLastError() != cudaSuccess) { return -1; }
++        tq_launch<4, true>(c, work->rq, work->sq, pos, work->partial, groups,
++                           parts, q_heads, window, scale, assistant, &work->error, stream);
++        if (cudaGetLastError() != cudaSuccess) { return -1; }
++        tq_finish<<<groups, 256, 0, stream>>>(c, work->partial, parts, out+qo, &work->error);
++        if (cudaGetLastError() != cudaSuccess) { return -1; }
++        start += n;
++    }
++    return 0;
++}
++
 +extern "C" void fyodor_tq_gpu_free(void * ptr) {
 +    auto * state = static_cast<tq_state *>(ptr);
 +    if (!state) { return; }
@@ -1437,7 +2031,7 @@ index 000000000..b5e94df1d
 +extern "C" int fyodor_tq_gpu_run(void * ptr, const float * q, const float * k, const float * v,
 +        const int32_t * positions, float * out, int q_heads, int rows, int window, float scale, int assistant) {
 +    auto * state = static_cast<tq_state *>(ptr);
-+    if (!state || !q || !out || !positions || rows < 1 || q_heads < 1 || q_heads > tq_groups ||
++    if (!state || state->slot >= 0 || !q || !out || !positions || rows < 1 || q_heads < 1 || q_heads > tq_groups ||
 +        q_heads % state->layout.heads || window < 0 || !std::isfinite(scale) ||
 +        (assistant != 0 && assistant != 1) || (assistant && k) || bool(k) != bool(v)) { return -1; }
 +    // The target appends or overwrites a contiguous suffix. MTP and shared
@@ -1459,8 +2053,8 @@ index 000000000..b5e94df1d
 +    // softmax vectors. All scratch together stays below 16 MiB at d=512.
 +    const size_t bytes = sizeof(double) * (2*max_q + tq_partials*(c.d+2)) +
 +                         sizeof(float) * (max_q + 2*max_kv) + sizeof(int32_t) * tile + sizeof(int);
-+    tq_workspace work;
-+    if (cudaMalloc(&work.ptr, bytes) != cudaSuccess) { return -1; }
++    auto & work = *state->work;
++    if (!work.reserve(bytes)) { return -1; }
 +    auto * rq = static_cast<double *>(work.ptr);
 +    auto * sq = rq + max_q;
 +    auto * partial = sq + max_q;
@@ -1479,12 +2073,14 @@ index 000000000..b5e94df1d
 +        if (k) {
 +            if (cudaMemcpy(keys, k + size_t(start)*kv_stride, kv_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
 +                cudaMemcpy(values, v + size_t(start)*kv_stride, kv_bytes, cudaMemcpyHostToDevice) != cudaSuccess) { return -1; }
-+            if (state->bits == 3) { tq_encode<3><<<n*c.heads, 256>>>(c, keys, values, pos, error); }
++            if (c.fast) { tq_encode_fast<<<n*c.heads, 256>>>(c, keys, values, pos, error); }
++            else if (state->bits == 3) { tq_encode<3><<<n*c.heads, 256>>>(c, keys, values, pos, error); }
 +            else                  { tq_encode<4><<<n*c.heads, 256>>>(c, keys, values, pos, error); }
 +            if (cudaGetLastError() != cudaSuccess) { return -1; }
 +        }
 +        const int grid = (groups*c.d + tq_threads/32 - 1) / (tq_threads/32);
-+        tq_project<<<grid, tq_threads>>>(c, query, rq, sq, groups*c.d, error);
++        if (c.fast) { tq_project_fast<<<groups, 256>>>(c, query, rq, sq, error); }
++        else { tq_project<<<grid, tq_threads>>>(c, query, rq, sq, groups*c.d, error); }
 +        if (cudaGetLastError() != cudaSuccess) { return -1; }
 +        int longest = 0;
 +        for (int r = start; r < start+n; ++r) {
@@ -1494,7 +2090,8 @@ index 000000000..b5e94df1d
 +        if (window && longest >= window) { longest = window - 1; }
 +        const int desired = longest/64 + 1;
 +        const int parts = desired < tq_partials/groups ? desired : tq_partials/groups;
-+        if (state->bits == 3) { tq_launch<3>(c, rq, sq, pos, partial, groups, parts, q_heads, window, scale, assistant, error); }
++        if (c.fast) { tq_launch<4, true>(c, rq, sq, pos, partial, groups, parts, q_heads, window, scale, assistant, error); }
++        else if (state->bits == 3) { tq_launch<3>(c, rq, sq, pos, partial, groups, parts, q_heads, window, scale, assistant, error); }
 +        else                  { tq_launch<4>(c, rq, sq, pos, partial, groups, parts, q_heads, window, scale, assistant, error); }
 +        if (cudaGetLastError() != cudaSuccess) { return -1; }
 +        tq_finish<<<groups, 256>>>(c, partial, parts, query, error);
@@ -1507,3 +2104,275 @@ index 000000000..b5e94df1d
 +    if (k) { state->length = positions[rows-1] + 1; }
 +    return 0;
 +}
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index dc1a349..c79062e 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1197,6 +1197,14 @@ static inline void ggml_deinterleave_f32(
+     }
+ }
+ 
++#if defined(GGML_FYODOR_VERIFY) && defined(__AVX2__) && defined(__FMA__) && defined(__F16C__)
++#define FYODOR_VERIFY_AVX2
++#include "fyodor_verify_avx2.h"
++#if defined(__x86_64__) && (defined(__linux__) || defined(__MINGW64__))
++#include "fyodor_fused_binding.h"
++#endif
++#endif
++
+ // ggml_compute_forward_mul_mat
+ 
+ static void ggml_compute_forward_mul_mat_one_chunk(
+@@ -1206,7 +1214,7 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+     const int64_t num_rows_per_vec_dot,
+     const int64_t ir0_start,
+     const int64_t ir0_end,
+-    const int64_t ir1_start,
++    int64_t ir1_start,
+     const int64_t ir1_end) {
+ 
+     const struct ggml_tensor * src0 = dst->src[0];
+@@ -1245,6 +1253,36 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+ 
+     const size_t src1_col_stride = src1_cont || src1->type != vec_dot_type ? row_size : nb11;
+ 
++#ifdef FYODOR_VERIFY_AVX2
++#ifdef FY_FUSED_WEIGHT_FLAG
++    if ((src0->flags & FY_FUSED_WEIGHT_FLAG) && ne11 < 8 && !params->use_ref &&
++        num_rows_per_vec_dot == 1 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
++        dst->type == GGML_TYPE_F32 && vec_dot_type == GGML_TYPE_Q8_0) {
++        for (int64_t col = ir1_start; col < ir1_end; col += 2) {
++            const bool pair = col + 1 < ir1_end;
++            const char * a = (const char *) wdata + col * src1_col_stride;
++            float * out0 = (float *) ((char *) dst->data + col * nb1);
++            float * out1 = pair ? (float *) ((char *) dst->data + (col + 1) * nb1) : NULL;
++            fy_fused_run(src0, (int)ir0_start, (int)(ir0_end - ir0_start), a,
++                         pair ? a + src1_col_stride : NULL, out0 + ir0_start, pair ? out1 + ir0_start : NULL);
++        }
++        return;
++    }
++#endif
++    // Small dense batches use paired AVX2 dots. Leave a lone tail to GGML.
++    if (ne11 >= 2 && ne11 < 8 && !params->use_ref && num_rows_per_vec_dot == 1 &&
++        ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 && dst->type == GGML_TYPE_F32 &&
++        fy_verify_supported(type, vec_dot_type, ne00)) {
++        for (; ir1_start + 1 < ir1_end; ir1_start += 2) {
++            const char * a = (const char *) wdata + ir1_start * src1_col_stride;
++            float * out0 = (float *) ((char *) dst->data + ir1_start * nb1);
++            float * out1 = (float *) ((char *) dst->data + (ir1_start + 1) * nb1);
++            fy_verify_rows(type, (int) ne00, (const char *) src0->data + ir0_start * nb01, nb01,
++                           a, a + src1_col_stride, out0 + ir0_start, out1 + ir0_start, ir0_end - ir0_start);
++        }
++    }
++#endif
++
+     // attempt to reduce false-sharing (does not seem to make a difference)
+     // 16 * 2, accounting for mmla kernels
+     float tmp[32];
+@@ -1417,7 +1455,16 @@ void ggml_compute_forward_mul_mat(
+ 
+     const bool src1_cont = ggml_is_contiguous(src1);
+ 
+-    if (!params->use_ref && src1_cont) {
++    // The LLAMAFILE Q8_0 path can otherwise consume the original matrix
++    // before the packed two-column kernel gets a chance to run.
++#ifdef FY_FUSED_WEIGHT_FLAG
++    const bool use_packed = (src0->flags & FY_FUSED_WEIGHT_FLAG) && ne11 < 8 &&
++                            ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
++                            dst->type == GGML_TYPE_F32 && vec_dot_type == GGML_TYPE_Q8_0;
++#else
++    const bool use_packed = false;
++#endif
++    if (!params->use_ref && !use_packed && src1_cont) {
+         for (int64_t i13 = 0; i13 < ne13; i13++)
+             for (int64_t i12 = 0; i12 < ne12; i12++)
+                 if (!llamafile_sgemm(params,
+@@ -1495,7 +1542,7 @@ UseGgmlGemm1:;
+     ggml_barrier(params->threadpool);
+ 
+ #if GGML_USE_LLAMAFILE
+-    if (!params->use_ref && src1->type != vec_dot_type) {
++    if (!params->use_ref && !use_packed && src1->type != vec_dot_type) {
+         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 
+@@ -1883,6 +1930,12 @@ static void ggml_compute_forward_mul_mat_id(
+         if (nr0 == 1 || nr1 == 1) {
+             chunk_size = 64;
+         }
++#ifdef FY_FUSED_WEIGHT_FLAG
++        // Keep a packed palette segment on one worker for small MTP batches.
++        if ((src0->flags & FY_FUSED_WEIGHT_FLAG) && ne12 < 8 && nr0 >= nth*64) {
++            chunk_size = 64;
++        }
++#endif
+ 
+         // disable for NUMA
+         const bool disable_chunking = ggml_is_numa();
+@@ -1909,9 +1962,52 @@ static void ggml_compute_forward_mul_mat_id(
+             const int64_t ir0_start = dr0 * ith0;
+             const int64_t ir0_end = MIN(ir0_start + dr0, nr0);
+ 
+-            const int64_t ir1_start = dr1 * ith1;
++            int64_t ir1_start = dr1 * ith1;
+             const int64_t ir1_end = MIN(ir1_start + dr1, nr1);
+ 
++#ifdef FYODOR_VERIFY_AVX2
++#ifdef FY_FUSED_WEIGHT_FLAG
++            if ((src0->flags & FY_FUSED_WEIGHT_FLAG) && ir0_start < ir0_end && ne12 < 8 &&
++                !params->use_ref && dst->type == GGML_TYPE_F32 && vec_dot_type == GGML_TYPE_Q8_0) {
++                const bool packed = src1_cont || src1->type != vec_dot_type;
++                const size_t slot_stride = packed ? row_size : nb11;
++                const size_t token_stride = packed ? row_size * ne11 : nb12;
++                while (ir1_start < ir1_end) {
++                    const struct mmid_row_mapping * pair = &MMID_MATRIX_ROW(cur_a, ir1_start);
++                    const int n = ir1_start + 1 < ir1_end ? 2 : 1;
++                    const char * in[2] = { NULL, NULL };
++                    float * out[2] = { NULL, NULL };
++                    for (int c = 0; c < n; ++c) {
++                        const int slot = pair[c].i1, token = pair[c].i2;
++                        in[c] = (const char *) wdata + (slot % ne11)*slot_stride + token*token_stride;
++                        out[c] = (float *) ((char *) dst->data + slot*nb1 + token*nb2) + ir0_start;
++                    }
++                    fy_fused_run(src0, (int)(cur_a*ne01 + ir0_start), (int)(ir0_end - ir0_start),
++                                 in[0], in[1], out[0], out[1]);
++                    ir1_start += n;
++                }
++            }
++#endif
++            // Rows grouped by expert can occupy different slots in different tokens.
++            if (ir0_start < ir0_end && ir1_start + 1 < ir1_end && ne12 >= 2 && ne12 < 8 && !params->use_ref &&
++                dst->type == GGML_TYPE_F32 && fy_verify_supported(type, vec_dot_type, ne00)) {
++                const bool packed = src1_cont || src1->type != vec_dot_type;
++                const size_t slot_stride = packed ? row_size : nb11;
++                const size_t token_stride = packed ? row_size * ne11 : nb12;
++                for (; ir1_start + 1 < ir1_end; ir1_start += 2) {
++                    const struct mmid_row_mapping * pair = &MMID_MATRIX_ROW(cur_a, ir1_start);
++                    const char * in[2];
++                    float * out[2];
++                    for (int c = 0; c < 2; ++c) {
++                        const int slot = pair[c].i1, token = pair[c].i2;
++                        in[c] = (const char *) wdata + (slot % ne11)*slot_stride + token*token_stride;
++                        out[c] = (float *) ((char *) dst->data + slot*nb1 + token*nb2) + ir0_start;
++                    }
++                    fy_verify_rows(type, (int) ne00, src0_cur + ir0_start * nb01, nb01,
++                                   in[0], in[1], out[0], out[1], ir0_end - ir0_start);
++                }
++            }
++#endif
+             ggml_compute_forward_mul_mat_id_one_chunk(
+                 dst, src0, src1, ids, cur_a,
+                 ir0_start, ir0_end, ir1_start, ir1_end,
+@@ -3301,6 +3397,10 @@ static int ggml_cpu_try_fuse_ops(
+     return 0;
+ }
+ 
++#ifdef GGML_FYODOR_VERIFY
++#include "fyodor_layer_loader.h"
++#endif
++
+ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
+     struct ggml_threadpool    * tp    = state->threadpool;
+@@ -3329,8 +3429,14 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
+ #endif
+ 
++#ifdef GGML_FYODOR_VERIFY
++    struct fy_layer_loader * loader = params.ith == 0 ? fy_layer_begin(cgraph) : NULL;
++#endif
+     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
+         struct ggml_tensor * node = cgraph->nodes[node_n];
++#ifdef GGML_FYODOR_VERIFY
++        if (loader) fy_layer_step(loader, node_n);
++#endif
+ 
+         if (ggml_op_is_empty(node->op)) {
+             // skip NOPs
+@@ -3361,6 +3467,10 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+         }
+     }
+ 
++#ifdef GGML_FYODOR_VERIFY
++    if (loader) fy_layer_end(loader);
++#endif
++
+ #ifdef GGML_USE_OPENMP
+     GGML_PRINT_DEBUG("thread #%d compute-done cplan %p\n", state->ith, (const void *)cplan);
+ #else
+diff --git a/ggml/src/ggml-cpu/unary-ops.cpp b/ggml/src/ggml-cpu/unary-ops.cpp
+index f5d57d6..ba7b4fa 100644
+--- a/ggml/src/ggml-cpu/unary-ops.cpp
++++ b/ggml/src/ggml-cpu/unary-ops.cpp
+@@ -250,8 +250,24 @@ void ggml_compute_forward_step(const ggml_compute_params * params, ggml_tensor *
+     unary_op<op_step>(params, dst);
+ }
+ 
+ void ggml_compute_forward_tanh(const ggml_compute_params * params, ggml_tensor * dst) {
++#ifdef GGML_FYODOR_VERIFY
++    // Gemma's final softcap can have one or two vocabulary-sized rows.
++    // Split contiguous FP32 values across the existing graph workers.
++    const ggml_tensor * src = dst->src[0];
++    if (dst->ne[0] >= 65536 && ggml_nrows(dst) < params->nth &&
++        src->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
++        ggml_is_contiguous(src) && ggml_is_contiguous(dst)) {
++        GGML_ASSERT(ggml_are_same_shape(src, dst));
++        const int64_t n = ggml_nelements(dst);
++        const int64_t begin = n * params->ith / params->nth;
++        const int64_t end = n * (params->ith + 1) / params->nth;
++        vec_unary_op<op_tanh>(end - begin, static_cast<float *>(dst->data) + begin,
++                              static_cast<const float *>(src->data) + begin);
++        return;
++    }
++#endif
+     unary_op<op_tanh>(params, dst);
+ }
+ 
+ void ggml_compute_forward_elu(const ggml_compute_params * params, ggml_tensor * dst) {
+diff --git a/ggml/src/ggml-cuda/internal-ops.cu b/ggml/src/ggml-cuda/internal-ops.cu
+index 62ac0ce..95abece 100644
+--- a/ggml/src/ggml-cuda/internal-ops.cu
++++ b/ggml/src/ggml-cuda/internal-ops.cu
+@@ -1085,6 +1085,34 @@ static bool ggml_cuda_internal_top_k_rows_supported(const ggml_tensor * op) {
+         (op->type == GGML_TYPE_I32 || op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32);
+ }
+ 
++// The companion owns the cache and kernels. Only this dispatch shim needs
++// access to GGML's current stream. There is no reverse link to libllama.
++using fyodor_tq_callback = void (*)(ggml_tensor *, void *);
++static fyodor_tq_callback ggml_cuda_fyodor_tq_callback(const ggml_tensor * op) {
++    static_assert((GGML_INTERNAL_OP_PARAMS + 4) * sizeof(int32_t) + sizeof(fyodor_tq_callback) <= GGML_MAX_OP_PARAMS);
++    fyodor_tq_callback callback = nullptr;
++    memcpy(&callback, op->op_params + GGML_INTERNAL_OP_PARAMS + 4, sizeof(callback));
++    return callback;
++}
++
++static bool ggml_cuda_fyodor_tq_supported(const ggml_tensor * op) {
++    const auto * q = op->src[0];
++    const auto * pos = op->src[1];
++    const auto * k = op->src[2];
++    const auto * v = op->src[3];
++    return ggml_cuda_fyodor_tq_callback(op) && q && pos &&
++        q->type == GGML_TYPE_F32 && ggml_is_contiguous(q) &&
++        pos->type == GGML_TYPE_I32 && ggml_is_contiguous(pos) && pos->ne[0] == q->ne[2] &&
++        op->type == GGML_TYPE_F32 && ggml_is_contiguous(op) &&
++        op->ne[0] == q->ne[0]*q->ne[1] && op->ne[1] == q->ne[2] &&
++        ((!k && !v) || (k && v && k->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32 &&
++                        ggml_are_same_shape(k, v) && ggml_is_contiguous(k) && ggml_is_contiguous(v)));
++}
++
++static void ggml_cuda_fyodor_tq(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
++    ggml_cuda_fyodor_tq_callback(dst)(dst, ctx.stream());
++}
++
+ struct ggml_cuda_internal_op {
+     const char * id;
+     bool (*supported)(const ggml_tensor * op);
+@@ -1092,6 +1120,7 @@ struct ggml_cuda_internal_op {
+ };
+ 
+ static const ggml_cuda_internal_op ggml_cuda_internal_ops[] = {
++    { "ggml_internal_fyodor_tq4",   ggml_cuda_fyodor_tq_supported,            ggml_cuda_fyodor_tq            },
+     { "ggml_internal_saxpy",        ggml_cuda_internal_saxpy_supported,        ggml_cuda_internal_saxpy        },
+     { "ggml_internal_top_k_rows",   ggml_cuda_internal_top_k_rows_supported,   ggml_cuda_op_top_k_rows         },
+ #ifdef GGML_CUDA_INTERNAL_CACHE_OPS

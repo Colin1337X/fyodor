@@ -7,12 +7,13 @@ import {escapeHtml as esc} from './message.js';
 import {resourceNavigationReference} from './switcher-data.js';
 import {installRevisionComparison} from './revision-comparison.js';
 import {createWritingPreview, verifyWritingReceipt, writingPreviewText, writingPreviewAcceptance, writingPreviewPanel, installWritingPreview} from './writing-generation.js';
+import {writingProjectUri, writingProjectPage, writingProjectHead, writingFolderPath, writingFolderOptions, writingFolderControls} from './writing-folders.js';
 // Resource edits use CAS in the native store. Parent links and accepted receipts
 // are preserved there; never round-trip arbitrary metadata through JS numbers.
 // Context grants are explicit and do not inherit from folder membership.
 // The C Writing provider adds readable ancestors in one authorized snapshot;
 // client selections must not enumerate or duplicate that hierarchy.
-const newState=()=>({pendingOpen:null,guidance:new Map(),focus:false,items:[],projects:[],loreItems:[],loreNext:'',loreTitles:new Map(),loreOpen:false,folder:null,namespace:'workspace',next:'',draft:null,revision:'0',dirty:false,busy:false,error:'',notice:'',history:[],historyNext:'0',preview:null,instructions:'',budget:4096,tokens:32,context:new Set(),generated:null,receipt:null,accepted:null});
+const newState=()=>({pendingOpen:null,guidance:new Map(),focus:false,items:[],projects:[],projectNext:'',folderPath:[],parentProject:null,loreItems:[],loreNext:'',loreTitles:new Map(),loreOpen:false,folder:null,namespace:'workspace',next:'',draft:null,revision:'0',dirty:false,busy:false,error:'',notice:'',history:[],historyNext:'0',preview:null,instructions:'',budget:4096,tokens:32,context:new Set(),generated:null,receipt:null,accepted:null});
 const states={resources:newState(),writing:newState()};
 export function queueResourceInspection(reference){
   const ref=resourceNavigationReference(reference,reference?.namespace),state=states.resources;
@@ -32,16 +33,18 @@ export function resourceWorkspace(root,view='resources',modelId=null){
   function paint(){
     if(!current())return;
     const d=state.draft;
-    const folderOptions=selected=>`<option value="">Unfiled</option>${state.projects.filter(p=>p.uri!==d?.uri).map(p=>`<option value="${esc(p.uri)}" ${p.uri===selected?'selected':''}>${esc(p.title||'Untitled project')}</option>`).join('')}`;
+    const folderOptions=selected=>writingFolderOptions(state,selected,d?.uri);
     root.innerHTML=`<section class="resource-workspace"><header class="view-heading"><div><p class="eyebrow">LOCAL LIBRARY</p><h1>${writing?'Writing':'Resources'}</h1><p class="muted">${writing?'Markdown and plain text, notes and reusable characters.':'Documents and notes saved in your local workspace.'}</p></div></header>
       <div class="resource-toolbar"><label>Namespace<input id="resource-namespace" value="${esc(state.namespace)}" maxlength="64"></label><button data-resource="refresh">Refresh</button><button data-resource="new-document">New document</button><button data-resource="new-note">New note</button>${writing?'<button data-resource="new-character">New character</button><button data-resource="new-project">New project / folder</button>':''}<label class="file-button">Import package<input id="resource-import" type="file" accept=".json" hidden></label></div>
       <p role="status" class="${state.error?'danger-action':'muted'}">${esc(state.error||state.notice||(state.busy?'Working…':''))}</p>
       <div class="resource-columns"><section aria-label="Resource list"><ul class="resource-list">${state.items.map(r=>`<li><button data-resource-uri="${esc(r.uri)}"><b>${esc(r.title||'Untitled')}</b><small>${esc(r.uri.split('/')[3]?.replace(/s$/,'')||'Resource')}</small><small>Revision ${esc(r.revision)}</small></button>${writing&&r.uri!==d?.uri?`<label class="check"><input type="checkbox" data-writing-context="${esc(r.uri)}" ${state.context.has(r.uri)?'checked':''}>Use as additional context</label>`:''}</li>`).join('')||'<li class="muted">No resources on this page.</li>'}</ul><button data-resource="next" ${state.next?'':'disabled'}>Next page</button></section>
       <section class="panel resource-editor" aria-label="Resource editor">${d?`<p class="fine-print">${state.revision==='0'?'New resource':'Revision '+esc(state.revision)}${state.dirty?' · Unsaved changes':''}</p><label>Title<input id="resource-title" maxlength="1024" value="${esc(d.title)}"></label><label>Content<textarea id="resource-content" rows="16">${esc(d.content)}</textarea></label><div class="resource-toolbar"><button class="primary" data-resource="save">Save</button><button data-resource="discard">Discard editor</button><button data-resource="export">Export package</button>${state.revision!=='0'?'<button class="danger-action" data-resource="delete">Delete resource</button>':''}</div>`:'<h2>Open a resource</h2><p class="muted">Select a saved resource or create a document or note.</p>'}</section></div>${d&&state.revision!=='0'?`<section class="panel resource-history"><h2>Revision history</h2><div class="resource-toolbar"><button data-resource="history">Latest revisions</button><button data-resource="history-next" ${state.historyNext!=='0'?'':'disabled'}>Older revisions</button></div><ul>${state.history.map(item=>`<li><button data-history-revision="${esc(item.revision)}">Revision ${esc(item.revision)}${item.deleted?' · Deleted':''}</button> <small>${esc(new Date(Number(item.modified_ms)).toLocaleString())}</small></li>`).join('')||'<li>No revisions loaded.</li>'}</ul>${state.preview?`<h3>Revision ${esc(state.preview.revision)}${state.preview.deleted?' · Deleted':''}</h3><h4>${esc(state.preview.resource.title)}</h4><pre id="resource-history-content">${esc(state.preview.resource.content)}</pre><button data-resource="copy-history">Copy title and text to editor</button>`:''}</section>`:''}</section>`;
     if(writing){
-      root.querySelector('.resource-toolbar').insertAdjacentHTML('beforeend',`<label>Browse folder<select id="writing-folder"><option value="*">All Writing</option><option value="" ${state.folder===''?'selected':''}>Unfiled</option>${state.projects.map(p=>`<option value="${esc(p.uri)}" ${p.uri===state.folder?'selected':''}>${esc(p.title||'Untitled project')}</option>`).join('')}</select></label>`);
+      root.querySelector('.resource-columns > section').insertAdjacentHTML('afterbegin',writingFolderControls(state));
+      root.querySelectorAll('[data-resource-uri]').forEach(button=>{if(writingProjectUri(button.dataset.resourceUri))button.insertAdjacentHTML('afterend',`<button class="writing-open-folder" data-writing-folder="${esc(button.dataset.resourceUri)}">Open folder</button>`);});
       if(d&&state.revision!=='0')root.querySelector('.resource-editor').insertAdjacentHTML('beforeend',`<section><h2>Project / folder</h2><div class="resource-toolbar"><label>Place in<select id="writing-parent">${folderOptions(d.metadata?.writing_parent||'')}</select></label><button data-resource="move">Move resource</button></div></section>`);
-      root.querySelector('#writing-folder').addEventListener('change',event=>{state.folder=event.target.value==='*'?null:event.target.value;void run(()=>load());});
+      root.querySelector('#writing-folder').addEventListener('change',event=>void run(()=>navigateFolder(event.target.value==='*'?null:event.target.value)));
+      root.querySelectorAll('[data-writing-folder]').forEach(button=>button.addEventListener('click',()=>void run(()=>navigateFolder(button.dataset.writingFolder==='*'?null:button.dataset.writingFolder))));
     }
     if(writing&&d&&state.revision!=='0')root.querySelector('.resource-editor').insertAdjacentHTML('beforeend',`<section class="writing-generate"><h2>Write with a model</h2><p class="fine-print">${state.context.size} additional sources selected.</p><label>Instructions<textarea id="writing-instructions" rows="3">${esc(state.instructions)}</textarea></label><div class="resource-toolbar"><label>Context byte budget<input id="writing-budget" type="number" min="0" max="1048576" value="${state.budget}"></label><label>New tokens<input id="writing-tokens" type="number" min="1" max="256" value="${state.tokens}"></label><button data-resource="writing-grant">Set read-only grants</button></div><p class="fine-print">Allow the model to read this resource and the selected context.</p><div class="resource-toolbar">${['generate','rewrite','continue'].map(mode=>`<button data-writing-mode="${mode}" ${modelId?'':'disabled'}>${mode[0].toUpperCase()+mode.slice(1)}</button>`).join('')}</div></section>${writingPreviewPanel(state)}`);
     if(writing&&d&&state.revision!=='0'){
@@ -81,7 +84,7 @@ export function resourceWorkspace(root,view='resources',modelId=null){
     root.querySelector('#resource-namespace').addEventListener('change',event=>{
       if(state.dirty){state.error='Save or discard the current editor before changing namespaces.';paint();return;}
       if(!/^[A-Za-z0-9_-]{1,64}$/.test(event.target.value)){state.error='Use 1–64 letters, digits, underscores or hyphens.';paint();return;}
-      state.namespace=event.target.value;state.loreItems=[];state.loreNext='';state.loreTitles.clear();state.folder=null;state.projects=[];state.draft=null;state.context.clear();state.generated=null;state.receipt=null;state.accepted=null;void run(()=>load());
+      state.namespace=event.target.value;state.loreItems=[];state.loreNext='';state.loreTitles.clear();state.folder=null;state.folderPath=[];state.parentProject=null;state.projects=[];state.projectNext='';state.draft=null;state.context.clear();state.generated=null;state.receipt=null;state.accepted=null;void run(()=>load());
     });
     root.querySelector('#resource-import').addEventListener('change',event=>{
       const file=event.target.files[0];if(!file)return;
@@ -114,17 +117,28 @@ export function resourceWorkspace(root,view='resources',modelId=null){
   }
   async function load(after=''){
     if(writing&&!after){
-      const projects=[];let cursor='';
-      do{const page=await backend.resources(state.namespace,cursor,'projects');projects.push(...page.resources);cursor=page.next;}while(cursor);
-      state.projects=projects;
-      if(state.folder&&!projects.some(p=>p.uri===state.folder))state.folder=null;
+      await loadProjects();
+      await navigateFolder(state.folder);return;
     }
     const data=await backend.resources(state.namespace,after,writing?'writing':'all',writing?state.folder:null);state.items=data.resources;state.next=data.next;
+  }
+  async function loadProjects(after=''){
+    const page=await writingProjectPage(backend,state.namespace,after);state.projects=page.resources;state.projectNext=page.next;
+  }
+  async function navigateFolder(folder){
+    const path=folder?await writingFolderPath(backend,state.namespace,folder):[];
+    const data=await backend.resources(state.namespace,'','writing',folder);
+    // Adopt location/list together only after both reads succeed. Folder browsing
+    // retains the current editor/draft/context; it never opens a different text.
+    state.folder=folder;state.folderPath=path;state.items=data.resources;state.next=data.next;
   }
   async function history(before='0'){
     const data=await backend.resourceHistory(state.namespace,state.draft.uri,before);
     state.history=data.revisions;state.historyNext=data.next;
     if(writing){
+      state.parentProject=null;
+      const parent=state.draft?.metadata?.writing_parent;
+      if(parent){try{state.parentProject=await writingProjectHead(backend,state.namespace,parent);}catch{state.parentProject={uri:parent,title:'Unavailable folder'};}}
       const missing=writingLoreUris(state.draft).filter(uri=>!state.loreTitles.has(uri));
       const titles=await Promise.all(missing.map(async uri=>{
         try{return [uri,(await backend.resource(state.namespace,uri)).resource.title||'Untitled lore'];}
@@ -154,6 +168,12 @@ export function resourceWorkspace(root,view='resources',modelId=null){
       if(name==='lore-browse'||name==='lore-next'){
         const page=await backend.resources(state.namespace,name==='lore-next'?state.loreNext:'','lore');
         state.loreItems=page.resources;state.loreNext=page.next;state.loreOpen=true;
+      }
+      else if(name==='folders-first'||name==='folders-next')await loadProjects(name==='folders-next'?state.projectNext:'');
+      else if(name==='folder-edit'){
+        if(state.dirty)throw Error('Save or discard the current editor first.');
+        if(!state.folder)throw Error('Choose a saved folder first.');
+        const result=await backend.resource(state.namespace,state.folder);state.draft=result.resource;state.revision=result.revision;state.preview=null;state.generated=null;state.receipt=null;state.accepted=null;await history();
       }
       else if(name==='lore-add'||name==='lore-remove'){
         if(state.dirty)throw Error('Save or discard edits before changing lore references.');

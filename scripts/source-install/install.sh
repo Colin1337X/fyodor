@@ -18,7 +18,7 @@ Run with no arguments to compile the desktop and command-line tools for this CPU
   --help            Show these options
 
 Requires CMake 3.25+, C17 and C++17 compilers, Make or Ninja, Git and Node.js
-22.12+. Desktop builds also need Rust, npm and platform libraries.
+22.12+. Desktop builds also need pkg-config and GTK 4.6+ development files.
 No administrator rights are needed. Upgrades keep the previous directory.
 HELP
 }
@@ -86,11 +86,6 @@ if [[ $action != uninstall ]]; then
   need "${CXX:-c++}"
   node -e 'const [major,minor]=process.versions.node.split(".").map(Number);process.exit(major>22 || major===22 && minor>=12 ? 0 : 1)' ||
     fail "Use Node.js 22.12 or newer to build Taffy."
-  if [[ $mode == full ]]; then
-    need npm
-    need rustc
-    need cargo
-  fi
   . "$source/scripts/source-install/$platform.sh"
   . "$source/scripts/source-install/cpu.sh"
   fy_platform_check
@@ -150,21 +145,26 @@ fi
 
 stage=$(mktemp -d "$parent/.fyodor-stage.XXXXXXXX")
 build="$scratch/native"
-export CARGO_TARGET_DIR="$scratch/target" CARGO_BUILD_JOBS="$jobs" FYODOR_DEFAULT_COMPUTE=cpu
-unset CMAKE_TOOLCHAIN_FILE CMAKE_GENERATOR_PLATFORM CMAKE_GENERATOR_TOOLSET CARGO_BUILD_TARGET
+unset CMAKE_TOOLCHAIN_FILE CMAKE_GENERATOR_PLATFORM CMAKE_GENERATOR_TOOLSET
 if command -v ninja >/dev/null; then export CMAKE_GENERATOR=Ninja; else export CMAKE_GENERATOR='Unix Makefiles'; need make; fi
+tools=(fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-train)
+gui=OFF
+if [[ $mode == full ]]; then
+  gui=ON
+  tools+=(fyodor-gui)
+fi
 printf 'Building the native engine and tools from source…\n'
 cmake -S "$source" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DFYODOR_GUI="$gui" \
   -DNYA_C_STANDARD=17 -DNYA_ENABLE_COMPANIONS=ON "${cuda_args[@]}" \
   -DNYA_ENABLE_MLX=OFF -DNYA_ENABLE_ROCM=OFF -DNYA_ENABLE_VULKAN=OFF \
   "-DCMAKE_C_FLAGS=$fy_cpu_flags"
-cmake --build "$build" --parallel "$jobs" --target fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-train
+cmake --build "$build" --parallel "$jobs" --target "${tools[@]}"
 printf 'Building Taffy…\n'
 taffy_args=(--output "$build/taffy" --jobs "$jobs" --gpu "$build_gpu")
 if [[ -z $fy_cpu_flags ]]; then taffy_args+=(--portable); fi
 node "$source/integration/llama/build_taffy.mjs" "${taffy_args[@]}" ||
   fail "Taffy build failed. Check the build output. For a CPU-only build, use --gpu cpu."
-export FYODOR_TAFFY_DIR="$build/taffy"
 mkdir -p "$stage/bin/companions" "$stage/bin/taffy"
 install -m 644 "$build/taffy/LICENSE.txt" "$stage/bin/taffy/"
 if [[ $os == Darwin ]]; then
@@ -178,7 +178,7 @@ else
 fi
 install -m 644 "$build"/companions/*.mjs "$stage/bin/companions/"
 install -m 644 LICENSE frontend/public/theme-licenses.txt frontend/public/font-licenses.txt "$stage/"
-for tool in fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-train; do
+for tool in "${tools[@]}"; do
   install -m 755 "$build/$tool" "$stage/bin/$tool"
   if [[ $os == Darwin ]]; then
     codesign --force --sign - --timestamp=none "$stage/bin/$tool"
@@ -190,14 +190,8 @@ export FYODOR_EXPECT_TAFFY_CUDA=0
 if [[ $build_gpu == cuda ]]; then export FYODOR_EXPECT_TAFFY_CUDA=1; fi
 node "$source/scripts/release/smoke-backend.mjs" "$stage/bin"
 if [[ $mode == full ]]; then
-  printf 'Building the desktop app with locked dependencies…\n'
-  npm ci --prefix frontend --no-fund --no-audit
-  FYODOR_BACKEND_BIN="$build/fyodor-backend" FYODOR_TRAIN_BIN="$build/fyodor-train" \
-    npm --prefix frontend run prepare:sidecar
-  resources=frontend/src-tauri/resources/backend
-  chmod 755 "$resources/fyodor-backend" "$resources/fyodor-train"
-  rm -f -- "$resources"/companions/*.ps1 "$resources"/companions/*.cs
-  fy_platform_bundle
+  "$stage/bin/fyodor-gui" --help
+  fy_platform_bundle "$stage/bin"
 fi
 printf 'Fyodor source install v1\nprefix=%s\nversion=%s\nmode=%s\ncpu=%s\nflags=%s\ngpu=%s\n' \
   "$prefix" "$FY_SOURCE_VERSION" "$mode" "$fy_cpu_label" "$fy_cpu_flags" "$build_gpu" > "$stage/$owner"
@@ -214,5 +208,5 @@ fi
 printf 'Installed Fyodor %s\nCLI: %s/bin/fyodor\n' "$FY_SOURCE_VERSION" "$prefix"
 if [[ $mode == full ]]; then
   if [[ $os == Darwin ]]; then printf 'Desktop: %s/Fyodor.app\n' "$prefix"
-  else printf 'Desktop: %s/bin/fyodor-desktop\n' "$prefix"; fi
+  else printf 'Desktop: %s/bin/fyodor-gui\n' "$prefix"; fi
 fi

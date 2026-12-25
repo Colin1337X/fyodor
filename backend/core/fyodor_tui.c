@@ -1,8 +1,8 @@
 #include "fyodor_tui.h"
 #include "fyodor_terminal.h"
-#include "fyodor_client.h"
-#include "fyodor_store.h"
+#include "fyodor_cli_internal.h"
 #include "fyodor_theme.h"
+#include "fyodor_workspace.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +18,7 @@
 typedef char uri_text[FYODOR_RESOURCE_URI_CAPACITY];
 typedef enum { LIST, CONTENT, METADATA, REVISIONS, OUTPUT, HELP } view;
 typedef enum { IDLE, COMMAND, FILTER } edit_mode;
+typedef enum { PREVIEW_AUTO, PREVIEW_ON, PREVIEW_OFF } preview_mode;
 typedef struct {
     char text[LINE_CAPACITY];
     size_t length,at;
@@ -31,6 +32,8 @@ typedef struct {
     size_t count,selected,page,capacity;
     uri_text *cursors;
     char filter[LINE_CAPACITY];
+    fyodor_resource_kind kind;
+    preview_mode preview;
     int more;
     view panel;
     uint64_t revision;
@@ -47,8 +50,11 @@ typedef struct {
 
 static const char usage[]=
     "Fyodor | Resources\n\n"
-    "  fyodor-tui --store PATH --namespace NAME [options]\n"
+    "  fyodor-tui [--store PATH] [--namespace NAME] [options]\n"
+    "    Defaults to the desktop store (or FYODOR_STORE_PATH) and " FYODOR_DEFAULT_NAMESPACE ".\n"
     "    --filter TEXT          Match title, type or URI across the namespace\n"
+    "    --kind KIND            Only show this resource kind (fyodor resource kinds)\n"
+    "    --preview auto|on|off  Auto uses a wide split. On also stacks on narrow screens.\n"
     "    --plain                Use line commands without terminal escapes\n"
     "    --snapshot             Print one plain workspace frame and exit\n"
     "    --size COLSxROWS       Snapshot dimensions (default 108x24, max 300x100)\n"
@@ -66,7 +72,10 @@ static const char help[]=
     "n / p       Next or previous page of 20 resources\n"
     "r           Reload from the first page with the current filter\n"
     "/           Find by title, type or URI in this namespace\n"
-    "Esc         Clear a filter from the list\n"
+    "f           Limit to the selected kind or remove the kind filter\n"
+    "Esc         Clear all filters from the list\n"
+    "v           Toggle the live preview in the list\n"
+    "            It appears beside or below the list with 14+ rows.\n"
     "Home / End  Jump to first or last row. PgUp / PgDn move by screen.\n"
     "h           Revision history, newest first\n"
     "[ / ]       Read an older or newer revision\n"
@@ -88,7 +97,9 @@ static const char help[]=
 static const char plain_help[]=
     "list                 Reload the first page\n"
     "next / prev / back   Next page, previous page or show current page\n"
-    "filter TEXT / clear  Find by title, type or URI, or reset\n"
+    "filter TEXT          Find by title, type or URI\n"
+    "kind KIND / kind all Filter by type or remove that restriction\n"
+    "clear                Remove all filters\n"
     "open N [REVISION]    Read a resource on this page\n"
     "meta N [REVISION]    Inspect metadata and provenance\n"
     "history N            Show the latest 20 revisions\n"
@@ -97,23 +108,13 @@ static const char plain_help[]=
 
 int fyodor_tui_split(char *line,char **argv,size_t capacity)
 {
-    char *read=line,*write=line; size_t count=0;
-    while(*read) {
-        while(*read==' '||*read=='\t') ++read;
-        if(!*read) break;
-        if(count>=capacity) return -1;
-        argv[count++]=write; char quote=0;
-        while(*read) {
-            char c=*read++;
-            if(quote) { if(c==quote) quote=0; else *write++=c; }
-            else if(c=='\''||c=='"') quote=c;
-            else if(c==' '||c=='\t') break;
-            else *write++=c;
-        }
-        if(quote) return -1;
-        *write++=0;
-    }
-    return (int)count;
+    return fyodor_command_split(line,argv,capacity);
+}
+
+static int parse_kind(const char *name,fyodor_resource_kind *kind)
+{
+    *kind=fy_cli_kind(name);
+    return *kind || !strcmp(name,"all");
 }
 
 static void change_view(tui_state *state,view panel)
@@ -165,7 +166,7 @@ static int contains(const char *value,const char *query)
 /* The cursor before each visited page is small. Keep only one page of
  * summaries, even when a sparse filter spans a large namespace. One extra
  * matching row tells us whether a next page exists. */
-static int load_page(tui_state *state,size_t index,const char *query)
+static int load_page(tui_state *state,size_t index,const char *query,fyodor_resource_kind kind)
 {
     uri_text after={0};
     if(index>state->page) uri_for(&state->items[state->count-1],after);
@@ -182,7 +183,7 @@ static int load_page(tui_state *state,size_t index,const char *query)
     strcpy(cursor,after);
     fyodor_resource_summary *items=calloc(PAGE_SIZE,sizeof(*items));
     if(!items) return store_error(state,FYODOR_STORE_NOMEM);
-    size_t count=0,limit=*query?100:PAGE_SIZE+1;
+    size_t count=0,limit=*query || kind?100:PAGE_SIZE+1;
     int more=0;
     for(;;) {
         fyodor_resource_summary *batch=NULL;
@@ -195,6 +196,7 @@ static int load_page(tui_state *state,size_t index,const char *query)
         }
         for(size_t i=0;i<n;++i) {
             uri_for(&batch[i],cursor);
+            if(kind && batch[i].ref.kind!=kind) continue;
             if(!contains(batch[i].title,query) && !contains(cursor,query) &&
                !contains(fyodor_resource_kind_name(batch[i].ref.kind),query)) continue;
             if(count==PAGE_SIZE) { more=1; break; }
@@ -206,7 +208,7 @@ static int load_page(tui_state *state,size_t index,const char *query)
     }
     if(index && !count) {
         fyodor_resource_summaries_free(items,count);
-        return load_page(state,0,query);
+        return load_page(state,0,query,kind);
     }
     size_t selected=0;
     if(state->panel==OUTPUT && state->count && index==state->page && query==state->filter) {
@@ -219,6 +221,7 @@ static int load_page(tui_state *state,size_t index,const char *query)
     state->items=items;
     state->count=count;
     state->more=more;
+    state->kind=kind;
     state->page=index;
     state->selected=selected;
     strcpy(state->cursors[index],after);
@@ -231,7 +234,7 @@ static void turn_page(tui_state *state,int next)
     change_view(state,LIST);
     if(next && !state->more) strcpy(state->status,"End of resources. Press r for the first page.");
     else if(!next && !state->page) strcpy(state->status,"Already on the first page.");
-    else (void)load_page(state,next?state->page+1:state->page-1,state->filter);
+    else (void)load_page(state,next?state->page+1:state->page-1,state->filter,state->kind);
 }
 static void timestamp(int64_t ms,char *out,size_t capacity)
 {
@@ -390,7 +393,7 @@ static void edit(tui_state *state,int key)
     if(key==27) state->editing=IDLE;
     else if(key==13 || key==10) {
         if(line->overflow) failure(state,"Command too long; discarded.");
-        else if(state->editing==FILTER) (void)load_page(state,0,line->text);
+        else if(state->editing==FILTER) (void)load_page(state,0,line->text,state->kind);
         else {
             remember(state,line->text);
             command(state,line->text);
@@ -493,20 +496,36 @@ static size_t next_row(const char **p,char *bytes,size_t width)
     if(**p=='\n') ++*p;
     return length;
 }
+/* Prefer a word boundary for prose. Keep a hard wrap for long tokens like
+ * URIs, and leave plain command output untouched. */
+static size_t display_row(const char **p,char *bytes,size_t width)
+{
+    const char *start=*p;
+    size_t length=next_row(p,bytes,width);
+    if(**p && **p!=' ' && *p>start && (*p)[-1]!='\n') {
+        size_t end=length;
+        while(end && bytes[end-1]!=' ') --end;
+        if(end>=width/2) {
+            while(*p>start && (*p)[-1]!=' ') --*p;
+            length=end;
+        }
+    }
+    return length;
+}
 static size_t line_count(const char *text,unsigned width)
 {
     char bytes[MAX_WIDTH];
     size_t count=0;
-    while(*text) { (void)next_row(&text,bytes,width); ++count; }
+    while(*text) { (void)display_row(&text,bytes,width); ++count; }
     return count;
 }
 static void wrapped(screen *s,unsigned y,unsigned height,unsigned x,unsigned width,
                     const char *text,size_t skip,fyodor_theme_role fg)
 {
     char bytes[MAX_WIDTH];
-    while(*text && skip) { (void)next_row(&text,bytes,width); --skip; }
+    while(*text && skip) { (void)display_row(&text,bytes,width); --skip; }
     for(unsigned i=0;i<height && *text;++i) {
-        size_t n=next_row(&text,bytes,width);
+        size_t n=display_row(&text,bytes,width);
         paint(s,y+i,x,fg,bytes,n);
     }
 }
@@ -523,60 +542,96 @@ static void header(const tui_state *state,screen *s)
     (void)snprintf(position,sizeof(position),"Page %zu   %zu item%s%s",state->page+1,state->count,
                    state->count==1?"":"s",state->more?"  +":"");
     field(s,1,2,26,FYODOR_TEXT_MUTED,position);
-    if(*state->filter) {
-        field(s,1,29,1,FYODOR_ACCENT,"/");
-        field(s,1,30,s->width-31,FYODOR_ACCENT,state->filter);
+    if(*state->filter || state->kind) {
+        unsigned x=s->width>=64?29:24;
+        if(state->kind) {
+            char tag[20];
+            (void)snprintf(tag,sizeof(tag),"[%s]",fyodor_resource_kind_name(state->kind));
+            field(s,1,x,14,FYODOR_ACCENT,tag);
+            x+=(unsigned)strlen(tag)+1;
+        }
+        if(*state->filter) {
+            field(s,1,x,1,FYODOR_ACCENT,"/");
+            field(s,1,x+1,s->width-x-2,FYODOR_ACCENT,state->filter);
+        }
     } else if(s->width>=80) {
         field(s,1,29,s->width-53,FYODOR_TEXT_MUTED,"/ Search title, type or URI");
         field(s,1,s->width-23,22,FYODOR_TEXT_MUTED,state->theme->name);
     } else field(s,1,29,s->width-30,FYODOR_TEXT_MUTED,"/ Search");
 }
-static void preview(const tui_state *state,screen *s,unsigned x)
+/* Navigation and rendering must agree about the number of visible rows,
+ * including when the preview moves below a narrow list on resize. */
+typedef struct { unsigned width,visible,preview_x,preview_y; } list_layout;
+static list_layout layout(const tui_state *state,unsigned width,unsigned height)
+{
+    list_layout list={width,height-5,0,0};
+    if(!state->count || height<14 || state->preview==PREVIEW_OFF) return list;
+    if(width>=94) {
+        list.width=(width-1)/2;
+        if(list.width>100) list.width=100;
+        list.preview_x=list.width+1;
+        list.preview_y=2;
+    } else if(state->preview==PREVIEW_ON) {
+        list.visible/=2;
+        if(list.visible>state->count) list.visible=(unsigned)state->count;
+        list.preview_y=3+list.visible;
+    }
+    return list;
+}
+static void preview(const tui_state *state,screen *s,unsigned x,unsigned top)
 {
     const fyodor_resource_summary *item=&state->items[state->selected];
-    unsigned width=s->width-x;
-    for(unsigned y=2;y<s->height-2;++y) band(s,y,x,width,y==2?FYODOR_SURFACE_RAISED:FYODOR_SURFACE);
-    field(s,2,x+2,width-3,FYODOR_ACCENT,"PREVIEW");
+    unsigned width=s->width-x,height=s->height-2-top;
+    for(unsigned y=top;y<s->height-2;++y) band(s,y,x,width,y==top?FYODOR_SURFACE_RAISED:FYODOR_SURFACE);
+    field(s,top,x+2,7,FYODOR_ACCENT,"PREVIEW");
+    field(s,top,s->width-8,6,FYODOR_TEXT_MUTED,"v Hide");
     fyodor_resource_record record={0};
     if(fyodor_store_get(state->store,state->name_space,&item->ref,0,&record)!=FYODOR_STORE_OK) {
-        field(s,4,x+2,width-3,FYODOR_ERROR,"Unavailable. Press r to reload.");
+        field(s,top+1,x+2,width-3,FYODOR_ERROR,"Unavailable. Press r to reload.");
         return;
     }
     char detail[96],when[32];
     timestamp(record.modified_ms,when,sizeof(when));
     (void)snprintf(detail,sizeof(detail),"%s   r%llu   %s",fyodor_resource_kind_name(item->ref.kind),
                    (unsigned long long)record.revision,when);
-    field(s,4,x+2,width-4,FYODOR_TEXT,record.title);
-    field(s,5,x+2,width-4,FYODOR_TEXT_MUTED,detail);
-    wrapped(s,7,s->height-10,x+2,width-4,*record.content?record.content:"(Empty content)",0,FYODOR_TEXT);
-    field(s,s->height-3,x+2,width-4,FYODOR_ACCENT,"Enter Open   h History   m Metadata");
+    unsigned padding=height>=9?1:0;
+    field(s,top+1+padding,x+2,width-4,FYODOR_TEXT,*record.title?record.title:"(Untitled)");
+    field(s,top+2+padding,x+2,width-4,FYODOR_TEXT_MUTED,detail);
+    wrapped(s,top+3+2*padding,height-3-3*padding,x+2,width-4,
+            *record.content?record.content:"(Empty content)",0,FYODOR_TEXT);
+    if(padding) field(s,s->height-3,x+2,width-4,FYODOR_ACCENT,"Enter Open   h History   m Metadata");
     fyodor_resource_record_free(&record);
 }
 static void browser(const tui_state *state,screen *s)
 {
-    unsigned width=s->width;
-    if(state->count && width>=94 && s->height>=14) {
-        width=(width-1)/2;
-        if(width>82) width=82;
-        preview(state,s,width+1);
-    }
+    list_layout list=layout(state,s->width,s->height);
+    unsigned width=list.width;
+    if(list.preview_y) preview(state,s,list.preview_x,list.preview_y);
     band(s,2,0,width,FYODOR_SURFACE_RAISED);
-    field(s,2,2,3,FYODOR_TEXT_MUTED,"#");
-    field(s,2,6,8,FYODOR_TEXT_MUTED,"TITLE");
-    field(s,2,width-19,11,FYODOR_TEXT_MUTED,"KIND");
-    field(s,2,width-6,5,FYODOR_TEXT_MUTED,"REV");
     if(!state->count) {
-        int filtered=*state->filter!=0;
-        unsigned top=s->height>14?5:3;
+        int filtered=*state->filter || state->kind;
+        unsigned top=s->height>=12?4:3;
+        field(s,2,2,width-4,FYODOR_TEXT_MUTED,filtered?"SEARCH RESULTS":"GET STARTED");
         field(s,top,2,width-4,FYODOR_ACCENT,filtered?"No matching resources":"Your workspace is empty");
-        field(s,top+1,2,width-4,FYODOR_TEXT,filtered?"Esc clears the filter. / searches again.":"Press a to create your first note.");
+        field(s,top+1,2,width-4,FYODOR_TEXT,filtered?"Esc clears filters. / searches again.":"Press a to create your first note.");
         if(!filtered && top+3<s->height-2) {
-            field(s,top+2,2,width-4,FYODOR_TEXT_MUTED,"Enter a title and optional text in quotes.");
-            field(s,top+3,2,width-4,FYODOR_TEXT_MUTED,":resource create note \"Ideas\" \"First draft\"");
+            field(s,top+2,2,width-4,FYODOR_TEXT_MUTED,"Enter a title and optional quoted text.");
+            field(s,top+3,2,width-4,FYODOR_TEXT,":resource create note Ideas \"My draft\"");
+        }
+        if(!filtered && top+7<s->height-2) {
+            field(s,top+5,2,width-4,FYODOR_ACCENT,"Explore this workspace");
+            field(s,top+6,2,width-4,FYODOR_TEXT,":overview        Show resource counts");
+            field(s,top+7,2,width-4,FYODOR_TEXT,":help resource   List resource commands");
         }
         return;
     }
-    size_t visible=s->height-5;
+    unsigned date=width>=76?width-41:0;
+    field(s,2,2,3,FYODOR_TEXT_MUTED,"#");
+    field(s,2,6,8,FYODOR_TEXT_MUTED,"TITLE");
+    if(date) field(s,2,date,20,FYODOR_TEXT_MUTED,"UPDATED");
+    field(s,2,width-19,11,FYODOR_TEXT_MUTED,"KIND");
+    field(s,2,width-6,5,FYODOR_TEXT_MUTED,"REV");
+    size_t visible=list.visible;
     size_t start=state->selected>visible/2?state->selected-visible/2:0;
     if(state->count<=visible) start=0;
     else if(start>state->count-visible) start=state->count-visible;
@@ -590,7 +645,12 @@ static void browser(const tui_state *state,screen *s)
         (void)snprintf(revision,sizeof(revision),"%llu",(unsigned long long)item->revision);
         fyodor_theme_role hint=active?FYODOR_TEXT:FYODOR_TEXT_MUTED;
         field(s,y,0,5,hint,index);
-        field(s,y,6,width-26,FYODOR_TEXT,*item->title?item->title:"(Untitled)");
+        field(s,y,6,(date?date:width-19)-7,FYODOR_TEXT,*item->title?item->title:"(Untitled)");
+        if(date) {
+            char when[32];
+            timestamp(item->modified_ms,when,sizeof(when));
+            field(s,y,date,20,hint,when);
+        }
         field(s,y,width-19,11,hint,fyodor_resource_kind_name(item->ref.kind));
         field(s,y,width-6,6,hint,revision);
     }
@@ -601,7 +661,9 @@ static void details(tui_state *state,screen *s)
     static const char *labels[]={"RESOURCES","READING","METADATA","REVISION HISTORY","COMMAND OUTPUT","KEYBOARD HELP"};
     unsigned width=s->width-4;
     size_t lines=line_count(state->log,width);
-    if(state->scroll>=lines) state->scroll=lines?lines-1:0;
+    size_t visible=s->height-5;
+    size_t limit=lines>visible?lines-visible:0;
+    if(state->scroll>limit) state->scroll=limit;
     band(s,2,0,s->width,FYODOR_SURFACE_RAISED);
     field(s,2,2,18,state->failed?FYODOR_ERROR:FYODOR_ACCENT,labels[state->panel]);
     char progress[64];
@@ -630,20 +692,32 @@ static void footer(const tui_state *state,screen *s)
         field(s,y,1,1,FYODOR_TEXT,state->editing==FILTER?"/":":");
         paint(s,y,2,FYODOR_TEXT,bytes,n);
         s->caret=3+(unsigned)used;
+        if(*p) field(s,y,s->width-1,1,FYODOR_ACCENT,">");
         field(s,y+1,1,s->width-2,line->overflow?FYODOR_ERROR:FYODOR_TEXT_MUTED,
-              line->overflow?"Entry too long. Ctrl-U clears. Esc cancels.":
+              line->overflow?"Too long. Ctrl-U clears. Esc cancels.":
               state->editing==FILTER?"Enter Search   Esc Cancel   Ctrl-U Clear":
+              s->width<76?"Enter Run  Esc Cancel  Tab URI  ^U Clear":
               "Enter Run   Esc Cancel   Up/Down History   Tab Insert URI   Ctrl-U Clear");
     } else {
-        const char *hint=state->panel==LIST?
-            (s->width>=78?"n Next   p Prev   r Refresh   a New note   h History   m Metadata   t Theme":
-             "n Next  p Prev  r Refresh  a New note"):
-            state->panel==CONTENT || state->panel==METADATA || state->panel==REVISIONS?
-            "[ Older   ] Newer   m Metadata   e Export   h History":"PgUp/PgDn Scroll   Home / End   b Back";
+        const char *hint="PgUp/PgDn Scroll   Home / End   b Back";
+        const char *keys="b Back  j/k Scroll  : Run  ? Help  q Quit";
+        if(state->panel==LIST) {
+            if(!state->count) {
+                hint=*state->filter || state->kind?"Esc Clear filters   / Find   r Reload":"a New note   r Reload   t Theme";
+                keys=": Command   ? Help   q Quit";
+            } else {
+                hint=s->width>=86?"n Next  p Prev  r Reload  a New note  v Preview  f Kind  h History  m Metadata":
+                    s->width>=57?"n/p Page  r Reload  a New note  v Preview  f Kind":
+                    "n/p Page  r Reload  a New  v View  f Kind";
+                keys=s->width>=62?"j/k Move   Enter Open   / Find   : Command   ? Help   q Quit":
+                    "Enter Open  / Find  : Run  ? Help  q Quit";
+            }
+        } else if(state->panel==CONTENT || state->panel==METADATA || state->panel==REVISIONS) {
+            hint=s->width>=56?"[ Older   ] Newer   m Metadata   e Export   h History":
+                "[/] Rev  m Metadata  e Export  h History";
+        }
         field(s,y,1,s->width-2,FYODOR_TEXT,*state->status?state->status:hint);
-        field(s,y+1,1,s->width-2,FYODOR_ACCENT,state->panel==LIST?
-            (s->width>=62?"j/k Move   Enter Open   / Find   : Command   ? Help   q Quit":"Enter Open  / Find  : Run  ? Help  q Quit"):
-            "b Back   j/k Scroll   : Run   ? Help   q Quit");
+        field(s,y+1,1,s->width-2,FYODOR_ACCENT,keys);
     }
 }
 static void render(tui_state *state,screen *s,unsigned columns,unsigned rows,int snapshot,int entry_only)
@@ -680,6 +754,7 @@ static void plain_list(const tui_state *state)
 {
     if(state->failed) { plain_lines(state->log); return; }
     if(*state->status) plain_lines(state->status);
+    if(state->kind) fprintf(stdout,"Kind: %s\n",fyodor_resource_kind_name(state->kind));
     fprintf(stdout,"Page %zu   %zu items%s\n",state->page+1,state->count,state->more?"   Next available":"");
     for(size_t i=0;i<state->count;++i) {
         fprintf(stdout,"%u ",(unsigned)(i+1));
@@ -737,10 +812,15 @@ static int plain(tui_state *state)
         else if(!strncmp(line,"open ",5) || !strncmp(line,"meta ",5) || !strncmp(line,"history ",8)) plain_open(state,line);
         else if(*line) {
             if(!strcmp(line,"next") || !strcmp(line,"prev")) turn_page(state,*line=='n');
-            else if(!strcmp(line,"list")) (void)load_page(state,0,state->filter);
+            else if(!strcmp(line,"list")) (void)load_page(state,0,state->filter,state->kind);
             else if(!strcmp(line,"back")) change_view(state,LIST);
-            else if(!strcmp(line,"clear")) (void)load_page(state,0,"");
-            else if(*line=='/' || !strncmp(line,"filter ",7)) (void)load_page(state,0,line+(*line=='/'?1:7));
+            else if(!strcmp(line,"clear")) (void)load_page(state,0,"",0);
+            else if(!strncmp(line,"kind ",5)) {
+                fyodor_resource_kind kind;
+                if(!parse_kind(line+5,&kind)) { fputs("Unknown resource kind. Try :resource kinds.\n",stdout); continue; }
+                (void)load_page(state,0,state->filter,kind);
+            }
+            else if(*line=='/' || !strncmp(line,"filter ",7)) (void)load_page(state,0,line+(*line=='/'?1:7),state->kind);
             else { fputs("Unknown command. Type help.\n",stdout); continue; }
             plain_list(state);
         }
@@ -751,8 +831,15 @@ static int plain(tui_state *state)
 static void navigate(tui_state *state,int key,unsigned columns,unsigned rows)
 {
     size_t *at=state->panel==LIST?&state->selected:&state->scroll;
-    size_t n=state->panel==LIST?state->count:line_count(state->log,columns-5);
-    size_t limit=n?n-1:0,step=rows-5;
+    size_t step,limit;
+    if(state->panel==LIST) {
+        step=layout(state,columns-1,rows).visible;
+        limit=state->count?state->count-1:0;
+    } else {
+        step=rows-5;
+        size_t n=line_count(state->log,columns-5);
+        limit=n>step?n-step:0;
+    }
     if(*at>limit) *at=limit;
     if(key==FYODOR_KEY_HOME) *at=0;
     else if(key==FYODOR_KEY_LAST) *at=limit;
@@ -778,11 +865,19 @@ static void action(tui_state *state,int key,unsigned columns,unsigned rows)
     else if(key=='h') revisions(state);
     else if(key=='m') inspect(state,state->panel==METADATA?CONTENT:METADATA,state->revision);
     else if(key=='[' || key==']') step_revision(state,key=='[');
-    else if(key==27 && state->panel==LIST && *state->filter) (void)load_page(state,0,"");
+    else if(key=='v' && state->panel==LIST) {
+        if(rows<14) strcpy(state->status,"Preview needs at least 14 rows.");
+        else if(has_selection(state))
+            state->preview=layout(state,columns-1,rows).preview_y?PREVIEW_OFF:PREVIEW_ON;
+    } else if(key=='f' && state->panel==LIST) {
+        if(state->kind || has_selection(state))
+            (void)load_page(state,0,state->filter,state->kind?0:state->items[state->selected].ref.kind);
+    }
+    else if(key==27 && state->panel==LIST && (*state->filter || state->kind)) (void)load_page(state,0,"",0);
     else if(key=='b' || key==27 || key==FYODOR_KEY_LEFT) {
-        if(state->panel==OUTPUT) (void)load_page(state,state->page,state->filter);
+        if(state->panel==OUTPUT) (void)load_page(state,state->page,state->filter,state->kind);
         else change_view(state,LIST);
-    } else if(key=='r') (void)load_page(state,0,state->filter);
+    } else if(key=='r') (void)load_page(state,0,state->filter,state->kind);
     else if(key=='n' || key=='p') turn_page(state,key=='n');
     else if(key=='t') {
         size_t i=0;
@@ -838,12 +933,29 @@ int fyodor_tui_run(int argc,char **argv)
         return 0;
     }
     const char *theme_id=getenv("FYODOR_THEME"),*color_id="auto",*filter="";
+    char *path=NULL,*name_space=NULL;
+    fyodor_resource_kind kind=0;
+    preview_mode mode=PREVIEW_AUTO;
     int force_plain=0,snapshot=0,sized=0;
     unsigned columns=108,rows=24;
-    if(argc<5 || strcmp(argv[1],"--store") || strcmp(argv[3],"--namespace")) goto invalid;
-    for(int i=5;i<argc;++i) {
+    for(int i=1;i<argc;++i) {
         if(!strcmp(argv[i],"--plain")) force_plain=1;
         else if(!strcmp(argv[i],"--snapshot")) snapshot=1;
+        else if(!strcmp(argv[i],"--store") && !path && i+1<argc) {
+            path=argv[++i];
+            if(!*path || !strncmp(path,"--",2)) goto invalid;
+        } else if(!strcmp(argv[i],"--namespace") && !name_space && i+1<argc) {
+            name_space=argv[++i];
+            if(!*name_space || !strncmp(name_space,"--",2)) goto invalid;
+        } else if(!strcmp(argv[i],"--kind") && i+1<argc) {
+            if(!parse_kind(argv[++i],&kind)) goto invalid;
+        } else if(!strcmp(argv[i],"--preview") && i+1<argc) {
+            const char *value=argv[++i];
+            if(!strcmp(value,"on")) mode=PREVIEW_ON;
+            else if(!strcmp(value,"off")) mode=PREVIEW_OFF;
+            else if(!strcmp(value,"auto")) mode=PREVIEW_AUTO;
+            else goto invalid;
+        }
         else if(!strcmp(argv[i],"--theme") && i+1<argc) theme_id=argv[++i];
         else if(!strcmp(argv[i],"--color") && i+1<argc) color_id=argv[++i];
         else if(!strcmp(argv[i],"--filter") && i+1<argc) filter=argv[++i];
@@ -859,11 +971,24 @@ int fyodor_tui_run(int argc,char **argv)
     tui_state *state=calloc(1,sizeof(*state));
     if(!state) return 1;
     state->theme=theme; state->colors=colors;
-    state->path=argv[2]; state->name_space=argv[4];
+    state->preview=mode;
+    char *default_path=path?NULL:fyodor_workspace_path();
+    state->path=path?path:default_path;
+    state->name_space=name_space?name_space:FYODOR_DEFAULT_NAMESPACE;
+    if(!state->path) {
+        fputs("Cannot locate the default workspace. Supply --store PATH.\n",stderr);
+        free(state);
+        return 1;
+    }
     fyodor_store_result result=fyodor_store_open(state->path,&state->store);
-    if(result!=FYODOR_STORE_OK) { fprintf(stderr,"Cannot open workspace (%d).\n",(int)result); free(state); return 1; }
+    if(result!=FYODOR_STORE_OK) {
+        fprintf(stderr,"Cannot open workspace (%d).\n",(int)result);
+        free(default_path);
+        free(state);
+        return 1;
+    }
     int code=0;
-    if(!load_page(state,0,filter)) { fprintf(stderr,"%s\n",state->log); code=1; }
+    if(!load_page(state,0,filter,kind)) { fprintf(stderr,"%s\n",state->log); code=1; }
     else if(force_plain) code=plain(state);
     else {
         screen *s=calloc(1,sizeof(*s));
@@ -876,6 +1001,7 @@ int fyodor_tui_run(int argc,char **argv)
     fyodor_resource_summaries_free(state->items,state->count);
     fyodor_store_close(state->store);
     free(state->cursors);
+    free(default_path);
     free(state);
     return code;
 invalid:

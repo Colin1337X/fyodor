@@ -1,9 +1,8 @@
 # Local resource API and desktop library
 
-The native server now exposes the shared `fyodor-app` store to Desktop. Tauri
-creates its application-data directory and supplies `workspace.db` through
-`FYODOR_STORE_PATH`; Rust does not implement or proxy persistence. Standalone
-servers opt in with that environment variable (UTF-8 conversion of the Windows
+The [C desktop](../gui/README.md) links the shared resource store directly.
+The optional browser client uses this API. Standalone servers opt in with
+`FYODOR_STORE_PATH` (UTF-8 conversion of the Windows
 wide environment is supported). Parent directories must exist. The server
 validates the store at startup and rejects workspace-enabled remote or
 non-127.0.0.1 binding. Without the variable, resource access returns 403.
@@ -48,7 +47,7 @@ then commits text and receipt provenance together. Denied access returns 403;
 the operation remains a local administrator edit. See
 [accepted-edit provenance](WRITING_GENERATION.md#accepted-edit-provenance).
 
-Desktop's Resources workspace creates documents/notes, browses namespaces and
+The browser Resources workspace creates documents/notes, browses namespaces and
 pages, edits title/content, imports/exports packages and deletes saved resources.
 Conflicts retain the editor draft and instruct the user to reload; there is no
 silent overwrite. Metadata/provenance are not exposed as editable form fields.
@@ -74,11 +73,6 @@ for permission-checked native generation and receipt inspection.
   database record through a separate native CLI process. Screenshot:
   `frontend/qa/themes/resources.png`. Run
   `node frontend/tests/resource-browser.mjs` from the project root.
-- Frontend production build and 16 frontend unit tests pass. Tauri `cargo check
-  --locked` passes with the installed VS 2022 14.44 compiler and Windows SDK
-  10.0.18362.0; automatic toolchain selection initially chose incomplete newer
-  installations. Installer packaging and an actual Tauri window are not yet
-  revalidated for this feature.
 
 ## Writing and historical revisions
 

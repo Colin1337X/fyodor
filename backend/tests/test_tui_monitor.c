@@ -255,6 +255,21 @@ int main(int argc,char **argv)
         if(f->cells[y*80+x].code=='*') {++points;CHECK(x==4 || x==6);}
     CHECK(points==2 && f->cells[14*80+4].code=='*' && f->cells[23*80+6].code=='*');
     CHECK(frame_contains(f,"Learning rate / 0 .. 0.002"));
+    /* Compact screens can dedicate their limited height to a graph and
+       retain its selected metric across view switches and zoom toggles. */
+    tui_key(&s,'1');tui_key(&s,'z');CHECK(s.zoom && s.view==2 && s.chart==5);
+    tui_render(&s,f,48,16);
+    CHECK(frame_contains(f,"Learning rate / 0 .. 0.002"));
+    CHECK(frame_contains(f,"z zoom") && frame_contains(f,"q quit"));
+    CHECK(frame_contains(f,"2 of 3 values"));
+    tui_key(&s,'z');CHECK(!s.zoom && s.chart==5);tui_render(&s,f,48,16);
+    CHECK(!frame_contains(f,"2 of 3 values") && frame_contains(f,"Learning rate 0"));
+    strcpy(s.metrics_path,"/a/long/path/to/a/rolling/training/output/file/to/monitor/training.csv");
+    s.history[2].optional|=2U;s.history[2].gradient=1.2754;s.history[2].learning_rate=0.00000126;
+    tui_render(&s,f,48,16);
+    CHECK(frame_contains(f,"training.csv") && frame_contains(f,"Gradient 1.2754"));
+    CHECK(frame_contains(f,"LR 1.26e-06"));
+    tui_render(&s,f,80,30);
     for(size_t i=0;i<s.samples;++i) s.history[i].optional=0;
     tui_render(&s,f,80,30);
     CHECK(frame_contains(f,"Learning rate / no samples available"));
@@ -271,7 +286,12 @@ int main(int argc,char **argv)
         tui_render(&s,f,w,h);CHECK(f->width>=1 && f->width<=TUI_WIDTH && f->height>=1 && f->height<=TUI_HEIGHT);
         for(int i=0;i<f->width*f->height;++i) CHECK(f->cells[i].code==0 || f->cells[i].code>=32);
     }
-    s.view=1;strcpy(s.model_path,"bad\033[2J\n\xc2\x9b\xe2\x80\xae\xff name");tui_render(&s,f,80,24);
+    s.view=1;s.model_valid=1;s.model.format=NYA_FORMAT_GGUF;
+    s.model.tensor_count=667;s.model.metadata_count=43;
+    strcpy(s.model.producer,"Test producer");tui_render(&s,f,48,16);
+    CHECK(frame_contains(f,"667 tensors") && frame_contains(f,"43 metadata entries"));
+    CHECK(frame_contains(f,"Test producer"));
+    s.model_valid=0;strcpy(s.model_path,"bad\033[2J\n\xc2\x9b\xe2\x80\xae\xff name");tui_render(&s,f,80,24);
     FILE *plain=tmpfile();CHECK(plain);tui_write(plain,f,0,0);rewind(plain);int c;while((c=fgetc(plain))!=EOF) CHECK(c==10 || c>=32);fclose(plain);
     for(size_t theme=0;theme<fyodor_theme_count();++theme) {
         CHECK(!tui_theme(&s,fyodor_theme_at(theme)->id));tui_render(&s,f,80,24);

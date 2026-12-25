@@ -49,7 +49,7 @@ async function run(download) {
   }
 }
 export function installUpdates(settings, version) {
-  if (!window.__TAURI_INTERNALS__) return;
+  if (!(import.meta.env.DEV && window.fyodorTestHost)) return;
   root = document.createElement('section');
   root.className = 'settings-section fyodor-updates';
   root.innerHTML = `<div><h3>Updates</h3><span></span></div>

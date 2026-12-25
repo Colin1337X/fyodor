@@ -22,6 +22,7 @@ Freezing the display or exiting leaves the training job running.
 fyodor monitor --metrics run.csv
 fyodor monitor --metrics run.csv --chart validation --theme catppuccin-mocha
 fyodor monitor --metrics run.csv --chart loss --snapshot --size 100x28
+fyodor monitor --metrics run.csv --chart loss --zoom --snapshot --size 48x16
 fyodor monitor --model model.gguf --metrics run.csv --view overview
 ```
 
@@ -38,6 +39,9 @@ mean of their individual rates, their minimum training loss with its step
 number, and the direction of change between the first and last loss in
 that window. A short run also shows a recent step table when space allows.
 Narrow windows prioritize the current values and use a compact summary.
+Press `z` or launch with `--zoom` to keep the latest step, loss and throughput
+above an expanded graph. This makes the graph available even at 48×16.
+Press `z` again to restore the details. Long paths keep the filename visible.
 
 Validation stays visible with the step at which it was measured. Learning
 rate, gradient norm and device usage, capacity and peak appear when available.
@@ -76,6 +80,7 @@ Invalid arguments return 2. A missing metrics file is a waiting state.
 | Tab, arrows, `h j k l` | Cycle views |
 | `m`, `o` | Start editing a metrics or model path |
 | `g`, `G` | Next or previous graph |
+| `z` | Toggle the expanded training graph |
 | Space, `r` | Freeze or resume updates, refresh |
 | `t` | Cycle themes |
 | `:`, `/` | Edit a command |
@@ -94,7 +99,7 @@ Unicode width uses a CJK and emoji approximation with placeholders for
 combining marks. Incomplete Windows UTF-16 pairs are discarded on navigation.
 
 Choose a startup view with `--view overview|model|training`. Without that
-option, `--chart` opens training, otherwise the last file option chooses the
+option, `--chart` or `--zoom` opens training, otherwise the last file option chooses the
 view. Snapshots use plain UTF-8 at 100×28 by default. The optional
 `--snapshot --size COLSxROWS` accepts 48×16 through 240×80. Interactive
 terminals resize within those limits and show a notice when too small.
@@ -187,10 +192,10 @@ and list boundary movement. Windows parser, workflow and private-console checks
 also pass, including Home/End and Page Up/Down in detail output. No Go or Rust
 runtime is introduced.
 
-Command entry keeps its tail visible when its escaped display exceeds the
-terminal width. An ellipsis marks the hidden prefix; the full command remains
-intact. Clipping respects complete printable byte escapes, and Backspace updates
-the visible tail. Linux C17/C23 PTY tests and the Windows private-console test
+Command entry keeps the cursor visible when the escaped line exceeds the
+terminal width. A `<` or `>` marks a hidden prefix or suffix. The full command
+stays intact. Clipping respects complete printable byte escapes, and Backspace
+updates the visible tail. Linux C17/C23 PTY tests and the Windows private-console test
 cover long input, editing and cancellation; parser tests cover exact widths,
 small widths and escaped control/non-ASCII bytes.
 

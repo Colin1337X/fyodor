@@ -42,12 +42,29 @@ try {
   const kv_type = flags.includes('--turbo4') ? 'turboquant4' : turbo ? 'turboquant3' : 'f16';
   const plan = await api('models/plan',{path,compute:'taffy',kv_type,context_length:128,...options});
   const mode = assistant?'mtp':'draft';
+  const partialMoe = plan.architecture==='gemma4' && plan.tensors===658 && plan.gpu_layers>0 && plan.gpu_layers<30;
+  const expertsOnly = partialMoe && env.FYODOR_CUDA_VOCAB==='1' && env.FYODOR_CUDA_EXPERTS_ONLY==='1';
   if (!legacy) {
     assert.equal(plan.engine,'taffy');
     assert.equal(plan.draft_mode,mode);
     assert.ok(plan.draft_weights_bytes>0);
     assert.equal(plan.draft_kv_bytes>0,!assistant);
     assert.equal(plan.fit,true,plan.reason);
+    if (assistant && caps.taffy_split_active && plan.architecture==='gemma4' && plan.tensors===658) {
+      // Gemma 4 26B A4B places full expert banks with their layers for
+      // numeric splits. An independent dense FFN suffix is unsupported.
+      assert.equal(plan.execution,plan.split==='host-ffn'?'cuda-attn-cpu-ffn':'cpu-cuda-layers');
+      const targetPlan=await api('models/plan',{path,compute:'taffy',kv_type,context_length:128});
+      assert.equal(plan.ram.weights,targetPlan.ram.weights);
+      assert.equal(plan.vram.weights,targetPlan.vram.weights+plan.draft_weights_bytes);
+      assert.equal(plan.kv_bytes,targetPlan.kv_bytes);
+      if (expertsOnly) {
+        assert.equal(targetPlan.ram.weights+targetPlan.vram.weights,targetPlan.weights_bytes);
+        assert.equal(targetPlan.ram.kv,0);
+        assert.equal(targetPlan.vram.kv,targetPlan.kv_bytes);
+      }
+      await call('models/plan',{path,compute:'taffy',kv_type,context_length:128,...options,gpu_ffn_layers:1},422);
+    }
   } else assert.equal(plan.requested_engine,'taffy');
   const spec = { ...base, ...options, kv_type, ...(!legacy?{taffy_threads:3,taffy_batch:16}:{}) };
   if (legacy) {
@@ -74,11 +91,13 @@ try {
     assert.equal(m.draft_kv_bytes>0,!assistant);
     if (caps.taffy_split_active) {
       assert.ok(m.device_kv_bytes>0);
+      if (expertsOnly) assert.equal(m.host_kv_bytes,0);
       if (turbo) {
         assert.equal(m.host_kv_bytes,0);
         const exact = await api('models/plan',{path,compute:'taffy',kv_type,context_length:out.prompt_tokens+max_tokens,...options});
         assert.equal(m.device_kv_bytes,exact.kv_bytes);
         assert.equal(m.device_kv_bytes,exact.vram.kv);
+        if (assistant) assert.equal(m.draft_device_kv_bytes,0);
       }
       if (assistant) assert.ok(m.draft_device_weights_bytes>0);
     }

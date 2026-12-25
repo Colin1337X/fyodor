@@ -294,7 +294,7 @@ int main(int argument_count, char **arguments)
         configuration.worker_threads
     );
 
-    /* Tauri reads this single flushed line to discover the port and token. */
+    /* Clients read this single flushed line to discover the port and token. */
     printf(
         "FYODOR_READY %s %u %s\n",
         strcmp(configuration.bind_address, "0.0.0.0") == 0 ? "127.0.0.1" : configuration.bind_address,

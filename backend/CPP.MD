@@ -33,7 +33,7 @@ After physically removing that directory:
 - ROCm/MLX must remain independent.
 - Training/autograd must work.
 - Server/API functionality must work.
-- Frontend/Tauri packaging must work.
+- Native desktop packaging must work.
 - Existing correctness tests must pass.
 - No placeholder optcpp source files may be required.
 - No C++ compiler may be required solely because optcpp once existed.

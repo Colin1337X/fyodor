@@ -53,7 +53,7 @@ public class ConsoleFixture {
     static extern bool WriteConsoleInput(IntPtr h, ref Key key, uint count, out uint sent);
 
     public class ActionStep { public int[] keys; public string[] visible, absent; }
-    public class Scenario { public string color; public ActionStep[] actions; }
+    public class Scenario { public string color, launcher; public ActionStep[] actions; }
 
     static void Require(bool ok, string message) {
         if (!ok) throw new InvalidOperationException(message);
@@ -117,7 +117,7 @@ public class ConsoleFixture {
             IntPtr.Zero, null, ref startup, out child), "Cannot launch fixture process");
         try {
             if (!worker) {
-                Wait(() => (Mode(input) & 6) == 0, "raw mode");
+                if (test.launcher == null) Wait(() => (Mode(input) & 6) == 0, "raw mode");
                 foreach (var step in test.actions) Play(input, step);
             }
             Require(WaitForSingleObject(child.handle, worker ? 25000u : 5000u) == 0, "Fixture process timed out");
@@ -147,8 +147,9 @@ public class ConsoleFixture {
             try {
                 uint before = Mode(input), after = Mode(output);
                 foreach (var test in cases) {
-                    Launch(Environment.GetEnvironmentVariable("FYODOR_TUI_TEST"),
-                        "--store test.db --namespace test --theme fyodor --color " + test.color, input, output, test);
+                    Launch(test.launcher ?? Environment.GetEnvironmentVariable("FYODOR_TUI_TEST"),
+                        test.launcher == null ? "--store test.db --namespace test --theme fyodor --preview on --color " + test.color : "",
+                        input, output, test);
                     Require(Mode(input) == before && Mode(output) == after, "Console modes not restored");
                 }
             } finally {

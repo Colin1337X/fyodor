@@ -110,7 +110,11 @@ try {
     if (windows) {
       if (gpu) {
         options.push('-G','Ninja','-DCMAKE_C_COMPILER=cl.exe','-DCMAKE_CXX_COMPILER=cl.exe');
-      } else options.push('-G','MinGW Makefiles');
+      } else {
+        // In a Visual Studio developer shell CMake can select cl.exe even
+        // with MinGW Makefiles. The CPU intrinsics require the GNU toolchain.
+        options.push('-G','MinGW Makefiles','-DCMAKE_C_COMPILER=gcc.exe','-DCMAKE_CXX_COMPILER=g++.exe');
+      }
     }
     if (gpu && !windows) {
       options.push('-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON', '-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON',

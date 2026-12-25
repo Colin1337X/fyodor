@@ -1,6 +1,6 @@
 # Fyodor desktop, terminal and command line
 
-On the test PC open [the workbench folder](E:/fyodor-run/workbench). The [desktop launcher](E:/fyodor-run/workbench/Start-Fyodor-Split.cmd) enables the optional CUDA fork. The [terminal launcher](E:/fyodor-run/workbench/Start-Fyodor-TUI.cmd) opens the resource browser with a local `workspace.db` beside the launchers. It uses the `local` namespace. Select the same store and namespace from the CLI to share the data. The desktop manages its own database.
+Run `fyodor` to choose the CLI, TUI or [native desktop](../gui/README.md). The interactive interfaces share a default workspace. For an older portable database, use `fyodor gui --store ../workspace.db --namespace local` or the same arguments after `fyodor tui`.
 
 Open [the command-line launcher](E:/fyodor-run/workbench/Start-Fyodor-CLI.cmd) or open PowerShell in [the backend directory](E:/fyodor-run/workbench/backend) to use the CLI.
 
@@ -19,7 +19,7 @@ See [the command guide](../backend/RESOURCE_CLIENT.md), [terminal navigation](..
 
 ## Training
 
-The desktop and `fyodor train` use [Native Fyodor](../backend/training/README.md). Select CPU or CUDA with `--compute`. For [QLoRA](../backend/training/QLORA.md), use `--compute cuda --qlora` with a supported quantized base. The output is a standalone GGUF adapter. To resume, pass the native checkpoint to `--resume` and choose new paths for the output, metrics and next checkpoint. The monitor can read archived CSV logs.
+`fyodor train` uses [Native Fyodor](../backend/training/README.md). Select CPU or CUDA with `--compute`. For [QLoRA](../backend/training/QLORA.md), use `--compute cuda --qlora` with a supported quantized base. The output is a standalone GGUF adapter. To resume, pass the native checkpoint to `--resume` and choose new paths for the output, metrics and next checkpoint. The monitor can read archived CSV logs.
 
 ## Companion and roleplay
 
@@ -36,19 +36,19 @@ $model = 'E:/models/Gemma4-31B-QAT-Uncensored-HauhauCS-Balanced-Q4_K_M.gguf'
 .\fyodor-tui.exe chat --model $model --device host-ffn --prompt 'What makes a useful validation set?'
 ```
 
-For the desktop, start the optional local server in its own terminal and leave it running. Avoid loading another copy of the same large weights while it runs.
+For the browser client, start the optional local server in its own terminal and leave it running. Avoid loading another copy of the same large weights while it runs.
 
 ```powershell
 .\fyodor.exe serve --model $model --device host-ffn --context 4096 --port 8080
 ```
 
-In Settings select **llama.cpp**, use `http://127.0.0.1:8080/v1`, discover models, choose the ID and save. The server listens on loopback. Other local programs can access that port. Stop the server with Ctrl+C when finished. The managed desktop native runtime remains available by switching back to the local provider. The app keeps the hosted provider key separate from local server credentials.
+In Settings select **llama.cpp**, use `http://127.0.0.1:8080/v1`, discover models, choose the ID and save. The server listens on loopback. Other local programs can access that port. Stop the server with Ctrl+C when finished. The app keeps the hosted provider key separate from local server credentials.
 
 The terminal client supports CPU by default and an optional CUDA attention split with host FFNs and tied embeddings. The server is a separate upstream Windows distribution (b10809) in its own directory. Server placement uses upstream options. The [four-model 64K measurements](FOUR_MODEL_PARITY.md) use a separate, fixed driver against the pinned control and optimized fork. Those measurements do not establish a speed or a context limit for interactive chat.
 
 ## Local build
 
-Build the ordinary CMake targets `fyodor`, `fyodor-tui`, `fyodor-train`, `fyodor-plan`, `fyodor-bench` and `fyodor-backend`. The [packaging helper](../scripts/package_workbench.mjs) also expects this PC's completed [CUDA split](SPLIT_64K.md), [stock control](../integration/llama/stock/README.md) and upstream server distribution. It builds the [terminal chat executable](../integration/llama/chat.cpp) with the Windows GCC kit. Use a new destination for a new set of binaries. Supply `--desktop` with a matching release Tauri executable. The local package is unsigned.
+Build the ordinary CMake targets `fyodor`, `fyodor-tui`, `fyodor-gui`, `fyodor-train`, `fyodor-plan`, `fyodor-bench` and `fyodor-backend`. The [packaging helper](../scripts/package_workbench.mjs) also expects this PC's completed [CUDA split](SPLIT_64K.md), [stock control](../integration/llama/stock/README.md) and upstream server distribution. It builds the [terminal chat executable](../integration/llama/chat.cpp) with the Windows GCC kit. Use a new destination for a new set of binaries. Supply `--desktop` with the matching `fyodor-gui.exe` build. The local package is unsigned.
 
 Rebuild the two launchers from this checkout before packaging. The helper rejects older binaries that still expect the retired scripts. Run these commands from the repository root using Node.js 22 or newer.
 

@@ -1,1 +1,22 @@
-{"name":"fyodor-desktop","private":true,"version":"0.4.4","type":"module","scripts":{"dev":"vite","build":"vite build","prepare:sidecar":"node scripts/prepare-sidecar.mjs","tauri":"tauri","desktop:dev":"npm run prepare:sidecar && tauri dev","desktop:build":"npm run prepare:sidecar && tauri build"},"dependencies":{"@fontsource-variable/atkinson-hyperlegible-next":"5.3.1","@fontsource-variable/fira-code":"5.3.1","@fontsource-variable/inter":"5.3.2","@fontsource-variable/jetbrains-mono":"5.3.1","@fontsource-variable/lora":"5.3.1","@fontsource-variable/nunito":"5.3.1","@tauri-apps/api":"2.11.1","@tauri-apps/plugin-dialog":"^2.4.0"},"devDependencies":{"@tauri-apps/cli":"2.11.4","vite":"8.2.2"}}
+{
+  "name": "fyodor-browser",
+  "private": true,
+  "version": "0.5.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "prepare:sidecar": "node scripts/prepare-sidecar.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/atkinson-hyperlegible-next": "5.3.1",
+    "@fontsource-variable/fira-code": "5.3.1",
+    "@fontsource-variable/inter": "5.3.2",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource-variable/lora": "5.3.1",
+    "@fontsource-variable/nunito": "5.3.1"
+  },
+  "devDependencies": {
+    "vite": "8.2.2"
+  }
+}

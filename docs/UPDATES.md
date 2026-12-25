@@ -2,11 +2,22 @@
 
 ## Desktop
 
-In **Settings → Updates**, choose **Check for updates**. The app checks the latest stable release in the public [Fyodor repository](https://github.com/Colin1337X/fyodor/releases/latest) only when you ask. The check uses the system copy of curl. Install `curl` on Linux if it is missing.
+Open **Settings → Updates** and select **Check for updates**. Daily checks are off by default. Turn on **Check daily while Fyodor is open** to enable them for the current workspace. Fyodor checks shortly after startup if a day has passed since the last attempt. It also checks while the app stays open. Closing Fyodor stops the schedule.
 
-**Download update** fetches the package for your OS, architecture and installation type. Fyodor checks its length and SHA-256 against the GitHub release, then shows the file in Downloads. A verified copy already there can be reused. If another file has the same name, move it first. The app never runs the download automatically.
+To fetch new packages automatically, also select **Download and verify on daily checks**. When a scheduled check finds an update, Fyodor saves the verified package to Downloads and displays **Update ready**. Packages can be large. Turning off either option cancels an automatic download in progress. Manual checks always leave the download decision to you. Installation requires your approval.
 
-Finish any training or generation and close Fyodor before updating. Keep a backup of your data.
+When a newer stable package is available, select **Update available** in the navigation bar to review it. The check requests [public release metadata](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) from GitHub. It sends no workspace contents, prompts, model paths or API keys. It requires system curl in Windows System32 or `/usr/bin/curl` on Linux and macOS.
+
+1. Review the filename and size. **Review release on GitHub** opens the release notes.
+2. Select **Download and verify** to save the package to Downloads. Fyodor checks that the release still matches, verifies the exact byte count and SHA-256 digest from GitHub, then makes the file available under its final name. A matching file is reused. A different file with that name is left untouched.
+3. Choose **Show in Downloads** to find the package. On a Debian installation you can also choose **Open in package manager**. On a Mac with a disk image you can choose **Open disk image**. Both actions recheck the saved file before opening it.
+4. Back up your work, finish training or generation and close Fyodor before applying the update. Installation always needs a separate action.
+
+The digest checks the file against the GitHub release. It does not establish a separate publisher signature. If a package changes during download, verification fails, or a checksum is unavailable, check again and review the release before proceeding. For other installation types, choose a package from [GitHub Releases](https://github.com/Colin1337X/fyodor/releases/latest) or [rebuild from source](../gui/README.md).
+
+### Choosing the right package
+
+The desktop uses its own operating system, architecture and installation location. Windows Setup leaves a `.fyodor-install.manifest` alongside the desktop. Without that marker the Windows x64 build selects the portable ZIP. Linux and macOS source installers leave `.fyodor-source-install` in the install prefix. These installations receive the corresponding source installer. A Linux desktop under `/usr/lib/fyodor` or `/usr/bin` selects the DEB. Other Linux installs select the tarball. Other Mac installs select the DMG.
 
 | Installation | How to apply the update |
 | --- | --- |
@@ -16,13 +27,9 @@ Finish any training or generation and close Fyodor before updating. Keep a backu
 | macOS DMG | Open the disk image and replace Fyodor in Applications. |
 | Linux or macOS source installer | On macOS extract the ZIP. Run the new installer with the same prefix and options as before. It builds in a staging folder and retains the previous directory. |
 
-The menu selects a Windows installer for a managed installation, a portable ZIP for an unmanaged Windows copy and a source installer when the source-install marker is present. Linux installations under `/usr/bin` receive a DEB. If you use a custom layout, choose your package from [all release files](https://github.com/Colin1337X/fyodor/releases/latest).
-
 ## Upgrading to Taffy with CUDA
 
-If your version predates **Settings → Updates**, download the new package
-from [GitHub Releases](https://github.com/Colin1337X/fyodor/releases/latest).
-You can upgrade directly. An older CPU package cannot add CUDA on restart.
+An older CPU package requires a new build to add CUDA.
 
 For Taffy CUDA on Windows choose source compilation during setup. On Linux
 use the source installer. Both check the NVIDIA GPU and installed CUDA toolkit

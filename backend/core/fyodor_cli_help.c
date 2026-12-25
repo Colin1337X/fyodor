@@ -8,6 +8,20 @@ typedef struct {
 } command_help;
 
 static const command_help tools[] = {
+    {"cli", "[COMMAND [ARGUMENTS]]",
+     "Use the command prompt or run a single command.",
+     "In a terminal, run fyodor cli and type commands without the fyodor prefix.\n"
+     "Use quotes around spaces. Backslashes are literal. Type exit to leave.\n"
+     "At the prompt, overview, resource and context use the desktop workspace\n"
+     "unless you specify --store PATH --namespace NAME before the command.\n"
+     "  fyodor cli\n  fyodor cli doctor"},
+    {"tui", "[--store PATH] [--namespace NAME] [--theme ID] [--plain]\n"
+            "       [--kind KIND] [--filter TEXT] [--preview auto|on|off]",
+     "Open the terminal workspace.",
+     "  fyodor tui\n  fyodor tui --store workspace.db --namespace local"},
+    {"gui", "[--store PATH] [--namespace NAME] [--model PATH] [--device NAME] [--engine nya|taffy] [--page NAME]",
+     "Open the native desktop workspace. Choose a device for nya, or use --engine taffy with cpu or cuda.",
+     "  fyodor gui\n  fyodor gui --page chat --model model.gguf\n  fyodor gui --device cuda --model model.gguf\n  fyodor gui --page training\n  fyodor gui --store workspace.db --namespace local"},
 #ifndef FYODOR_NO_COMPANIONS
     {"agent", "[--endpoint URL] [--model ID] [--workspace DIR] [--desktop]",
      "Connect to a local or cloud model and review proposed tool calls.",
@@ -70,9 +84,6 @@ static const command_help tools[] = {
     {"monitor", "[--model PATH | --metrics CSV] [--snapshot]",
      "View model details or training metrics.",
      "  fyodor monitor --metrics training.csv --snapshot"},
-    {"tui", "--store PATH --namespace NAME [--plain] [--theme ID]",
-     "Open the terminal workspace.",
-     "  fyodor tui --store workspace.db --namespace local"},
     {"doctor", "",
      "Check which local tools are installed.",
      "  fyodor doctor"},
@@ -171,6 +182,7 @@ static const command_help overview = {
 
 static const char intro[] =
     "Fyodor  /  Local AI workspace\n\n"
+    "  fyodor                     Choose CLI, TUI or GUI in a terminal.\n"
     "  fyodor COMMAND [OPTIONS]\n"
     "  fyodor --store PATH --namespace NAME COMMAND [ARGUMENTS]\n\n"
     "Models and tools\n";

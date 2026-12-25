@@ -6,6 +6,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+int fyodor_command_split(char *line,char **argv,size_t capacity)
+{
+    char *read=line,*write=line; size_t count=0;
+    while(*read) {
+        while(*read==' '||*read=='\t') ++read;
+        if(!*read) break;
+        if(count>=capacity) return -1;
+        argv[count++]=write; char quote=0;
+        while(*read) {
+            char c=*read++;
+            if(quote) { if(c==quote) quote=0; else *write++=c; }
+            else if(c=='\''||c=='"') quote=c;
+            else if(c==' '||c=='\t') break;
+            else *write++=c;
+        }
+        if(quote) return -1;
+        *write++=0;
+    }
+    return (int)count;
+}
+
 int fy_cli_status(fyodor_store_result result, FILE *error)
 {
     const char *message = "storage I/O failed"; int code = 1;

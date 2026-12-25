@@ -54,7 +54,7 @@ const colors = {
   CUDA: "#a5de78",
   "C++": "#9d9aff",
   "C#": "#f296ae",
-  Rust: "#ff876b",
+  Rust: "#ff876b", // Older bundled snapshots contain Rust nodes.
   PowerShell: "#ce96ff",
   CMake: "#7196ed",
   SASS: "#f898c1",
@@ -147,7 +147,7 @@ async function unpack(payload) {
   });
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")).pipeThrough(bounded);
   const data = await new Response(stream).json();
-  // Updates from the desktop contain graph data only. Reject malformed links
+  // Updates from the embedded viewer's host contain graph data only. Reject malformed links
   // and locations before replacing a graph that is already open.
   const index = (value, array) => Number.isSafeInteger(value) && value >= 0 && value < array.length;
   const string = (value) => typeof value === "string";
@@ -1789,9 +1789,9 @@ function help() {
     "<p>Tree-sitter reads source text using precompiled WebAssembly grammars. PowerShell supplies its syntax tree. CMake, shaders and assembly use language-specific matching. Conditional paths, generated variants, overloaded methods and symbol references are static estimates. Reference counts reflect source locations. The unresolved list keeps indirect or ambiguous dispatch visible. It is excluded from the overview links. A lack of indexed references does not prove code is unused.</p>" +
     "<h3>External calls and callbacks</h3><p>The dependencies tab includes APIs, runtimes, builtins and libraries. Choose “Calls into Fyodor” for recognized callbacks. “Calls within library” shows vendored SQLite internals and the first layer of calls in matched library bodies. " +
     fmt(foreign) +
-    " external symbols have source locations from available llama.cpp, GGML, MTMD, Tauri or Rust package sources. Matched source code can differ from a compiled library. Unavailable bodies end at the named API. HTTP routes and Tauri command names identify cross-language dispatch.</p>" +
+    " external symbols have source locations from available llama.cpp, GGML or MTMD sources. Matched source code can differ from a compiled library. Unavailable bodies end at the named API. HTTP routes connect API calls to native handlers. GTK signals link to their C callbacks.</p>" +
     (embedded
-      ? "<h3>Updates</h3><p>The installed app includes an offline snapshot. During development, the local watcher refreshes this view as the source changes. Use Copy location to find a definition in your checkout.</p>"
+      ? "<h3>Updates</h3><p>The web interface includes an offline snapshot. During development, the local watcher refreshes this view as the source changes. Use Copy location to find a definition in your checkout.</p>"
       : "<h3>Automatic updates</h3><p>Run <code>scripts/Start-Function-Atlas.cmd</code> in the checkout to start the local file watcher. It refreshes the repository page and its configured mirror. Visible tabs check for changes and restore your selection. If an update fails, check <code>.tools/function-atlas/watch.log</code>.</p><p>Source links open files in the checkout. The graph and search work offline even if the watcher stops.</p>") +
     "<p>Download the data to inspect every node, edge type and call site.</p><details><summary>Parser notes (" +
     D.issues.length +

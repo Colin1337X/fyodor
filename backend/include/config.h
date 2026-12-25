@@ -55,7 +55,7 @@ typedef struct nya_config {
     /* Accepted sockets wait in this bounded in-process queue. */
     unsigned int queue_capacity;
 
-    /* These origins are added to the built-in local Tauri origins. */
+    /* These origins are added to the built-in localhost development origins. */
     char allowed_origins[NYA_CONFIG_ORIGIN_LIMIT][NYA_CONFIG_ORIGIN_LENGTH];
     size_t allowed_origin_count;
 } nya_config;

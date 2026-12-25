@@ -69,9 +69,12 @@ function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
     if ($FromSource) {
         if ($verified -ne $compiled.Count) { throw 'Incomplete compiled executable inventory.' }
         $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\..").Path
-        $version = (Get-Content -LiteralPath "$repo\frontend\package.json" -Raw | ConvertFrom-Json).version
+        $project = Get-Content -LiteralPath "$repo\CMakeLists.txt" -Raw
+        $version = [regex]::Match($project, '(?m)^project\(fyodor\s+VERSION\s+(\d+\.\d+\.\d+)\s').Groups[1].Value
         $desktop = [Diagnostics.FileVersionInfo]::GetVersionInfo("$Destination\fyodor-desktop.exe")
-        if ($desktop.ProductVersion -ne $version) { throw 'Wrong compiled desktop version.' }
+        if (!$version -or $desktop.ProductVersion -ne $version) { throw 'Wrong compiled desktop version.' }
+        & "$Destination\backend\fyodor.exe" gui --smoke-test
+        if ($LASTEXITCODE) { throw 'Installed GUI failed its launch and workspace smoke test.' }
         & node "$repo\scripts\release\smoke-backend.mjs" "$Destination\backend"
         if ($LASTEXITCODE) { throw 'Compiled backend or trainer smoke check failed.' }
     }

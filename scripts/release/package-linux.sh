@@ -1,61 +1,69 @@
 #!/usr/bin/env bash
+# Add the GTK executable to the already tested tools archive.
 set -euo pipefail
-
+fail() { printf '%s\n' "$*" >&2; exit 1; }
 case "$ARCH" in
-  x64) deb_arch=amd64 ;;
-  arm64) deb_arch=arm64 ;;
-  *) exit 1 ;;
+  x64) deb_arch=amd64; arch=x86_64 ;;
+  arm64) deb_arch=arm64; arch=aarch64 ;;
+  *) fail "Unsupported Linux architecture: $ARCH" ;;
 esac
-packages=(frontend/src-tauri/target/release/bundle/deb/*.deb)
-[[ ${#packages[@]} == 1 && -f ${packages[0]} ]]
+source=$PWD
+. scripts/source-install/linux.sh
 work=$(mktemp -d)
-stage="$work/stage"
-dpkg-deb --raw-extract "${packages[0]}" "$stage"
-backend="$stage/usr/lib/Fyodor/backend"
-chmod 755 "$backend"/fyodor-{backend,train} "$backend/taffy/libtaffy.so"
-dpkg-deb --build --root-owner-group "$stage" "dist/$ASSET.deb"
-test "$(dpkg-deb -f "dist/$ASSET.deb" Architecture)" = "$deb_arch"
-test "$(dpkg-deb -f "dist/$ASSET.deb" Version)" = "$RELEASE_VERSION"
-dpkg-deb --info "dist/$ASSET.deb"
-dpkg-deb -x "dist/$ASSET.deb" "$work/check"
+trap 'rm -rf -- "$work"' EXIT
+prefix=/usr
+stage="$work/package$prefix"
+backend="$stage/lib/fyodor"
+mkdir -p "$work/package/DEBIAN" "$stage/bin" "$backend"
+tar -xzf "dist/$ASSET-tools.tar.gz" --strip-components=1 -C "$backend"
+install -m 755 build-cpu/fyodor-gui "$backend/"
+for tool in fyodor fyodor-tui fyodor-gui fyodor-train fyodor-plan fyodor-bench fyodor-backend; do
+  ln -s "../lib/fyodor/$tool" "$stage/bin/$tool"
+done
+fy_platform_bundle "$backend"
+
+cat > "$work/package/DEBIAN/control" <<EOF
+Package: fyodor-desktop
+Version: $RELEASE_VERSION
+Architecture: $deb_arch
+Maintainer: Fyodor contributors <noreply@github.com>
+Section: utils
+Priority: optional
+Depends: libc6 (>= 2.38), libgcc-s1, libstdc++6, libgtk-4-1 (>= 4.6)
+Homepage: https://github.com/Colin1337X/fyodor
+Description: Local AI workspace with graphical and terminal interfaces
+EOF
+deb="dist/$ASSET.deb"
+dpkg-deb --build --root-owner-group "$work/package" "$deb"
+test "$(dpkg-deb -f "$deb" Architecture)" = "$deb_arch"
+test "$(dpkg-deb -f "$deb" Version)" = "$RELEASE_VERSION"
+dpkg-deb --info "$deb"
+dpkg-deb -x "$deb" "$work/check"
 root="$work/check/usr"
-backend="$root/lib/Fyodor/backend"
+backend="$root/lib/fyodor"
 cmp LICENSE "$backend/LICENSE"
 for notice in theme-licenses.txt font-licenses.txt; do
   cmp "frontend/public/$notice" "$backend/$notice"
 done
 test -z "$(find "$backend" \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.py' \) -print)"
 node scripts/release/smoke-backend.mjs "$backend"
-desktop="$root/bin/fyodor-desktop"
-test -x "$desktop"
-file "$desktop" "$backend"/fyodor-{backend,train}
-
-# Exercise the packaged UI under a virtual display. A development binary
-# fallback must not make this test pass if Tauri's resource path is wrong.
 export XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
-export WEBKIT_DISABLE_DMABUF_RENDERER=1
-xvfb-run -a bash -eu -c '
-  "$1" &
-  pid=$!
-  trap "kill $pid 2>/dev/null || true" EXIT
-  for i in {1..60}; do
-    kill -0 "$pid"
-    child=$(pgrep -P "$pid" -x fyodor-backend || true)
-    if [[ -n "$child" && $(readlink "/proc/$child/exe") == "$2" ]]; then
-      grep -zqx "NYA_COMPUTE=cpu" "/proc/$child/environ"
-      sleep 3
-      kill -0 "$pid" "$child"
-      echo "Desktop launched its packaged backend."
-      exit 0
-    fi
-    sleep 0.5
-  done
-  exit 1
-' _ "$desktop" "$backend/fyodor-backend"
+"$root/bin/fyodor-gui" --help
+# Go through both launchers with the installed binaries. A path containing a
+# space also catches argv handling regressions in the GUI dispatcher.
+printf 'Snow falls. %.0s' {1..10} > "$work/corpus"
+"$root/bin/fyodor" train --compute cpu --data "$work/corpus" --output "$work/tiny model.gguf" \
+  --steps 35 --lr 0.02 --threads 1 --dimension 16 --ff 32 --layers 1 --heads 2 \
+  --kv-heads 1 --context 32768 > "$work/train.log"
+smoke=("$root/bin/fyodor" gui --smoke-test --model "$work/tiny model.gguf")
+if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+  timeout 30s "${smoke[@]}"
+else
+  timeout 30s xvfb-run -a "${smoke[@]}"
+fi
 
-# Preserve the relative bin/ and lib/Fyodor/ paths for non-Debian installs.
-mv "$root" "$work/$ASSET"
+# The menu entry uses the absolute installation prefix of the Debian package.
+# Local tarball users run bin/fyodor directly from a relocatable folder.
+mkdir "$work/$ASSET"
+mv "$root"/{bin,lib} "$work/$ASSET/"
 tar -czf "dist/$ASSET.tar.gz" -C "$work" "$ASSET"
-for notice in theme-licenses.txt font-licenses.txt; do
-  tar -xOzf "dist/$ASSET.tar.gz" "$ASSET/lib/Fyodor/backend/$notice" | cmp "frontend/public/$notice" -
-done

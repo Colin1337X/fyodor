@@ -4,7 +4,7 @@ import process from 'node:process';
 import {checkTaffyRuntime} from '../../scripts/release/taffy-runtime.mjs';
 import {checkResource,checkResourceTree} from '../../scripts/package_resources.mjs';
 const root=resolve(import.meta.dirname,'../..'),ext=process.platform==='win32'?'.exe':'';
-const destination=resolve(root,'frontend/src-tauri/resources/backend');
+const destination=resolve(root,'build-browser/backend');
 await mkdir(destination,{recursive:true});
 const exists=async path=>{try{return (await stat(path)).isFile()}catch{return false}};
 // An explicit override is authoritative. A typo must not quietly package an old
@@ -20,7 +20,7 @@ for(const [stem,env] of [['fyodor-backend','FYODOR_BACKEND_BIN'],['fyodor-train'
   nativeSources.push(source);
   console.log(`Prepared ${stem} from ${source}`);
 }
-// Tauri recursively bundles resources. Remove only the obsolete generated
+// Remove only the obsolete generated
 // trainer files on an incremental build, preserving unrelated local files.
 for(const entry of await readdir(destination,{withFileTypes:true})){
   if(entry.isFile() && ['fyodor-train-bridge','fyodor-train-bridge.exe'].includes(entry.name))

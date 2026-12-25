@@ -1,7 +1,6 @@
 // Index immediate calls in locally available library entry points. Only read known source roots.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, extname } from 'node:path';
 import { parser, read, walk, field, txt, line, end } from './syntax.mjs';
 
@@ -12,8 +11,8 @@ function metadata(path) {
     return {};
   }
 }
-function list(folder, recursive = false) {
-  return existsSync(folder) ? readdirSync(folder, { recursive }).sort() : [];
+function list(folder) {
+  return existsSync(folder) ? readdirSync(folder).sort() : [];
 }
 export function inputs() {
   const config = process.env.FYODOR_INTEGRATION_CONFIG || 'E:/fyodor-run/integration.json';
@@ -40,42 +39,14 @@ export function inputs() {
         }
     }
   }
-  for (const [pkg, sub] of [
-    ['@tauri-apps/api', 'core.js'],
-    ['@tauri-apps/plugin-dialog', 'dist-js/index.js'],
-  ]) {
-    const dir = join('frontend/node_modules', pkg);
-    if (existsSync(join(dir, sub)))
-      sources.push([
-        pkg,
-        join(dir, sub),
-        pkg + '@' + (metadata(join(dir, 'package.json')).version || 'local') + '/' + sub,
-      ]);
-  }
-  const lock = 'frontend/src-tauri/Cargo.lock',
-    registry = join(process.env.CARGO_HOME || join(homedir(), '.cargo'), 'registry/src');
-  const bases = list(registry);
-  if (existsSync(lock))
-    for (const [, name, version] of read(lock).matchAll(
-      /^name = "(serde_json|tauri-build|tauri-plugin-dialog|tauri|serde)"\s+version = "([\w.+-]+)"/gm,
-    )) {
-      const dir = bases.map((b) => join(registry, b, name + '-' + version, 'src')).find((p) => existsSync(p));
-      if (!dir) continue;
-      for (const file of list(dir, true)) {
-        const rel = file.replaceAll('\\', '/');
-        if (!rel.endsWith('.rs') || /(^|\/)tests?\//.test(rel)) continue;
-        sources.push([name.replaceAll('-', '_'), join(dir, file), name + '@' + version + '/src/' + rel]);
-      }
-    }
   return sources.filter(([, path]) => statSync(path).isFile());
 }
-const funcs = ['function_definition', 'function_item', 'function_declaration', 'method_definition'];
+const funcs = ['function_definition'];
 function calls(body) {
   const items = [];
   for (const n of walk(body, funcs)) {
     if (n.type !== 'call_expression') continue;
-    let f = field(n, 'function');
-    if (f?.type === 'generic_function') f = field(f, 'function');
+    const f = field(n, 'function');
     let name = txt(f).replace(/\s+/g, '');
     if (
       !name ||
@@ -99,23 +70,17 @@ export async function scan(sources) {
   const result = Object.create(null);
   const parsers = new Map();
   for (const [pkg, file, rel] of sources) {
-    const lang = { '.js': 'javascript', '.rs': 'rust', '.c': 'c', '.cpp': 'cpp' }[extname(file)];
+    const lang = { '.c': 'c', '.cpp': 'cpp' }[extname(file)];
     if (!parsers.has(lang)) parsers.set(lang, await parser(lang));
     parsers.get(lang)(read(file), (root) => {
-      // serde_json exports free functions whose names also occur on its impls.
-      const skip = pkg === 'serde_json' ? [...funcs, 'impl_item', 'trait_item'] : funcs;
-      for (const n of walk(root, skip)) {
+      for (const n of walk(root, funcs)) {
         if (!funcs.includes(n.type)) continue;
         const body = field(n, 'body');
         if (!body) continue;
-        let name = txt(field(n, 'name'));
-        if (lang === 'c' || lang === 'cpp') {
-          let d = field(n, 'declarator');
-          while (field(d, 'declarator')) d = field(d, 'declarator');
-          name = txt(d);
-          if (!/^(llama|mtmd|ggml)_\w+$/.test(name)) continue;
-        }
-        if (!name) continue;
+        let d = field(n, 'declarator');
+        while (field(d, 'declarator')) d = field(d, 'declarator');
+        const name = txt(d);
+        if (!/^(llama|mtmd|ggml)_\w+$/.test(name)) continue;
         const table = (result[pkg] ??= Object.create(null));
         (table[name] ??= []).push([rel, line(n), end(n), calls(body)]);
       }

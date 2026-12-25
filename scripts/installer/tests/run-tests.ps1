@@ -10,7 +10,8 @@ $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $runName = 'Fyodor-package-tests-' + [Guid]::NewGuid().ToString('N')
 $sandbox = Join-Path $tempRoot $runName
 $utf8 = New-Object Text.UTF8Encoding($false)
-$release = (Get-Content -LiteralPath "$PSScriptRoot\..\..\..\frontend\package.json" -Raw | ConvertFrom-Json).version
+$project = Get-Content -LiteralPath "$PSScriptRoot\..\..\..\CMakeLists.txt" -Raw
+$release = [regex]::Match($project, '(?m)^project\(fyodor\s+VERSION\s+(\d+\.\d+\.\d+)\s').Groups[1].Value
 $manifest = [xml](Get-Content -LiteralPath "$PSScriptRoot\..\app.manifest" -Raw)
 if ($release -notmatch '^\d+\.\d+\.\d+$' -or $manifest.assembly.assemblyIdentity.version -ne "$release.0") {
     throw 'The Windows application manifest must match the desktop release.'
@@ -106,7 +107,7 @@ namespace FyodorSetup {
 if (Test-Path -LiteralPath $sandbox) { throw 'Test directory already exists' }
 $null = New-Item -Path $sandbox -ItemType Directory
 try {
-    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3') {
+    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4') {
         Write-Output "Testing Windows upgrade from $prior to $release"
         $scenarios = @('before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
             'old-root', 'no-fonts', 'no-themes', 'gateway')
@@ -115,6 +116,7 @@ try {
         foreach ($scenario in $scenarios) { New-EmbeddedFixture $scenario $prior }
     }
     New-EmbeddedFixture cuda-bundle 0.4.3
+    New-EmbeddedFixture cuda-bundle 0.4.4
 } finally {
     $item = Get-Item -LiteralPath $sandbox -Force
     if ($item.Name -ne $runName -or $item.FullName -ne $sandbox -or

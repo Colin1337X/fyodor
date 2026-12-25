@@ -82,7 +82,7 @@ Windows working directory. `NYA_CUDA_CUTLASS=0` disables the optional bridge.
 prefill implementation and actual `cutlass_matmul_calls` per workload. Small or
 unaligned jobs may still use native/cuBLAS fallback; inspect the call count.
 
-For Tauri packaging, set `NYA_CUDA_CUTLASS_LIBRARY` when running
+For optional browser backend staging, set `NYA_CUDA_CUTLASS_LIBRARY` when running
 `npm --prefix frontend run prepare:sidecar`. The script copies the DLL and the
 upstream license produced beside it by CMake. Omitting the override removes a
 previous generated CUTLASS copy. cuBLAS retains priority in packages that include

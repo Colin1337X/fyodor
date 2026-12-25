@@ -89,7 +89,7 @@ SHA-256 of downloaded files:
 - Frontend production build passes. Browser QA additionally operates the
   customization controls, checks effective font/corner/shadow/sidebar/accent
   properties, reload persistence, reset and safe syntax spans/text preservation.
-  Native Tauri packaging, platform-specific font/rendering behavior and a full
+  Desktop packaging, platform-specific font/rendering behavior and a full
   responsive/accessibility audit remain unverified.
 
 For browser QA, run the frontend on port 5178, then

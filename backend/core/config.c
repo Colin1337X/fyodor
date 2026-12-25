@@ -295,7 +295,7 @@ static int nya_config_apply(nya_config *config, const char *key, char *value)
     return -1;
 }
 
-/* Start from settings safe enough for a local Tauri child process. */
+/* Start from settings safe enough for a local API server. */
 void nya_config_defaults(nya_config *config)
 {
     if (config == NULL) {
@@ -560,9 +560,8 @@ int nya_config_validate(const nya_config *config, char *error, size_t error_capa
             return -1;
         }
         if (strncmp(origin, "http://", 7) != 0 &&
-            strncmp(origin, "https://", 8) != 0 &&
-            strcmp(origin, "tauri://localhost") != 0) {
-            nya_config_error(error, error_capacity, "allowed origins must use http, https, or tauri://localhost");
+            strncmp(origin, "https://", 8) != 0) {
+            nya_config_error(error, error_capacity, "allowed origins must use http or https");
             return -1;
         }
         /* Origins are serialized into HTTP headers. Never permit whitespace or

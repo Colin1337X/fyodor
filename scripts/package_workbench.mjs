@@ -15,7 +15,7 @@ const usage = `Usage: node scripts/package_workbench.mjs --root DIR --out DIR [-
 Assemble an unsigned Windows workbench.
   --root DIR      Run directory containing cuda23, split, parity and integration.json
   --out DIR       Destination for the workbench
-  --desktop EXE   Include the Tauri executable and desktop split libraries
+  --desktop EXE   Include the C GUI executable and desktop split libraries
   --no-companions     Omit the agent, Neutrino, and their companion launcher
   --server DIR    Server distribution (default .tools/llama-b10809-cuda)
   -h, --help      Show this help`;
@@ -130,7 +130,7 @@ async function packageWorkbench({ root, out, desktop, server, 'no-companions': n
   }
   stage(join(target, 'llama.cpp/llama-license.txt'), serverOut);
   if (desktop) {
-    stage(desktop, out, 'fyodor-desktop.exe');
+    stage(desktop, target, 'fyodor-gui.exe');
     stageSplit(join(split, 'llama'), join(out, 'llama'));
     stage(join(repo, 'scripts/Start-Fyodor-Split.cmd'), out);
   }

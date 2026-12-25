@@ -12,8 +12,9 @@ if (!['linux', 'macos', 'windows'].includes(platform) || !output || !/^(HEAD|[a-
 const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', ...args],
   { cwd: resolve(import.meta.dirname, '../..'), maxBuffer: 128 * 1024 * 1024 });
 const tree = git('rev-parse', '--verify', revision + '^{tree}').toString().trim();
-const { version } = JSON.parse(git('show', tree + ':frontend/package.json'));
-if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Unexpected release version');
+const version = git('show', tree + ':CMakeLists.txt').toString()
+  .match(/^project\(fyodor VERSION (\d+\.\d+\.\d+) /m)?.[1];
+if (!version) throw new Error('Unexpected release version');
 const nativeHeader = git('show', tree + ':backend/include/nya.h').toString();
 const engineVersion = ['MAJOR', 'MINOR', 'PATCH'].map(part =>
   nativeHeader.match(new RegExp('^#define NYA_VERSION_' + part + ' ([0-9]+)$', 'm'))?.[1]).join('.');
@@ -21,20 +22,16 @@ if (engineVersion !== version) throw new Error('Native engine version differs fr
 const files = [
   'CMakeLists.txt', 'LICENSE', 'backend/CMakeLists.txt', 'backend/cmake', 'backend/core',
   'backend/decode', 'backend/include', 'backend/training', 'backend/tui', 'backend/vendor',
-  'backend/tests/native_http.mjs', 'frontend/app-icon.svg', 'frontend/index.html',
-  'frontend/package.json', 'frontend/package-lock.json', 'frontend/public', 'frontend/scripts',
-  'frontend/src', 'frontend/vite.config.js', 'frontend/src-tauri/build.rs', 'frontend/src-tauri/src',
-  'frontend/src-tauri/icons', 'frontend/src-tauri/capabilities', 'frontend/src-tauri/Cargo.lock',
-  'frontend/src-tauri/Cargo.toml', 'frontend/src-tauri/tauri.conf.json', 'frontend/src-tauri/tauri.macos.conf.json',
+  'backend/tests/native_http.mjs', 'gui', 'scripts/function_atlas/snapshot.json.gz',
+  'frontend/public/theme-licenses.txt', 'frontend/public/font-licenses.txt',
   'scripts/neutrino_fyodor.mjs', 'scripts/fyodor_agent.mjs', 'scripts/fyodor_desktop_tools.mjs',
-  'scripts/fyodor_desktop_win32.cs', 'scripts/Fyodor-Companion.ps1', 'scripts/package_resources.mjs',
-  'scripts/function_atlas/template.html', 'scripts/function_atlas/atlas.js', 'scripts/function_atlas/snapshot.json.gz',
+  'scripts/fyodor_desktop_win32.cs', 'scripts/Fyodor-Companion.ps1',
   'scripts/release/smoke-backend.mjs', 'scripts/release/taffy-runtime.mjs',
   'integration/llama/build_taffy.mjs', 'integration/llama/taffy_cuda.mjs',
   'integration/llama/manifest.json', 'integration/llama/fyodor.patch',
 ];
 if (platform === 'windows') {
-  files.push('scripts/installer/compile.ps1', 'frontend/src-tauri/tauri.windows.conf.json', 'CUDA', 'optcpp');
+  files.push('scripts/installer/compile.ps1', 'CUDA', 'optcpp');
 } else {
   if (platform === 'linux') files.push('CUDA');
   files.push('scripts/source-install/install.sh', 'scripts/source-install/cpu.sh',

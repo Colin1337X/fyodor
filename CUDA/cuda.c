@@ -200,6 +200,26 @@ int nya_cuda_memory_snapshot(uint64_t *available, uint64_t *total)
 #endif
 #include "blas.inc"
 
+#ifdef _WIN32
+/* Setup places NVRTC beside the tools, one level below the desktop.
+   Resolve the installed copy independently of PATH and the working directory. */
+static void *nya_cuda_bundled_compiler(void)
+{
+    wchar_t path[32768];
+    DWORD length = GetModuleFileNameW(NULL, path, 32768);
+    if (!length || length >= 32768) return NULL;
+    wchar_t *leaf = wcsrchr(path, L'\\');
+    if (!leaf) return NULL;
+    ++leaf;
+    const wchar_t *relative = !_wcsicmp(leaf, L"fyodor-desktop.exe") ?
+        L"backend\\nvrtc64_130_0.dll" : L"nvrtc64_130_0.dll";
+    size_t count = wcslen(relative) + 1;
+    if ((size_t)(leaf - path) + count > 32768) return NULL;
+    memcpy(leaf, relative, count * sizeof(wchar_t));
+    return (void *)LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+#endif
+
 static void *nya_cuda_compiler(void)
 {
     const char *explicit_path = getenv("NYA_CUDA_NVRTC");
@@ -211,6 +231,8 @@ static void *nya_cuda_compiler(void)
         if (configured != NULL) return configured;
     }
 #ifdef _WIN32
+    void *bundled = nya_cuda_bundled_compiler();
+    if (bundled) return bundled;
     const char *toolkit = getenv("CUDA_PATH");
     if (toolkit != NULL) {
         const char *names[] = {"bin/x64/nvrtc64_130_0.dll", "bin/nvrtc64_130_0.dll", "bin/nvrtc64_120_0.dll"};

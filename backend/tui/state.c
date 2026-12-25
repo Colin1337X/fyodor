@@ -190,6 +190,7 @@ int tui_key(tui_state *s,uint32_t key)
     else if (key==TUI_LEFT || key=='h' || key==TUI_UP || key=='k') s->view=(s->view+2)%3;
     else if (key==' ') s->paused=!s->paused;
     else if (key=='r') return TUI_REFRESH;
+    else if (key=='z') {s->zoom=!s->zoom;s->view=2;}
     else if (key=='g' || key=='G') {s->chart=(s->chart+(key=='g'?1:5))%6;s->view=2;}
     else if (key=='t') {
         for(size_t i=0;i<fyodor_theme_count();++i) if(s->theme==fyodor_theme_at(i)) {
@@ -213,7 +214,7 @@ int tui_inspect(tui_state *s)
         s->model_bytes=0;
         snprintf(s->status,sizeof(s->status),"%s",message);return -1;
     }
-    s->model_valid=1;snprintf(s->status,sizeof(s->status),"Container inspected. No inference context or GPU allocation created.");return 0;
+    s->model_valid=1;snprintf(s->status,sizeof(s->status),"Container inspected. Metadata only.");return 0;
 }
 static size_t fields(char *line,char **parts,size_t limit)
 {
@@ -303,7 +304,7 @@ int tui_metrics(tui_state *s)
         s->history[s->samples++]=sample;
     }
     int failed=ferror(f);fclose(f);
-    snprintf(s->status,sizeof(s->status),failed?"Metrics read failed":s->malformed?"Metrics updated; malformed rows skipped (see training panel)":"Metrics refreshed from completed CSV rows. Space freezes this view.");
+    snprintf(s->status,sizeof(s->status),failed?"Metrics read failed":s->malformed?"Metrics updated. Malformed rows skipped.":"Metrics updated. Space pauses updates.");
     return failed?-1:0;
 }
 

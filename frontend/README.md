@@ -1,37 +1,21 @@
-# Fyodor desktop
+# Fyodor browser client
 
-The frontend is pure vanilla HTML, CSS, and JavaScript. Tauri 2 only supplies the cross-platform window, native file picker, installers, and C sidecar supervision. Inference requests travel directly from the webview to the authenticated loopback HTTP API.
-
-## Function atlas
-
-Open **Settings → Advanced options → Function atlas** or search for **Function atlas** in the quick switcher. Closing the graph takes you back to the same workspace and preserves unsaved settings. The app loads the bundled graph on demand, even when no model or source checkout is available.
-
-The [checkout watcher](../scripts/function_atlas/README.md) updates an open graph when source files change. A desktop build outside the repository can follow a checkout using the absolute path in `FYODOR_ATLAS_ROOT`. The Vite development server provides updates only to a local, same-origin browser tab.
+This standalone web client uses HTML, CSS and JavaScript. The [native C desktop](../gui/README.md) has its own build and UI. The browser client retains the broader browser workflows and their existing local storage. Native process management and OS file pickers are unavailable in the browser.
 
 ## Development
 
+Start `fyodor-backend` separately and set `VITE_FYODOR_URL` and `VITE_FYODOR_TOKEN` in the environment of a local development server. Keep this server private. The token is available to the browser. For resource operations, set `FYODOR_STORE_PATH` before starting the backend.
+
+Run the following from `frontend`.
+
 ```sh
-cmake -S .. -B ../build-cpu -DCMAKE_BUILD_TYPE=Release
-cmake --build ../build-cpu --config Release --parallel
-npm install
-npm run desktop:dev
+npm ci
+npm run dev
 ```
 
-`prepare:sidecar` selects `build-cuda`, then `build-vulkan`, then `build-cpu`, and copies the backend and trainer into Tauri resources. Set `FYODOR_BACKEND_BIN` and `FYODOR_TRAIN_BIN` to use explicit executables. CUDA packaging includes the matching NVRTC/builtins DLLs and their license when available; CPU packaging has no CUDA dependency.
+Use `npm run build` for a browser build. The optional `prepare:sidecar` script stages backend tools in `build-browser/backend` for separate testing. Use `FYODOR_BACKEND_BIN` and `FYODOR_TRAIN_BIN` to override the build locations.
 
-Use `npm run dev` for browser-only UI work. Set `VITE_FYODOR_URL` and `VITE_FYODOR_TOKEN` to connect it to an already running backend.
-
-Set `NYA_CUDA_CUTLASS_LIBRARY` to a standalone `fyodor-cutlass.dll` to bundle it
-and its adjacent `CUTLASS-LICENSE.txt`. Omitting this setting removes previous
-generated CUTLASS copies. cuBLAS retains priority; CUTLASS is used when cuBLAS is
-unavailable. `NYA_CUDA_CUTLASS=0` disables it; `=1` forces it for comparison. See
-the [removable adapter documentation](../CUDA/cutlass/README.md).
-
-## Installers
-
-On Windows, `npm run desktop:build` builds the desktop executable with Tauri bundling disabled. The [custom Windows installer](../scripts/installer/README.md) packages the complete portable distribution for one user. It includes the desktop, terminal, CLI and trainer. Build on each target platform with its matching C executable. macOS and Linux use the native Tauri bundle formats for those platforms.
-
-On Windows, the backend and trainer are supervised child processes with `CREATE_NO_WINDOW`; they do not open separate console windows. Launch the desktop with `--verbose` or `FYODOR_VERBOSE=1` to capture detailed backend diagnostics in the Logs view. The child readiness line and authentication token are consumed internally. Closing the desktop requests a safe training stop, waits for checkpoint/model saving, then shuts down the inference sidecar. A failed training save keeps the window open with the error log.
+Open **Settings → Advanced options → Function atlas** in the browser. See the [checkout watcher](../scripts/function_atlas/README.md) for live updates.
 
 ## Workspace
 
@@ -42,21 +26,7 @@ the active model. Its raw tokenizer tool shows actual counts/IDs and downloads
 complete validated results. See [model inspection](docs/MODEL_INSPECTION.md) for
 bounds, observation lifetime and remaining registry contracts.
 
-Chat preserves conversation history and supports bounded JSON import/export. Playground exposes sampling and speculative-decoding settings. Training uses the bundled trainer and local files. Native C supports random-init pretraining, CPT, SFT and DPO with full weights or LoRA where applicable. The native trainer accepts Unicode paths for datasets, base models, checkpoints, resume files and output models on Windows, including Korean and emoji filenames.
-
-“Sequences per update” controls gradient accumulation (1–1024, default
-1). Graph memory holds one sequence, or a chosen/rejected DPO pair, while
-gradients accumulate before one optimizer update. Unequal sequences are weighted
-by supervised token count; DPO averages pairs. Resume requires the same setting.
-The loss trace reports the group objective, and live throughput includes all
-processed input tokens. **Stop & save** finishes the current complete optimizer
-update, writes the optional checkpoint and output GGUF, and exits. The UI shows
-SAVING / STOPPING and disables repeat requests while the child remains alive.
-Closing the window waits for the same save; a failed save leaves the app open.
-Supply a new checkpoint path to preserve optimizer state for exact resume.
-Without it, stopping still exports the model but cannot preserve AdamW moments.
-Large merged exports may take time; there is no automatic timeout that kills
-the trainer. OS force termination and power loss are not graceful stops.
+Chat preserves conversation history and supports bounded JSON import/export. Playground exposes sampling and speculative-decoding settings. For training, use [the native CLI](../backend/training/README.md).
 
 ### Use a local llama.cpp server
 
@@ -178,59 +148,9 @@ the sampling controls. Jobs in the footer opens current generation,
 benchmark and training activity. Ctrl/Cmd+K also finds Jobs, Memory inspector
 and Choose a local model. Stop & save remains in Training.
 
-### Train with Native Fyodor
+### Training and benchmarks
 
-Open **Create → Training**. **Check devices** asks the bundled native
-`fyodor-train --capabilities` which devices are available. Choose CPU or CUDA.
-The CPU threads setting accepts 0 for automatic selection or 1–64 for an
-explicit limit. You can change the thread count on resume.
-See the [execution and correctness report](../backend/benchmarks/TRAINING_EXECUTION_20260925.md).
-
-For a new model, select **Pretrain** and choose a UTF-8 text file. For continued
-pretraining (CPT), supervised fine-tuning (SFT) and preference tuning (DPO),
-choose a base GGUF. Use rank 0 for full training or a positive rank for LoRA.
-SFT accepts tab-separated prompts and responses. DPO takes a prompt, chosen
-response and rejected response on each tab-separated line.
-
-For a frozen quantized base, select **Base weights → QLoRA**. This selects CUDA
-and trains a separate GGUF adapter for use with the original model. QLoRA needs
-a GPU with compute capability 8.0 or later and cuBLAS. **Check devices** queries
-the native trainer. Older trainers report only CPU and CUDA availability, so
-the desktop uses their CUDA status when the QLoRA flag is absent. Rank must
-be 1–256. The initial settings use rank 4, context 96 and learning rate 0.00003.
-The frozen GPU cache starts at 7,168 MiB within a 12,288 MiB total GPU budget.
-Set the cache to at least 1 MiB and below the total budget to leave room
-for activations and optimizer updates. The frozen CPU budget starts
-at 12,288 MiB and the training memory budget at 4,096 MiB.
-**Activations → Auto** leaves the choice to the trainer. It recomputes Gemma 4
-activations to save VRAM and keeps LLaMA activations for backward. Choose
-**Keep for backward** to disable recomputation or **Recompute** for Gemma 4.
-Changing the base weight mode
-clears save and resume paths to keep adapters and full models separate.
-
-Choose a new `.gguf` output path and, optionally, new paths for a native
-`.ckpt` checkpoint and metrics CSV. To resume, select the previous native
-checkpoint and use the same model, data, objective, optimizer settings and
-accumulation. The trainer validates checkpoint contents. Older framework
-checkpoints cannot be converted by changing the extension. When opening a
-workspace saved with another trainer, the desktop restores its native draft
-if available. Otherwise it retains shared inputs and clears the old run paths.
-**Stop & save** uses the trainer's control pipe. The status panel shows
-progress and exit status.
-
-An optional validation dataset enables held-out loss before training, at the
-selected optimizer-update interval and at the end. The record limit selects a
-fixed prefix (0 means all); data uses the current mode's format. Validation loss
-shows its own step and record count separately from training loss. Evaluation
-can be changed on resume and never updates weights or optimizer state. Stop
-interrupts a validation pass between records and discards its partial result.
-See [evaluation behavior and evidence](../backend/benchmarks/TRAINING_EVALUATION_20260925.md).
-
-Training shows actual trainer log lines and a loss trace from reported
-`step=... loss=...` values. Status polling updates telemetry without replacing
-the configuration form. Launching training requires the desktop app. Logs have
-source filtering, copy/clear and pause/resume automatic scrolling. The bounded
-log text updates without replacing the toolbar.
+Use `fyodor train --capabilities` to check supported devices. The browser can display training settings and metrics. Start the trainer from the [command line](../backend/training/README.md).
 
 Benchmarks imports `fyodor-bench` schema-1 JSON and runs a short greedy
 diagnostic on a loaded model. It supports repeat trials, cancel, comparison
@@ -259,10 +179,7 @@ expects enough continuation tokens to cancel the second request. Set
 
 Set `FYODOR_QA_PARITY` to the full audit JSON to add a responsive import
 check, loopback model selection and streaming against a temporary HTTP
-fixture, and training controls against a simulated Tauri command bridge.
-The bridge exercises UI state and command payloads without launching a
-trainer. Set `FYODOR_TEST_TRAINER` to the native trainer executable to include
-process integration checks in the Rust supervisor tests.
+fixture, and training controls against a simulated host. This check exercises UI state and command payloads without launching a trainer.
 
 With `FYODOR_QA_PARITY` set, you can also set `FYODOR_QA_LLAMA` to an
 existing local server URL such as `http://127.0.0.1:8080/v1`. This adds

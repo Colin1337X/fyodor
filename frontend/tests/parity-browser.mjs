@@ -1,5 +1,5 @@
 // Optional desktop controls smoke test. The existing harness supplies a private
-// browser profile. The local HTTP fixture and simulated Tauri commands exercise
+// browser profile. The local HTTP fixture and simulated host commands exercise
 // the UI without starting GPU inference, training or paid API requests.
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -154,17 +154,16 @@ export async function parityBrowser({evaluate,reload,call,sessionId,output,file}
   await capture('four-model-timings',1280);
   await evaluate('document.querySelector("#workspace").scrollTop=0');
 
-  // Only the disposable browser uses this command fixture. Native lifecycle
-  // tests exercise the actual Rust supervisor and trainer separately.
+  // A disposable browser supplies the command fixture.
   await evaluate(`(()=>{
     window.qa={running:false,cuda:true};
-    window.__TAURI_INTERNALS__={invoke:async (cmd,payload)=>{
+    window.fyodorTestHost={invoke:async (cmd,payload)=>{
       if(cmd==='training_capabilities')return {cpu:true,cuda:qa.cuda,...('qlora' in qa?{qlora:qa.qlora}:{})};
       if(cmd==='start_training'){qa.running=true;qa.args=payload.args;return;}
       if(cmd==='training_status')return {running:qa.running,stopping:false,exitCode:qa.stopped?0:null};
       if(cmd==='stop_training'){qa.running=false;qa.stopped=true;return;}
       if(cmd==='runtime_logs')return [];
-      if(cmd==='plugin:dialog|open')return 'E:/test-workspace';
+      if(cmd==='open')return 'E:/test-workspace';
       if(cmd==='launch_companion'){qa.companion=payload;return;}
       throw Error('Unexpected fixture command');
     }};

@@ -13,7 +13,7 @@ Current pass: [partitioned CUDA decode attention and validation](benchmarks/STAG
 The performance goal remains open; current measurements do not establish a win
 over llama.cpp under equivalent workloads.
 
-Fyodor's backend is an independent C model engine with an authenticated HTTP server. The desktop frontend talks directly to this process; Tauri only needs to launch it, read its readiness line, and manage its lifetime. The engine library can also be used without opening a socket.
+Fyodor's backend is an independent C model engine with an authenticated HTTP server. The [C desktop](../gui/README.md) links the engine and workspace store directly. The optional browser client connects to an independently started HTTP server.
 
 The default build uses C17, libc, and native operating-system APIs. C23 is selectable. Vulkan is an independent **C** provider. CUDA implementation lives entirely in the repository's **`/CUDA` directory**, with a C host adapter and CUDA device kernels compiled through NVRTC at runtime. CPU/Vulkan builds need no CUDA SDK, `nvcc`, C++ compiler, or CUDA directory. Even `NYA_ENABLE_CUDA=ON` falls back to a CPU/Vulkan build when `/CUDA` or its required headers are absent.
 
@@ -374,7 +374,7 @@ server:
   allowed_origins: "http://localhost:5173"
 ```
 
-The final origin above is supplied by the repository's config file; compiled defaults have no additional configured origins. Built-in origins are `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`, and HTTP development origins at `localhost` with an optional numeric port. Non-browser requests without `Origin` still require authentication.
+The final origin above is supplied by the repository's config file; compiled defaults have no additional configured origins. Built-in development origins allow HTTP at `localhost` with an optional numeric port. Non-browser requests without `Origin` still require authentication.
 
 | Setting | Range / meaning |
 |---|---|
@@ -482,7 +482,7 @@ Use `fyodor doctor` or `GET /api/v1/capabilities` to check availability. The `ta
 
 Run `fyodor chat --model MODEL.gguf --engine taffy` for local chat. To use the HTTP API, send `"compute":"taffy"` to `POST /api/v1/models/plan` and use `"engine":"taffy"` when generating with a CPU-loaded model. Requests using the earlier `llama-fyodor` name still work. Check `taffy_controls` for sampler support and `taffy_options` for the extended library interface. Plans and metrics report the actual engine and explain any fallback. The matching `llama_fyodor`, `llama_fyodor_split` and `llama_fyodor_error` capability fields remain available to older clients.
 
-Taffy uses the CPU by default. In the desktop app, open **Models** and check **Use CUDA with Taffy on next launch**. Restart Fyodor when ready. The choice is saved as a single boolean in `taffy-split.json` in the app data directory. If CUDA becomes unavailable, Fyodor uses the CPU and you can uncheck the preference. An explicit `FYODOR_SPLIT` always takes priority, including `0` for CPU.
+Taffy uses the CPU by default. In the desktop app, open **Inference** and choose **Enable CUDA** under **Taffy on next launch**. Restart Fyodor to apply the change. The choice is saved per workspace in the desktop preferences. If CUDA becomes unavailable, uncheck the preference and restart. An explicit `FYODOR_SPLIT` always takes priority, including `0` for CPU.
 
 For a supported dense GGUF, use `--device cuda` for terminal chat. This keeps feed-forward projections on the host and moves attention to the GPU unless a split is already configured. For server or desktop use, set `FYODOR_SPLIT=host-ffn` before launch for that placement, or set it to a positive number of final transformer layers to offload. An explicitly requested split fails visibly if CUDA is unavailable. Use `--device cpu` to override the environment for a single chat. The split requires the default CPU page setting and a CUDA-enabled Fyodor build.
 

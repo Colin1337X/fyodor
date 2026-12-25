@@ -12,6 +12,7 @@ import {modelInspectorBrowser} from './model-inspector-browser.mjs';
 import {agentBrowser} from './agent-browser.mjs';
 import {workflowBrowser} from './workflow-browser.mjs';
 import {writingGenerationBrowser} from './writing-generation-browser.mjs';
+import {writingFoldersBrowser} from './writing-folders-browser.mjs';
 // Use an installed Chromium browser without touching its normal profile. Keep
 // FYODOR_EDGE as the explicit binary override for existing CI/developer setups.
 let browserPath;
@@ -392,6 +393,7 @@ try {
     await waitFor('document.querySelector("[role=status]")?.textContent.includes("Saved version loaded")');
     assert.equal(await evaluate('document.querySelector("#resource-content").value'),'Independent edit.');
     assert.equal(await evaluate('document.querySelector(".resource-editor .fine-print").textContent'),'Revision 2');
+    const folders=await writingFoldersBrowser({evaluate,waitFor,call,sessionId,output,rootUri:project_uri});
     await writeFile(process.env.FYODOR_RESOURCE_QA,JSON.stringify({uri,principal,receipt_id,writing_uri,writing_receipt,project_uri,lore_uri,world_uri,imported_uri}));
     await evaluate('document.querySelector("[data-view=datasets]").click()');
     await waitFor('!!document.querySelector("[data-dataset=new]:not(:disabled)")');
@@ -560,7 +562,7 @@ try {
     await modelInspectorBrowser({evaluate,waitFor,call,sessionId,output,profile});
     const agents=await agentBrowser({evaluate,waitFor,reload,call,sessionId,output});
     const workflows=await workflowBrowser({evaluate,waitFor,reload,call,sessionId,output,agentUri:agents.agent_uri});
-    await writeFile(process.env.FYODOR_RESOURCE_QA,JSON.stringify({uri,principal,receipt_id,writing_uri,writing_receipt,project_uri,lore_uri,world_uri,imported_uri,dataset_uri,derived_uri,corpus_uri,chat_dataset_uri,context_dataset_uri,...evaluations,...evaluationDatasets,...switcher,...agents,...workflows}));
+    await writeFile(process.env.FYODOR_RESOURCE_QA,JSON.stringify({uri,principal,receipt_id,writing_uri,writing_receipt,project_uri,lore_uri,world_uri,imported_uri,dataset_uri,derived_uri,corpus_uri,chat_dataset_uri,context_dataset_uri,...evaluations,...evaluationDatasets,...switcher,...agents,...workflows,...folders}));
 
 
 

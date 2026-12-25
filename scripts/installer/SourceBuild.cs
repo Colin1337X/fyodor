@@ -100,8 +100,8 @@ namespace FyodorSetup
                             Require(input.ReadByte() == -1, "Invalid build source length.");
                         }
                     }
-                    Require(seen.Contains("scripts/installer/compile.ps1") && seen.Contains("frontend/package.json")
-                        && File.Exists(Path.Combine(root, Script)) && File.Exists(Path.Combine(root, @"frontend\package.json")),
+                    Require(seen.Contains("scripts/installer/compile.ps1") && seen.Contains("CMakeLists.txt")
+                        && File.Exists(Path.Combine(root, Script)) && File.Exists(Path.Combine(root, "CMakeLists.txt")),
                         "The source archive is incomplete.");
                 }
             }
@@ -192,7 +192,7 @@ namespace FyodorSetup
             }
             finally
             {
-                // Cargo and npm can exceed MAX_PATH. Remove only this fresh
+                // Nested builds can exceed MAX_PATH. Remove only this fresh
                 // directory, without traversing junctions or symbolic links.
                 if (!RemoveTree(@"\\?\" + root))
                     Report(progress, 85, "Some temporary build files remain in " + root);

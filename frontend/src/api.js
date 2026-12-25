@@ -2,7 +2,7 @@ import { getBackendConnection } from "./platform.js";
 import {readCompletionStream} from './stream.js';
 import {endpointBase, LLAMA} from './providers.js';
 
-// Local calls use the launcher's in-memory token. Tauri never proxies inference.
+// Browser development sessions connect to the configured local backend.
 async function request(path, {onUpdate, rawResponse, ...options} = {}) {
   const connection = await getBackendConnection();
   const headers = new Headers(options.headers);

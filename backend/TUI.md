@@ -5,7 +5,14 @@ The native `fyodor-tui` executable provides resource browsing, local chat and a
 [shared CLI dispatcher](RESOURCE_CLIENT.md) and store directly. It runs in C
 and keeps your commands and active search in memory for the session.
 
+Run `fyodor` and choose **TUI**, or go straight to `fyodor tui`. Both open
+the same store as the native desktop in the `workspace` namespace. Override
+the path with `FYODOR_STORE_PATH` or `--store PATH`. An explicit `--store`
+takes priority. Use `--namespace NAME` to switch namespaces independently.
+
 ```powershell
+fyodor tui
+fyodor tui --kind note --filter draft --preview on
 fyodor-tui --help
 fyodor-tui --store C:\work\workspace.db --namespace workspace --theme fyodor-dark
 fyodor-tui --store C:\work\workspace.db --namespace workspace --filter draft
@@ -13,7 +20,7 @@ fyodor-tui chat --model E:\models\model.gguf --tokens 128 --engine taffy --devic
 fyodor-tui --monitor --metrics training.csv
 ```
 
-The store's parent directory must exist. The resource workspace has trusted
+For a custom path, the store's parent directory must exist. The resource workspace has trusted
 local administrator access. Choosing a namespace does not authenticate a
 principal. Scoped `context` commands check the supplied principal's grants.
 
@@ -82,11 +89,14 @@ graphs, snapshots and archived metrics.
 
 ## Find and read a resource
 
-The list shows each title, type and revision. At 95 columns by 14 rows or
-larger, moving the highlight opens a live preview alongside the list. Smaller
-screens keep the full list and open the reader with Enter. The minimum size is
-45 by 8. The reader wraps long lines, including JSON, and shows the current row
-and revision timestamp in UTC.
+The list shows titles, types and revisions, with UTC update times when space
+permits. At 95 columns by 14 rows or larger, moving the highlight opens a live
+preview alongside the list. Press `v` to toggle the preview. Use
+`--preview on` to stack it below narrower lists, `--preview off` to start
+with content hidden or `--preview auto` for the default side-by-side behavior.
+Below 14 rows the browser always uses the full list. The minimum size is
+45 by 8. Enter opens the reader at any supported size. The reader wraps prose
+at word boundaries where possible and keeps the last screen full at End.
 
 | Key | Action |
 |---|---|
@@ -94,17 +104,21 @@ and revision timestamp in UTC.
 | Page Up, Page Down, Home, End | Move by screen or jump to the first or last row |
 | `n`, `p`, `r` | Next page, previous page or reload from page one |
 | `/` | Edit the search string, then Enter to apply it or Esc to cancel |
+| `f` | Filter by the selected resource kind or remove the kind filter |
+| `v` | Show or hide the preview in the list |
 | Enter or Right | Read the latest stored content |
 | `h` | Show the 20 newest revisions |
 | `[`, `]` | Step through older or newer revisions without modifying them |
 | `m` | Switch between content and metadata with provenance |
 | `e` | Prepare the selected revision's package export in the command line |
 | `a` | Prepare a new note. Type a title and optional body, then Enter to create it |
-| `b`, Left or Esc | Return to the list. Esc from the list clears the search |
+| `b`, Left or Esc | Return to the list. Esc from the list clears both filters |
 | `:` | Open the native command line |
 | `?`, `t`, `q` | Show keys, cycle themes or quit |
 
-Search matches title, type or canonical URI across the entire namespace. It
+Search matches title, type or canonical URI across the entire namespace.
+Combine `--kind KIND` with `--filter TEXT` for an exact type and a text match.
+Use `fyodor resource kinds` to list valid names. Text search
 ignores ASCII case and compares other UTF-8 bytes exactly. Search runs on
 submission. It walks pages of summaries and stops when it knows whether a next
 page exists. A sparse match can require scanning the whole namespace. Each
@@ -148,12 +162,14 @@ fyodor-tui --store C:\work\workspace.db --namespace workspace --snapshot --size 
 `--snapshot` uses the interactive layout without ANSI sequences and exits
 after one frame. It defaults to 108 columns by 24 rows. Sizes may range from
 1 by 1 to 300 by 100. The last column is reserved to prevent automatic wrapping.
-Snapshots at wide sizes include the selected resource's contents.
+Snapshots at wide sizes include the selected resource's contents by default.
+Add `--preview off` for a list-only snapshot.
 
 `--plain`, redirected streams, `TERM=dumb` and unsupported console modes select
 line input. Enter `help` to see the commands. Use `list`, `next`, `prev` or
-`back` to print pages. Use `filter TEXT` or `/TEXT` to search and `clear` to
-reset the search. Address a row with `open N [REVISION]`, `meta N [REVISION]`
+`back` to print pages. Use `filter TEXT` or `/TEXT` to search. Use `kind KIND`
+to restrict by type, `kind all` to remove the type restriction or `clear` to
+reset both filters. Address a row with `open N [REVISION]`, `meta N [REVISION]`
 or `history N`. Prefix native commands with `:`. EOF or `quit` exits.
 
 The resource interface escapes controls and non-ASCII bytes as printable

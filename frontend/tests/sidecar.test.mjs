@@ -29,7 +29,7 @@ test('an incomplete CUDA bundle is rejected and CPU restaging retires only known
     const win=process.platform==='win32';
     const library=win?'taffy.dll':'libtaffy.so';
     const gpu=win?['taffy-cuda.dll','cublas64_13.dll','cublasLt64_13.dll','cudart64_13.dll']:['libtaffy-cuda.so'];
-    const dest=resolve(root,'frontend/src-tauri/resources/backend/taffy');
+    const dest=resolve(root,'build-browser/backend/taffy');
     const dir=resolve(root,'taffy');
     await mkdir(dir);
     const env={...process.env,FYODOR_BACKEND_BIN:resolve(root,'backend'),FYODOR_TRAIN_BIN:resolve(root,'trainer'),
@@ -59,7 +59,7 @@ test('native trainer packages alone and removes previously generated adapters',a
   const root=await mkdtemp(resolve(tmpdir(),'fyodor-native-sidecar-'));
   try {
     const script=resolve(root,'frontend/scripts/prepare-sidecar.mjs');
-    const destination=resolve(root,'frontend/src-tauri/resources/backend');
+    const destination=resolve(root,'build-browser/backend');
     const extension=process.platform==='win32'?'.exe':'';
     await prepareScripts(root,script);
     const backend=resolve(root,'backend'+extension),trainer=resolve(root,'trainer'+extension);
@@ -136,7 +136,7 @@ test('CUTLASS packaging requires its license and removes stale artifacts', {skip
     assert.notEqual(result.status,0);assert.match(result.stderr,/missing CUTLASS-LICENSE/);
     await writeFile(license,'license fixture');
     result=run({NYA_CUDA_CUTLASS_LIBRARY:library});assert.equal(result.status,0,result.stderr);
-    const destination=resolve(root,'frontend/src-tauri/resources/backend');
+    const destination=resolve(root,'build-browser/backend');
     for(const name of companions)assert.equal(await readFile(resolve(destination,'companions',name),'utf8'),name);
     assert.equal(await readFile(resolve(destination,'fyodor-cutlass.dll'),'utf8'),'DLL fixture');
     assert.equal(await readFile(resolve(destination,'CUTLASS-LICENSE.txt'),'utf8'),'license fixture');

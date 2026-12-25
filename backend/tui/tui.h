@@ -24,7 +24,7 @@ typedef struct tui_state {
     int draft_overflow;
     nya_format_info model;
     uint64_t model_bytes;
-    int model_valid, view, help, editing, paused, quit, overflow, chart;
+    int model_valid, view, help, editing, paused, quit, overflow, chart, zoom;
     size_t command_length, samples, malformed;
     tui_sample history[TUI_HISTORY];
     unsigned compiled;

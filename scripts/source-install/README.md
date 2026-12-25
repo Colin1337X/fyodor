@@ -8,15 +8,15 @@ Every installation includes the native CPU backend and Taffy, Fyodor's patched l
 
 Both systems need Bash 3.2 or later, `awk`, `base64`, `mktemp`, `tar` with gzip, CMake 3.25 or later, C17 and C++17 compilers, Git, Node.js 22.12 or later and Make or Ninja. The temporary directory must permit running compiled programs. Set `CC` to select a compiler and `TMPDIR` to select a writable build location.
 
-For the **desktop**, install native builds of npm and a current stable Rust toolchain with Cargo. Allow network access for npm and Cargo to fetch locked dependencies. The tools-only build skips npm and Cargo. Both builds fetch a pinned llama.cpp archive for Taffy and check its SHA-256 before applying Fyodor's patch. Set `FYODOR_TAFFY_ARCHIVE` to use a [local copy](../../integration/llama/README.md). The optional agent and Neutrino companions still need Node.js at runtime.
+For the **desktop**, install `pkg-config` and GTK 4.6 or later with development headers. The CMake build links the C interface directly to Fyodor's native libraries. A `--tools-only` build disables the GUI and skips the GTK checks. Both builds fetch a pinned llama.cpp archive for Taffy and check its SHA-256 before applying Fyodor's patch. Set `FYODOR_TAFFY_ARCHIVE` to use a [local copy](../../integration/llama/README.md). The optional agent and Neutrino companions still need Node.js at runtime.
 
 ### Linux
 
-Linux supports x86_64 and aarch64. The installer uses `sha256sum`. The desktop needs `readelf`, `pkg-config`, GTK 3.24 and WebKitGTK 4.1 version 2.40 or newer, including development headers. On Debian or Ubuntu, install the following packages, skipping the second command for a tools-only build.
+Linux supports x86_64 and aarch64. The installer uses `sha256sum` and checks the architecture of desktop executables with `readelf`. On Debian or Ubuntu, install the following packages, skipping the second command for a tools-only build.
 
 ```sh
 sudo apt install build-essential cmake git curl
-sudo apt install binutils pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+sudo apt install binutils pkg-config libgtk-4-dev
 ```
 
 For **CUDA**, install the NVIDIA driver and a CUDA 12 or 13 development toolkit that supports your GPU. The split engine needs a single NVIDIA GPU and an unset `CUDA_VISIBLE_DEVICES` for its live VRAM check. Setup compares the GPU reported by `nvidia-smi` with the architectures supported by `nvcc`. The toolkit needs the CUDA and NVRTC headers, cuBLAS and the CUDA runtime. If necessary, set `CUDA_PATH` to the toolkit directory containing `bin/nvcc` and `include`. Keep the toolkit and runtime libraries installed after setup.
@@ -25,7 +25,7 @@ The default `--gpu auto` selects a CPU build when the probe finds no compatible 
 
 ### macOS
 
-Intel and Apple silicon Macs need Xcode Command Line Tools (`xcode-select --install`), CMake and `shasum`. Run a native terminal on Apple silicon with Rosetta disabled. The desktop requires macOS 14 or later. The installer uses local ad-hoc signatures for the tools and app. It does not request a signing identity or notarization.
+Intel and Apple silicon Macs need Xcode Command Line Tools (`xcode-select --install`), CMake and `shasum`. Run a native terminal on Apple silicon with Rosetta disabled. The desktop requires macOS 14 or later. Use `brew install pkgconf gtk4` and keep GTK installed to run Fyodor. The installer signs the tools and app locally with an ad-hoc signature.
 
 ## Check and install
 
@@ -34,14 +34,14 @@ In Terminal, open the download directory and run the block for your system. Comp
 **Linux**
 
 ```sh
-installer=./Fyodor-0.4.4-linux-source-installer.sh
+installer=./Fyodor-0.5.0-linux-source-installer.sh
 sha256sum "$installer"
 ```
 
 **macOS**
 
 ```sh
-shasum -a 256 Fyodor-0.4.4-macos-source-installer.zip
+shasum -a 256 Fyodor-0.5.0-macos-source-installer.zip
 ```
 
 Extract the ZIP in Finder, open Terminal in the folder containing `Install Fyodor.command`, and set the installer path.
@@ -76,12 +76,12 @@ bash "$installer" --tools-only
 
 | System | Default installation folder | Desktop launcher inside that folder |
 | --- | --- | --- |
-| Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/fyodor-local` | `bin/fyodor-desktop` |
+| Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/fyodor-local` | `bin/fyodor-gui` |
 | macOS | `$HOME/Applications/Fyodor Local` | `Fyodor.app` |
 
 The tools-only default adds `-tools` to the folder name. An explicit `--prefix` always selects the exact folder. The default Linux desktop install also adds an applications menu link if its name is available. The installer prints the full launch paths and leaves your shell profile alone.
 
-From the installation folder, run `./bin/fyodor doctor`, `./bin/fyodor tui` or `./bin/fyodor train --capabilities`. The `bin` folder also includes `fyodor-backend`, `fyodor-train`, `fyodor-bench` and `fyodor-plan`.
+From the installation folder, run `./bin/fyodor` in a terminal to choose an interface. You can also launch one directly with `./bin/fyodor cli`, `./bin/fyodor tui` or `./bin/fyodor gui`. To use `fyodor` from anywhere in the current shell, run `export PATH="$PWD/bin:$PATH"` from the installation folder. Run `fyodor doctor` to check available tools and `fyodor train --capabilities` to check training support.
 
 ## How CPU selection works
 

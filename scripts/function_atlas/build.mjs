@@ -14,7 +14,6 @@ const labels = {
   '.h': 'C',
   '.inc': 'C',
   '.cu': 'CUDA',
-  '.rs': 'Rust',
   '.ps1': 'PowerShell',
   '.cmake': 'CMake',
   '.txt': 'CMake',
@@ -47,51 +46,21 @@ const routeNames = {
 };
 function match(catalog, pkg, name) {
   const symbol = name.split('::').at(-1).split('.').at(-1);
-  if (!symbol || /Url(\.|::)/.test(name)) return;
-  if (['tauri', 'tauri_plugin_dialog', 'serde_json'].includes(pkg) && name.slice(1).includes('.')) return;
-  const key = pkg === '@tauri-apps/api/core' ? '@tauri-apps/api' : pkg;
-  const entries = catalog[key]?.[symbol];
-  if (!Array.isArray(entries)) return;
-  const candidates = entries.filter(([file, start]) => {
-    if (pkg === 'tauri' && symbol === 'spawn_blocking')
-      return file.endsWith('async_runtime.rs') && start > 200;
-    if (pkg === 'tauri_plugin_dialog' && symbol === 'init') {
-      const module = /^(desktop|mobile)::/.exec(name)?.[1] || 'lib';
-      return file.endsWith('/' + module + '.rs');
-    }
-    if (
-      pkg === 'serde_json' &&
-      /^(to_string|to_value|to_writer|to_vec|from_value|from_str|from_slice|from_reader)$/.test(symbol)
-    )
-      return /\/(ser|de|value\/mod)\.rs$/.test(file);
-    return true;
-  });
-  if (candidates.length === 1) return candidates[0];
+  const entries = catalog[pkg]?.[symbol];
+  if (Array.isArray(entries) && entries.length === 1) return entries[0];
 }
-function library(name, pkg, src) {
+function library(name, pkg) {
   if (name.startsWith('llama_')) return 'llama.cpp';
   if (name.startsWith('ggml_')) return 'GGML';
   if (name.startsWith('mtmd_')) return 'MTMD';
-  if (name.startsWith('std::')) return src.endsWith('.rs') ? 'Rust std' : 'C++ standard library';
+  if (name.startsWith('std::')) return 'C++ standard library';
   if (
     /^(memcmp|free|malloc|calloc|realloc|memcpy|memset|strlen|strncpy|strcmp|strstr|memmove|printf|snprintf|fopen|fclose|fread|fwrite|abort|assert|strcpy|qsort)$/.test(
       name,
     )
   )
     return 'C standard library';
-  if (name === 'invoke' && pkg === '@tauri-apps/plugin-dialog') return '@tauri-apps/api/core';
-  if (
-    [
-      'setTimeout',
-      'console.warn',
-      'Object.entries',
-      'Array.isArray',
-      'Object.create',
-      'Promise.resolve',
-    ].includes(name)
-  )
-    return 'ECMAScript';
-  if (name.includes('->') || name.startsWith('.') || name.includes('.__TAURI')) return pkg + ' · dispatch';
+  if (name.includes('->') || name.startsWith('.')) return pkg + ' · dispatch';
   return pkg;
 }
 export function assemble({ files, branch, rev, snapshot }, load) {
@@ -186,7 +155,7 @@ export function assemble({ files, branch, rev, snapshot }, load) {
     if (!rec) continue;
     foreign[i] = rec.slice(0, 3);
     for (const [called, line] of rec[3]) {
-      const sub = library(called, pkg, rec[0]),
+      const sub = library(called, pkg),
         dest = endpoint(sub, called);
       edge(i, dest, line, 'dependency');
       const body = match(catalog, sub, called);

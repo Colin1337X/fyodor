@@ -26,7 +26,7 @@ typedef struct {
     uint64_t weights, allocated, active, inactive_experts, types[32];
     uint64_t draft_weights, draft_kv;
     uint32_t local, global, page, gpu_layers, ffn_layers;
-    int host_ffn;
+    int host_ffn, cuda_vocab, experts_only;
     const char *problem;
 } placement;
 
@@ -188,27 +188,42 @@ static const char *companion_split(const nya_llm_context *c, placement *p)
             return "Set FYODOR_SPLIT to host-ffn or a positive number of repeating layers up to the model depth.";
         p->gpu_layers = (uint32_t)layers;
     }
-    if (c->is_assistant || c->expert_count || c->per_layer_embedding_length || c->shared_kv_layers)
-        return "FYODOR_SPLIT requires a dense model with independent KV layers.";
+    if (c->is_assistant || c->per_layer_embedding_length || c->shared_kv_layers)
+        return "FYODOR_SPLIT requires a target with independent KV layers and no per-layer embeddings.";
+    /* The 26B A4B host-ffn policy retains both shared and routed experts.
+       A numeric suffix places whole expert banks in VRAM. */
+    int moe = c->is_gemma && c->block_count==30 && c->embedding_length==2816 &&
+        c->tensor_count==658 && c->expert_count==128 && c->experts_used==8;
+    if (c->expert_count && !moe)
+        return "FYODOR_SPLIT supports MoE only on Gemma 4 26B A4B.";
     if (c->is_gemma) {
-        const char *unsupported = "FYODOR_SPLIT requires the supported dense Gemma 4 12B or 31B tensor layout.";
+        const char *unsupported = "FYODOR_SPLIT requires a supported Gemma 4 12B, 26B A4B or 31B tensor layout.";
         int small = c->block_count==48 && c->embedding_length==3840 && c->tensor_count==667;
         int large = c->block_count==60 && c->embedding_length==5376 && c->tensor_count==833;
-        if ((!small && !large) || c->tokenizer.vocabulary_size!=262144 ||
+        if ((!small && !large && !moe) || c->tokenizer.vocabulary_size!=262144 ||
             c->tensor_alignment!=32 || c->output!=c->token_embedding) return unsupported;
         for (uint32_t i=0; i<c->block_count; ++i) {
             const nya_llm_layer *w = &c->layers[i];
             int local = i%6!=5;
+            uint32_t kv_heads = local ? (large?16u:8u) : (large?4u:moe?2u:1u);
             if (w->sliding_window!=(local?1024u:0u) || w->head_dimension!=(local?256u:512u) ||
-                w->kv_head_count!=(small ? (local?8u:1u) : (local?16u:4u)) ||
-                w->hidden_length!=(small?15360u:21504u) || w->head_count!=(small?16u:32u) ||
+                w->kv_head_count!=kv_heads || w->head_count!=(large?32u:16u) ||
+                w->hidden_length!=(moe?2112u:small?15360u:21504u) ||
                 !w->output_scale || (!local && w->value)) return unsupported;
+            if (moe && (w->expert_hidden_length!=704 || !w->expert_gate_up || !w->expert_down ||
+                        !w->router || !w->router_scale || !w->expert_scale)) return unsupported;
         }
         for (size_t i=0; i<c->tensor_count; ++i) {
             uint32_t type = c->tensors[i].type;
+            if (moe && (type==NYA_LLM_TENSOR_Q5_0 || type==NYA_LLM_TENSOR_Q8_0)) continue;
             if (type!=NYA_LLM_TENSOR_F32 && type!=NYA_LLM_TENSOR_Q4_K && type!=NYA_LLM_TENSOR_Q6_K)
                 return unsupported;
         }
+        const char *vocab = getenv("FYODOR_CUDA_VOCAB");
+        p->cuda_vocab = moe && !p->host_ffn && vocab && !strcmp(vocab,"1");
+        const char *experts = getenv("FYODOR_CUDA_EXPERTS_ONLY");
+        p->experts_only = p->cuda_vocab && p->gpu_layers<c->block_count &&
+            experts && !strcmp(experts,"1");
     }
     return NULL;
 }
@@ -216,24 +231,39 @@ static const char *companion_split(const nya_llm_context *c, placement *p)
 static int split_weight(const nya_llm_context *c, placement *p, const nya_llm_tensor *t)
 {
     uint32_t first = c->block_count - p->gpu_layers;
-    /* The fork materializes a separate output even for a tied token table.
-       Each backend with a global layer also needs its own shared RoPE tensor. */
-    if (t==c->token_embedding || t==c->output || t==c->output_norm)
+    if (t==c->token_embedding || t==c->output || t==c->output_norm) {
+        /* Taffy's CUDA override assigns the tied input and output to the
+           same buffer type. The loader reuses that tensor by name. Keep
+           the existing conservative host allowance for other policies. */
+        if (p->cuda_vocab) return add(&p->device.weights,t->data_size,1);
         return add(&p->host.weights,t->data_size,t==c->token_embedding && t==c->output ? 2u : 1u);
+    }
+    /* Each backend with a global layer needs its own shared RoPE tensor. */
     if (t==c->layers[c->block_count-1].rope_factors) {
         if (add(&p->device.weights,t->data_size,1)) return -1;
+        if (p->experts_only) return 0;
         for (uint32_t i=0; i<first; ++i)
             if (c->layers[i].rope_factors==t) return add(&p->host.weights,t->data_size,1);
         return 0;
     }
-    /* Both supported binders validate every block name and shape. Keep the
-       FFN norms with the block, overriding just the three projection matrices. */
+    /* Mirror Taffy's host-ffn tensor overrides. FFN norms remain with
+       their block. The router and its scales follow the expert banks. */
     if (strncmp(t->name,"blk.",4)) return -1;
     char *end;
     unsigned long i = strtoul(t->name+4,&end,10);
     if (end==t->name+4 || *end!='.' || i>=c->block_count) return -1;
     const nya_llm_layer *w = &c->layers[i];
-    int ffn = t==w->feed_forward_gate || t==w->feed_forward_up || t==w->feed_forward_down;
+    /* On this 26B layout the routed experts have one merged gate/up tensor,
+       the down tensor and its per-expert scale. The router, shared FFN and
+       attention stay on CUDA even before the suffix of complete blocks. */
+    if (p->experts_only) {
+        int bank = t==w->expert_gate_up || t==w->expert_down || t==w->expert_scale;
+        budget *owner = i<first && bank ? &p->host : &p->device;
+        return add(&owner->weights,t->data_size,1);
+    }
+    int ffn = t==w->feed_forward_gate || t==w->feed_forward_up || t==w->feed_forward_down ||
+        t==w->router || t==w->router_scale || t==w->expert_scale || t==w->expert_gate_up ||
+        t==w->expert_gate || t==w->expert_up || t==w->expert_down;
     budget *owner = i<first || (p->host_ffn && ffn && i<c->block_count-p->ffn_layers) ? &p->host : &p->device;
     return add(&owner->weights,t->data_size,1);
 }
@@ -388,15 +418,19 @@ static int estimate_model(const nya_llm_context *c, uint32_t n, int device, int 
         }
         uint64_t stride = (uint64_t)w->kv_head_count * w->head_dimension;
         if (!rows || stride > UINT64_MAX/8) return -1;
-        budget *owner = i >= c->block_count-p->gpu_layers ? v : h;
+        budget *owner = p->experts_only || i >= c->block_count-p->gpu_layers ? v : h;
         if (companion && !strncmp(kv,"turboquant",10)) {
             unsigned bits = !strcmp(kv,"turboquant3") ? 3u : 4u;
             /* Packed attention is on one device for the entire sequence,
                including CPU-weight layers in a numeric CUDA split. */
             budget *packed = p->gpu_layers ? v : h;
-            size_t bytes = p->gpu_layers ?
-                nya_turboquant_device_bytes(w->head_dimension,w->kv_head_count,n,bits) :
-                nya_turboquant_required_bytes(w->head_dimension,w->kv_head_count,n,bits);
+            size_t bytes;
+            if (!p->gpu_layers)
+                bytes = nya_turboquant_required_bytes(w->head_dimension,w->kv_head_count,n,bits);
+            else if (nya_turboquant_cuda_fast_enabled(w->head_dimension,bits))
+                bytes = nya_turboquant_fast_device_bytes(w->head_dimension,w->kv_head_count,n,bits);
+            else
+                bytes = nya_turboquant_device_bytes(w->head_dimension,w->kv_head_count,n,bits);
             if (!bytes || p->page || add(&packed->kv,bytes,1) ||
                 add(&p->allocated,bytes,1) || add(&p->active,bytes,1)) {
                 p->problem = "Taffy TurboQuant needs paging disabled and head widths of 32 to 512.";
@@ -515,7 +549,7 @@ static int estimate(const nya_llm_context *c, uint32_t n, int device, int compan
             }
             if (!strcmp(type,"q8_0") || !strcmp(type,"q4_0")) {
                 uint64_t rotations;
-                budget *where = source >= c->block_count-p->gpu_layers ? &p->device : &p->host;
+                budget *where = p->experts_only || source >= c->block_count-p->gpu_layers ? &p->device : &p->host;
                 if (rotation_bytes(w->head_dimension,&rotations) || add(&p->draft_kv,rotations,1) ||
                     add(&where->kv,rotations,1)) return -1;
             }

@@ -9,6 +9,7 @@ int fy_cli_help(int argc, char **argv, FILE *output, FILE *error);
 int fy_cli_usage_error(FILE *error, const char *group, const char *name, const char *reason);
 int fy_cli_status(fyodor_store_result result, FILE *error);
 int fy_cli_revision(const char *text, uint64_t *value);
+fyodor_resource_kind fy_cli_kind(const char *name);
 void fy_cli_json_string(FILE *output, const char *text);
 void fy_cli_summary(FILE *output, const char *uri, const fyodor_resource_summary *item);
 

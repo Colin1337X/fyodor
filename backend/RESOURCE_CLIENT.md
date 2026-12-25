@@ -1,5 +1,9 @@
 # Fyodor command line
 
+Run `fyodor` in a terminal and choose **1** for the CLI, **2** for the TUI or **3** for the GUI. Enter the interface name or use `fyodor cli`, `fyodor tui` or `fyodor gui` directly. At the CLI prompt, omit the executable name and use `menu` to switch interfaces or `exit` to leave. Quotes group arguments. Workspace commands there use the [shared desktop defaults](../gui/README.md#open-a-workspace).
+
+For scripts, pass the command and any workspace arguments explicitly. With redirected input or output a bare invocation prints usage and returns 2 without waiting for input.
+
 Run `fyodor help` for the command index, `fyodor help workspace` for a guided
 first session or `fyodor help resource find` for one operation. Help does
 not open a database or start a model. `fyodor doctor` lists installed

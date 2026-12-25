@@ -38,13 +38,12 @@ try {
   // A cold CUDA driver and cuBLAS load may take tens of seconds on disk.
   const server = await startBackend(backend, cwd, env, [], hasCuda ? 60_000 : 30_000);
   try {
-    const origin = process.platform === 'win32' ? 'http://tauri.localhost' : 'tauri://localhost';
-    const version = JSON.parse(readFileSync(new URL('../../frontend/package.json', import.meta.url), 'utf8')).version;
-    const health = await json(server.request('/api/v1/health', { origin }));
+    const version = readFileSync(new URL('../../CMakeLists.txt', import.meta.url), 'utf8')
+      .match(/^project\(fyodor VERSION (\d+\.\d+\.\d+) /m)?.[1];
+    assert.ok(version, 'Missing Fyodor release version');
+    const health = await json(server.request('/api/v1/health'));
     assert.equal(health.engine_version, version, 'Native engine version differs from desktop release');
-    const reply = await server.request('/api/v1/capabilities', { origin });
-    assert.equal(reply.headers['access-control-allow-origin'], origin, 'Desktop origin was rejected');
-    const capabilities = await json(reply);
+    const capabilities = await json(server.request('/api/v1/capabilities'));
     assert.equal(capabilities.ok, true);
     assert.equal(capabilities.api?.native, '/api/v1');
     for (const type of ['f32', 'f16', 'q8_0', 'q4_0', 'turboquant3', 'turboquant4'])
@@ -61,10 +60,10 @@ try {
       assert.equal(capabilities.taffy_split, true, 'Taffy CUDA split unavailable');
       assert.equal(capabilities.taffy_turboquant_cuda, true, 'Taffy CUDA TurboQuant unavailable');
     }
-    const encoder = await json(server.request('/api/v1/embedding', { origin }));
+    const encoder = await json(server.request('/api/v1/embedding'));
     assert.equal(encoder.ok, true);
     assert.equal(encoder.model, null, 'A fresh release must start with an empty encoder slot');
-    const runtime = await json(server.request('/api/v1/runtime', { origin }));
+    const runtime = await json(server.request('/api/v1/runtime'));
     assert.equal(runtime.ok, true);
     assert.equal(runtime.compiled?.cpu, true, 'Packaged backend lacks CPU support');
     if (hasCuda) assert.equal(runtime.compiled?.cuda, true, 'Taffy split needs native CUDA support');

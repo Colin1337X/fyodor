@@ -1,4 +1,4 @@
-// Intra-module scopes, named imports, simple function value flow and desktop command bindings.
+// Intra-module scopes, named imports and simple JavaScript function value flow.
 import { posix } from 'node:path';
 import { read, parser, field, line, txt, named, graph, cell } from './syntax.mjs';
 const js_standard = new Set(
@@ -96,142 +96,6 @@ function callback(n) {
   }
   return (parent?.type === 'call_expression' ? 'IIFE @' : 'closure @') + pos;
 }
-function rustApi(name) {
-  const pkg = name.split('::')[0];
-  return [
-    ['serde_json', 'tauri', 'tauri_build', 'tauri_plugin_dialog', 'serde', 'url', 'rand'].includes(pkg)
-      ? pkg
-      : 'Rust std',
-    name,
-  ];
-}
-async function rust(files, out, pool) {
-  const parse = await parser('rust');
-  const defs = new Map(),
-    calls = [],
-    nodes = new Map(),
-    commands = new Map(),
-    serde = [];
-  const { define, add } = out;
-  function collect(n, file, owner) {
-    const type = n.type;
-    if (type === 'function_item' || type === 'closure_expression') {
-      let name = txt(field(n, 'name')),
-        display = name || label(n) || callback(n),
-        kind = type === 'function_item' ? 'function' : 'closure';
-      if (name)
-        for (let p = n.parent; p; p = p.parent)
-          if (p.type === 'impl_item') {
-            display = txt(field(p, 'type')) + '::' + name;
-            kind = 'method';
-            break;
-          }
-      owner = define(file, n, display, kind);
-      nodes.set(n.id, owner);
-      if (name || label(n)) defs.set(file + ':' + (name || label(n)), owner);
-      if (txt(n.previousNamedSibling) === '#[test]')
-        add(['Rust std', 'test harness'], owner, line(n), 'callback', file);
-    } else if (type === 'call_expression') calls.push([file, owner, n]);
-    else if (type === 'attribute_item') {
-      const m = n.text.match(/serde\s*\(\s*default\s*=\s*"(\w+)"/);
-      if (m) serde.push([file, m[1], line(n)]);
-    } else if (type === 'macro_invocation') {
-      const m = txt(field(n, 'macro')),
-        tree = named(n).find((x) => x.type === 'token_tree');
-      add(owner, rustApi(m + '!'), line(n), 'external');
-      if (m === 'tauri::generate_handler') {
-        for (const a of named(tree)) if (a.type === 'identifier') commands.set(a.text, [file, line(a)]);
-      } else if (
-        tree &&
-        /^(assert|assert_eq|assert_ne|format|panic|eprintln|println|matches)$/.test(m) &&
-        /[|(]/.test(tree.text.slice(1))
-      ) {
-        let code = tree.text.slice(1, -1);
-        if (m === 'matches') code = code.split(',')[0];
-        parse(
-          '\n'.repeat(line(tree) - 1) + 'fn __macro_ast(){ let _ = (' + code + ',); }',
-          (root) => {
-            const block = field(root.firstNamedChild, 'body');
-            if (block) collect(block, file, owner);
-            if (root.hasError)
-              out.issues.push([file, 'Rust macro arguments partly opaque at line ' + line(n)]);
-          },
-          pool,
-        );
-      }
-      return;
-    }
-    for (const child of named(n)) collect(child, file, owner);
-  }
-  for (const file of files)
-    parse(
-      read(file),
-      (root) => {
-        if (root.hasError) out.issues.push([file, 'Parser recovered one or more syntax errors.']);
-        collect(root, file, file);
-      },
-      pool,
-    );
-  const tauri = new Map();
-  for (const [name, [file, row]] of commands) {
-    const id = defs.get(file + ':' + name);
-    if (id !== undefined) {
-      tauri.set(name, id);
-      add(['tauri', 'generate_handler!'], id, row, 'callback', file);
-    }
-  }
-  for (const [file, name, row] of serde) {
-    const id = defs.get(file + ':' + name);
-    if (id !== undefined) add(['serde', 'Deserialize::default'], id, row, 'callback', file);
-  }
-  for (const [file, owner, n] of calls) {
-    const f = callee(n);
-    if (!f) continue;
-    const name = f.text,
-      method = short(f);
-    let target = nodes.get(f.id) ?? defs.get(file + ':' + name);
-    if (f.type === 'field_expression') {
-      const local = defs.get(file + ':' + method);
-      if (out.defs[local]?.[4] === 'method') target = local;
-      else if (
-        /^(setup|build|invoke_handler|run|on_window_event|manage|plugin|app_handle|prevent_exit|prevent_close|path|try_state|state|app_data_dir|resource_dir|exit)$/.test(
-          method,
-        )
-      )
-        target = ['tauri', '.' + method];
-      else if (/^(scheme|username|password|fragment|query|host_str)$/.test(method))
-        target = ['tauri', 'Url.' + method];
-      else if (method === 'get' && /(serde_json::|json!)/.test(name)) target = ['serde_json', 'Value.get'];
-      else target = ['Rust std', '.' + method];
-    }
-    if (name === 'fyodor_desktop_lib::run') target = defs.get('frontend/src-tauri/src/lib.rs:run');
-    if (target === undefined)
-      target =
-        f.type === 'identifier' && !/^[A-Z]/.test(name) && !['drop', 'todo'].includes(name)
-          ? ['Indirect', name]
-          : rustApi(name);
-    add(
-      owner,
-      target,
-      line(n),
-      Number.isInteger(target) ? 'call' : target[0] === 'Indirect' ? 'indirect' : 'external',
-    );
-    for (const arg of args(n)) {
-      const fn = peel(arg);
-      if (!fn) continue;
-      const id = nodes.get(fn.id) ?? (fn.type === 'identifier' ? defs.get(file + ':' + fn.text) : undefined);
-      if (id !== undefined) add(target, id, line(arg), 'callback', file);
-      else if (
-        fn.type === 'scoped_identifier' &&
-        /^(map_err|map|filter_map|map_while|filter|unwrap_or_else|or_else|and_then|ok_or_else|for_each|is_some_and)$/.test(
-          method,
-        )
-      )
-        add(owner, rustApi(fn.text), line(arg), 'callback');
-    }
-  }
-  return tauri;
-}
 class Scope {
   constructor(up) {
     this.up = up;
@@ -307,11 +171,6 @@ export async function scan(files) {
   const out = graph(),
     { define, add, defs } = out,
     pool = [];
-  const tauri = await rust(
-    files.filter((f) => f.endsWith('.rs')),
-    out,
-    pool,
-  );
   const parse = await parser('javascript'),
     mods = new Map(),
     ids = new Map(),
@@ -413,19 +272,18 @@ export async function scan(files) {
     }
     for (const a of named(n)) collect(a, s, file, owner);
   }
-  for (const file of files)
-    if (!file.endsWith('.rs')) {
-      const mod = new Scope(globals);
-      mods.set(file, mod);
-      parse(
-        read(file),
-        (root) => {
-          if (root.hasError) out.issues.push([file, 'Parser recovered one or more syntax errors.']);
-          collect(root, mod, file, file);
-        },
-        pool,
-      );
-    }
+  for (const file of files) {
+    const mod = new Scope(globals);
+    mods.set(file, mod);
+    parse(
+      read(file),
+      (root) => {
+        if (root.hasError) out.issues.push([file, 'Parser recovered one or more syntax errors.']);
+        collect(root, mod, file, file);
+      },
+      pool,
+    );
+  }
   function bundle(s, n, depth = 0) {
     n = peel(n);
     if (!n || depth > 10) return [];
@@ -547,7 +405,7 @@ export async function scan(files) {
       if (first && !first.startsWith('.')) add(owner, [first, 'import()'], row, 'external');
       continue;
     }
-    if (k === 'await' || (file === 'frontend/src/platform.js' && f.text === 'api[kind]')) continue;
+    if (k === 'await') continue;
     const hits = [...new Map(targets(s, f).map((v) => [JSON.stringify(v), v])).values()];
     let kind;
     if (!hits.length) {
@@ -564,16 +422,6 @@ export async function scan(files) {
         first.startsWith('/api/')
       )
         out.routes.push([owner, row, first]);
-      if (match?.[0] === 'frontend/src/platform.js' && match[3] === 'dialog' && av[0]) {
-        for (const v of av[0].type === 'ternary_expression' ? named(av[0]).slice(-2) : [av[0]])
-          if (['open', 'save'].includes(lit(v)))
-            add(owner, ['@tauri-apps/plugin-dialog', lit(v)], row, 'dispatch');
-      }
-      if (
-        tauri.has(first) &&
-        (match?.[3] === 'invokeDesktop' || (target[0] === '@tauri-apps/api/core' && target[1] === 'invoke'))
-      )
-        add(owner, tauri.get(first), row, 'dispatch');
       if (!Array.isArray(target)) continue;
       for (const a of av) {
         const sub = peel(a);

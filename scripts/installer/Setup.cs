@@ -183,8 +183,8 @@ namespace FyodorSetup
                 "Install offline without a compiler. " +
                 (BuildInfo.TaffyCuda.Length == 0 ? "Taffy runs on the CPU." :
                     "Taffy supports CPU and NVIDIA GPUs with CUDA " + BuildInfo.TaffyCuda + ".") :
-                "Requires CMake 3.25+, Git, MinGW-w64 C/C++, Node.js 22.12+, npm, Rust MSVC, VS 2022 C++ tools and Windows SDK. Downloads dependencies. " +
-                "Taffy uses a detected NVIDIA CUDA toolkit and Ninja or falls back to CPU.";
+                "Requires CMake 3.25+, Git, MSYS2 UCRT64 GCC, Make, pkg-config, GTK 4.6+ and Node.js 22.12+. " +
+                "Downloads Taffy sources. CUDA builds also need Ninja, MSVC and the NVIDIA toolkit.";
         }
 
         void ShowStatus(string text, bool showMeter)
@@ -271,7 +271,7 @@ namespace FyodorSetup
                 heading.Text = Remove ? "Fyodor was removed" : "Fyodor is ready";
                 intro.Text = Remove ? "Your personal files have been preserved." :
                     "You can launch Fyodor from the Start menu or open it now.";
-                ShowStatus(Remove ? "" : "Explore the code in Settings → Advanced options → Function atlas.", false);
+                ShowStatus(Remove ? "" : @"Run backend\fyodor.exe in a terminal to choose CLI, TUI or GUI.", false);
                 apply.Content = Remove ? "_Close" : "_Open Fyodor";
                 cancel.Content = "Finish";
                 if (Remove) cancel.Visibility = Visibility.Collapsed;

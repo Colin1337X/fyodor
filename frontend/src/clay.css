@@ -124,6 +124,16 @@ input, select, textarea { color: var(--text); }
 .writing-sidebar textarea { width: 100%; }
 .writing-sidebar .resource-list { max-height: 160px; overflow: auto; padding: 3px; }
 .writing-sidebar .resource-list button { padding: 12px; }
+.writing-folder-path { margin: 12px 0; }
+.writing-folder-path ol { list-style: none; padding: 0; display: grid; gap: 6px; }
+.writing-folder-path li { min-width: 0; }
+.writing-folder-path li + li { padding-left: 12px; border-left: 2px solid var(--line); }
+.writing-folder-path button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.writing-folder-path [aria-current='location'] { background: var(--hover); box-shadow: var(--clay-inset); }
+.writing-folder-picker { margin: 14px 0; }
+.writing-folder-picker > label { display: grid; gap: 6px; margin: 12px 0; }
+.writing-folder-picker select { width: 100%; }
+.writing-library .resource-list .writing-open-folder { width: auto; padding: 7px 11px; margin: 0 0 10px; font-size: 12px; }
 .writing-sidebar pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
 .writing-preview { margin-top: var(--space); min-width: 0; }
 .writing-preview h2 { margin-top: 4px; }

@@ -52,10 +52,15 @@ workspace('fyodor metrics ', root => {
     'Native Fyodor', 'Step 3', 'fyodor train');
   for (const [width, height] of [[48, 16], [60, 19], [80, 30], [100, 28], [240, 80]]) {
     const small = metrics('--size', width + 'x' + height);
-    contains(small, 'Native Fyodor', 'Step 3', 'Loss 1', '0.002');
+    contains(small, 'Native Fyodor', 'Step 3', 'Loss 1', '0.002', 'training.csv', 'q quit', 'z zoom');
     assert.equal(lines(small).length, height);
     if (/^[\x00-\x7f]+$/.test(path)) assert(lines(small).every(row => [...row].length === width), small);
   }
+  const zoom = metrics('--size', '48x16', '--zoom', '--chart', 'validation');
+  contains(zoom, 'Step 3', 'Validation loss / 4 .. 4', '1 of 3 values', 'training.csv');
+  assert(!zoom.includes('Learning rate 0.002'));
+  const narrow = snapshot(['--view', 'overview', '--size', '48x30']);
+  contains(narrow, 'fyodor train --capabilities', 'fyodor train --help', 'q quit');
 
   // Rolling statistics cannot mix archived providers and the active trainer.
   writeFileSync(path, header + '1,8,500,cpu,5,0.2,pytorch\n2,2,12,cpu,,0.002,tensorflow\n');

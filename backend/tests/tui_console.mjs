@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { workspace } from './tui_test.mjs';
+import { launcherSession, workspace } from './tui_test.mjs';
 if (process.platform !== 'win32') process.exit(77);
 
 const key = code => 0x10000 + code;
@@ -45,6 +45,10 @@ const editing = [
   step(['Launch "TUI_DETAIL_01"', left, 'X'], 'TUI_DETAIL_01X"'),
   step('\r', [success, 'fyodor://writing/notes/']),
   step('b/launch\r', ['Launch', '/launch']),
+  step('f', ['[note]', '/launch']),
+  step('f', '/launch', '[note]'),
+  step('v', ['Launch'], ['PREVIEW', 'TUI_DETAIL_01X']),
+  step('v', ['PREVIEW', 'TUI_DETAIL_01X']),
   step('\r', ['READING', 'TUI_DETAIL_01X']),
   step('m', ['METADATA', 'Provenance']),
   step('h', ['REVISION HISTORY', 'Revision 1']),
@@ -66,9 +70,15 @@ for (const quit of ['q', '\x03']) {
   }
 }
 
+if (process.argv[3]) cases.push({
+  launcher: resolve(process.argv[3]),
+  actions: [...launcherSession.map(([input, output]) => step(input, output)), step('q\r')],
+});
+
 workspace('fyodor-console-', cwd => {
   const env = {
     ...process.env, TERM: 'xterm', FYODOR_TUI_TEST: resolve(process.argv[2]),
+    FYODOR_STORE_PATH: join(cwd, 'prompt test.db'),
     FYODOR_CONSOLE_SOURCE: fileURLToPath(new URL('./tui_console.cs', import.meta.url)),
   };
   writeFileSync(join(cwd, 'cases.json'), JSON.stringify(cases));

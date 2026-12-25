@@ -16,15 +16,12 @@ fy_platform_check() {
   [[ "$mode" == full ]] || return 0
 
   need node
-  need rustc
   need readelf
   [[ $(node -p process.arch) == "$node_arch" ]] ||
     fail "Use the native $node_arch build of Node.js for this Linux system."
-  [[ $(rustc -vV) == *"host: $arch-"*"-linux-"* ]] ||
-    fail "Select a native $arch Linux Rust toolchain and retry."
   if ! command -v pkg-config >/dev/null ||
-      ! pkg-config --print-errors --exists 'gtk+-3.0 >= 3.24' 'webkit2gtk-4.1 >= 2.40'; then
-    fail "Desktop builds require pkg-config and development packages for GTK 3.24 and WebKitGTK 4.1 (2.40 or later). On Debian or Ubuntu use apt install pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev. For a headless installation choose tools only."
+      ! pkg-config --print-errors --exists 'gtk4 >= 4.6'; then
+    fail "Desktop builds need GTK 4.6+ development files. On Debian or Ubuntu use apt install pkg-config libgtk-4-dev. For a headless installation choose --tools-only."
   fi
 }
 
@@ -61,38 +58,19 @@ fy_linux_gpu() {
 }
 
 fy_platform_bundle() {
-  local resources="$source/frontend/src-tauri/resources/backend"
-  local backend="$stage/lib/Fyodor/backend" desktop="$stage/bin/fyodor-desktop"
-  local icon=share/icons/hicolor/256x256/apps/fyodor.png
+  local bin="$1" icon=share/icons/hicolor/512x512/apps/fyodor.png
   local executable machine header
-  (
-    cd "$source/frontend"
-    unset CARGO_BUILD_TARGET
-    npm run tauri -- build --ci --no-bundle -- --locked
-  )
-
-  # Tauri looks for ../lib/Fyodor relative to the executable. Use the same
-  # layout as the Linux release without requiring a Debian package manager.
-  mkdir -p "$stage/bin" "$backend/companions" "$stage/share/applications" "$stage/${icon%/*}"
-  install -m 755 "$CARGO_TARGET_DIR/release/fyodor-desktop" "$desktop"
-  install -m 755 "$resources/fyodor-backend" "$resources/fyodor-train" "$backend/"
-  install -m 644 "$resources/companions/"*.mjs "$backend/companions/"
-  cp -R "$resources/taffy" "$backend/"
-  chmod 755 "$backend/taffy/libtaffy.so"
-  if [[ $build_gpu == cuda ]]; then chmod 755 "$backend/taffy/libtaffy-cuda.so"; fi
-  install -m 644 "$source/LICENSE" "$source/frontend/public/theme-licenses.txt" \
-    "$source/frontend/public/font-licenses.txt" "$backend/"
-  install -m 644 "$source/frontend/src-tauri/icons/128x128@2x.png" "$stage/$icon"
+  mkdir -p "$stage/share/applications" "$stage/${icon%/*}"
+  install -m 644 "$source/gui/icons/icon.png" "$stage/$icon"
 
   case "$arch" in
     x86_64) machine='Advanced Micro Devices X86-64' ;;
     aarch64) machine=AArch64 ;;
   esac
-  for executable in "$desktop" "$backend/fyodor-backend" "$backend/fyodor-train"; do
+  for executable in "$bin"/fyodor{,-tui,-gui,-backend,-train}; do
     header=$(LC_ALL=C readelf -h "$executable")
     [[ "$header" == *"Machine:"*"$machine"* ]] || fail "Expected a native $arch executable at $executable."
   done
-  node "$source/scripts/release/smoke-backend.mjs" "$backend"
 
   # The installer restricts prefix characters. Quote the executable for spaces
   # and use the final location, so no path here depends on the temporary build.
@@ -100,8 +78,8 @@ fy_platform_bundle() {
 [Desktop Entry]
 Type=Application
 Name=Fyodor
-Comment=Chat with and train local AI models
-Exec="$prefix/bin/fyodor-desktop"
+Comment=Open the Fyodor workspace
+Exec="$prefix/bin/fyodor-gui"
 Icon=$prefix/$icon
 Terminal=false
 Categories=Utility;

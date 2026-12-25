@@ -42,17 +42,96 @@ Each round starts with a token sampled from the target. The draft proposes greed
 
 Use `--stats` or inspect `draft_tokens`, `accepted_draft_tokens`, `target_steps`, `metrics.draft_mode` and `metrics.verification_batches`. Draft counts include rejected proposals. Target steps count evaluated rows, including prompt rows and discarded verification work. A single-token reply can finish before any proposals are needed.
 
+For an older two-core CPU, start with `--threads 2 --speculative-tokens 1` and time the same prompt with the assistant disabled. The CPU assistant uses a memory mapping. When only one more token fits, the target evaluates the seed without asking the assistant for an unused proposal. This can produce a verification batch with zero draft tokens.
+
+CPU builds with AVX2, FMA and F16C can share weight unpacking across two tokens in batches of two through seven. The paired kernels support Q4_K, Q6_K, Q5_0 and Q8_0 weights in dense and mixture-of-experts layers. In an expert layer, GGML pairs only tokens routed to the same expert, even if that expert occupies a different slot for each token. Unpaired columns, other formats and portable builds use the ordinary GGML calculation.
+
+[The verification test](tests/verify_avx2.c) includes build instructions and checks for byte-for-byte agreement with GGML. It covers contiguous and strided inputs, shared and per-expert activations, skipped slots and per-expert scales.
+
+On supported x86-64 CPUs the greedy draft sampler scans eight logits at a time. It examines possible winners in token order to preserve ties and rejects invalid proposals. Target sampling is unchanged. [The proposal test](tests/verify_proposal.cpp) checks this path against scalar selection, including tails and non-finite inputs.
+
+When Gemma applies its final logit soft cap, a short MTP verification batch can have fewer rows than CPU workers. Taffy splits contiguous FP32 rows of at least 65,536 elements across the active workers in that case. Each element still uses the same `tanhf` operation. [The soft cap test](tests/verify_softcap.c) compares the results with single-threaded GGML, including in-place operations and uneven splits.
+
 ### TurboQuant on CPU and CUDA
 
 Choose `--kv-type turboquant3` or `--kv-type turboquant4` for packed KV on supported Llama and Gemma 4 models. Keys and values must have equal head widths from 32 to 512. Leave `FYODOR_LLAMA_PAGE_SIZE` unset or set it to `0` for either TurboQuant or speculative decoding.
 
 Both formats support ordinary drafts and Gemma 4 MTP. Check `taffy_turboquant_cuda` before using either format with GPU placement. With `host-ffn` or a numeric split the entire packed target cache lives on CUDA. With FFN-only offload it stays on CPU. See [split options](#run-a-split) for placement details.
 
+CUDA TurboQuant 4 uses structured Walsh–Hadamard projections for widths 32, 64, 128, 256 and 512. It stores one three-bit key centroid and one sketch sign in each nibble. The CUDA kernels encode and scan this layout on the device. Each physical layer needs only four width-sized diagonals plus 24 codebook entries. The transform can change logits, generated text and draft acceptance. Set `NYA_TQ_FAST_TRANSFORM=0` before launch to use the previous dense transform. Other widths and TurboQuant 3 keep the dense transform. Set `NYA_TQ_TRACE=1` to check layer widths, projection type and device bytes.
+
+For GPU-resident attention layers, structured TurboQuant 4 runs on the GGML CUDA stream. It consumes device projections and writes directly to the next GPU operation. Each graph replay checks the current positions on the device. MTP reads the committed prefix. A rejected suffix can be overwritten on the next verification pass. The host checks the device error flag after synchronizing logits. CPU projections still use the staged CUDA path. Set `NYA_TQ_CUDA_DIRECT=0` to force staging for comparison. With tracing enabled, `fyodor-tq direct layer=` identifies each directly dispatched cache writer.
+
+On CPU, GGML workers encode disjoint key and value rows before computing attention. Adjacent query heads that share a KV head also share unpacked codes. Each query reads only through its causal position, including when a rejected suffix is overwritten.
+
+The CPU module keeps up to 64 MiB of reusable rotation, sketch and codebook data keyed by layer, head width and precision. Each request owns its token data and scratch space. Active requests can retain tables after the module evicts them. The first request pays for constructing the tables. Measure first-token latency on a fresh process and again on a repeated request, separately from decode throughput.
+
 ```sh
 fyodor chat --engine taffy --device cuda --model gemma4-12b.gguf --draft-model mtp-gemma-4-12B-it.gguf --kv-type turboquant4 --speculative-tokens 2 --prompt "Hello" --stats
 ```
 
 The patched attention graph reads and writes Fyodor’s packed cache directly. The allocation includes per-layer transforms and space for the requested context. An MTP assistant uses this same cache. After a rejected proposal the next target decode overwrites the discarded positions.
+
+#### CPU experiments
+
+Set these process environment variables before starting Taffy. The CPU experiments default to off.
+
+* `NYA_TQ_FAST_TRANSFORM=1` selects structured Walsh–Hadamard transforms for CPU TurboQuant 4 layers whose head width is a power of two from 32 to 512. This changes the rotation and sketch. It can change text, acceptance and quality. Other CPU widths use the original dense transform. The CPU table cache distinguishes the two transforms. Set `NYA_TQ_TRACE=1` to log each new table's layer, width and transform.
+* `FYODOR_LAYER_LOAD=full` enables asynchronous layer reads on the Linux CPU build. One worker reads every byte of each block's referenced CPU weights, including all experts. It reads the next block while GGML computes the current one. The graph's coordinating thread waits at layer boundaries if the worker falls behind. The worker joins before the graph returns, including on cancellation.
+* `FYODOR_LAYER_LOAD=dense` skips routed expert tensors. Both loading modes warm the existing mapping. They do not pin weights in cache or change GGML's weight pointers. Neither reduces the RAM required for the model. Loading inactive experts can substantially increase traffic and slow inference.
+* `FYODOR_LAYER_TRACE=1` reports the layer count, submitted and completed reads, bytes, elapsed worker time and coordinating-thread wait time for each eligible graph. The assistant and target can have separate graphs. These counters measure software reads and waits. They cannot tell how many bytes reached DRAM.
+
+Example for a CPU test with one proposal per verification batch
+
+```sh
+NYA_TQ_FAST_TRANSFORM=1 FYODOR_LAYER_LOAD=full FYODOR_LAYER_TRACE=1 \
+  fyodor chat --engine taffy --device cpu --threads 4 --kv-type turboquant4 \
+  --model "$MODEL" --draft-model "$MTP" --speculative-tokens 1 --prompt "Hello" --stats
+```
+
+Repeat with `FYODOR_LAYER_LOAD` unset for the control. Compare against the same prompt with `--kv-type f16` and the same MTP window. Record time to first token, decode time and accepted drafts for each run.
+
+#### Fused weight decompression on AVX2
+
+On x86-64 Linux and 64-bit MinGW Windows CPU builds, set `FYODOR_FUSED_WEIGHTS` before starting the process. Leave it unset to use the original weights throughout. The feature requires AVX2, F16C, FMA and POPCNT. It works independently of the KV format and MTP.
+
+| Value | Eligible target weights |
+|---|---|
+| `auto` | Q5_0 and Q8_0 matrices with few raw escapes. Large matrices are sampled first. The final limit is 19.7 stored bytes per 32 coefficients before row offsets. |
+| `all` | All supported matrices that shrink after counting offsets |
+| `q5` or `q8` | Only the selected format |
+| `dense` | Both formats, excluding 3D expert banks |
+
+The first request builds an additional representation in host RAM from contiguous CPU block weights in a single-file GGUF. Each 64-row segment has palettes of signed codes. Each compressed block stores the original FP16 scale, a palette selector and 16 bytes of indices. Blocks that cannot use a palette store all 32 signed coefficients. Matrix multiplication reads these records directly, expands codes into AVX2 registers and immediately consumes them in the dot product. When two tokens select the same expert, the kernel can share one weight read. Other tensor formats, larger batches and unsupported layouts keep the ordinary kernels.
+
+For 704- and 2112-input projections with no raw blocks in the current row range, the kernel processes two adjacent weight rows together. During MTP verification this gives four dot products per step, sharing each weight across two token columns and each activation across two rows. A final unpaired row and ranges with raw blocks use the single-row kernel. The Q8_0 packer also uses vector lookups to collect the exact set of codes for a block.
+
+The original GGUF stays mapped for prompt processing and fallback. Allow extra RAM for packed weights. The packer limits the total eligible source size to 8 GiB and caches a single target revision and packing mode in the process. In-flight requests retain their own references. On a new process the first request pays the setup cost again. The regular model fit estimate does not include this extra allocation. Leave `FYODOR_LAYER_LOAD` unset when measuring compression to avoid extra reads of the original mapping.
+
+```sh
+FYODOR_FUSED_WEIGHTS=auto FYODOR_FUSED_TRACE=1 NYA_TQ_FAST_TRANSFORM=1 \
+  fyodor chat --engine taffy --device cpu --threads 4 --kv-type turboquant4 \
+  --model "$MODEL" --draft-model "$MTP" --speculative-tokens 1 --prompt "Hello" --stats
+```
+
+With tracing enabled, `hit` records cache reuse. `raw` and `stored` compare the original and packed sizes of the selected matrices. `raw_reads` and `packed_reads` count logical bytes for just the rows that used the fused kernels. A shared two-token read counts once. Hardware cache effects and memory-controller activity are outside these counters. For a timing comparison, keep the same prompts, threads and MTP window, measure cold setup separately and repeat requests in a persistent backend.
+
+[The fused test](tests/verify_fused.c) includes build instructions. It checks signed coefficients, scale bytes, raw fallback and arbitrary row slices against GGML for one and two token columns. It frees the original weights before calling the fused kernel. On x86-64 Linux and MinGW Windows, link the test against the patched CPU build. It also runs dense and expert graphs with the original weight data zeroed after packing, checking the output and dispatch counters against GGML.
+
+#### Standalone lossless block compression benchmark
+
+The standalone [palette codec](tests/quant_block_codec.cpp) groups Q5_0 and Q8_0 blocks into pages. It preserves scale bytes and stores compatible blocks as four-bit indices into page-local palettes. Incompatible blocks escape to their original codes and pages that do not shrink stay raw. The benchmark accounts for headers and page offsets. It checks byte equality and compares reconstruction into an output buffer with an ordinary copy. This separate experiment measures materialization cost. Use the fused kernel tests above to check direct inference.
+
+Run from the Fyodor repository root on Linux with GCC and Node.js
+
+```sh
+node integration/llama/tests/quant_block_index.mjs "$MODEL" > tensors.txt
+g++ -std=c++17 -O3 -march=native -fopenmp integration/llama/tests/quant_block_codec.cpp -o codec
+./codec --test
+./codec "$MODEL" tensors.txt 256 7
+```
+
+The indexer selects supported quantized tensor spans in GGUF v3. The last two arguments set the sample limit in MiB and the number of timed passes. The sample represents stored bytes across the file. During one MoE forward pass only selected experts are active, so the fraction of bytes saved per token can be smaller.
 
 ### Build the bundled engine
 
@@ -81,7 +160,13 @@ Keep `taffy-cuda.dll` with all three matching NVIDIA DLLs on Windows. On Linux, 
 
 In Models, choose Taffy and enable CUDA split for the next launch. Restart Fyodor and load the GGUF using CPU for the native provider. With a compatible dense model, attention and the KV cache run on the GPU and feed-forward weights start on the CPU. For a server, set `FYODOR_SPLIT=host-ffn` before launch, or use a positive number of final transformer layers. Explicit settings override the desktop preference. A saved preference can fall back to CPU. An explicit CUDA request reports an error if unavailable.
 
-With `host-ffn`, use `--gpu-ffn-layers N` to place the gate, up and down projections of the final N blocks on the GPU. A numeric split already places those projections with their blocks. To keep attention and KV on CPU while offloading just those projections, leave `FYODOR_SPLIT` unset and pass `--gpu-ffn-layers N` without a `--device` argument.
+For the 658-tensor Gemma 4 26B A4B layout, `host-ffn` keeps both shared and routed feed-forward weights on the CPU. A numeric split such as `FYODOR_SPLIT=16` places the last 16 complete blocks, including their experts, on the GPU. The entire TurboQuant cache runs on CUDA in either case. Choose TurboQuant 4 in Models and select the matching MTP assistant. Check the memory plan for the chosen context. This model does not support a separate GPU FFN suffix.
+
+The 26B model has two additional options for numeric splits. Set `FYODOR_CUDA_VOCAB=1` to move the tied input and output weights and output norm to the GPU. Adding `FYODOR_CUDA_EXPERTS_ONLY=1` keeps only the earlier routed expert banks and their scales on the CPU. Attention, the router, shared FFNs and all KV then run on CUDA. For example, a split of 18 keeps 12 expert banks on the host and 18 on the GPU. Check the memory plan again after changing either option.
+
+CUDA splits reuse one CPU worker pool for the target and its MTP assistant within each request. Set `FYODOR_CUDA_THREADPOOL=0` to use GGML's default workers. Set `FYODOR_CUDA_OP_OFFLOAD=0` to keep small operations on their assigned backend. This prevents query normalization from crossing devices during verification. Expert-only placement already disables automatic operation offloading.
+
+For dense models with `host-ffn`, use `--gpu-ffn-layers N` to place the gate, up and down projections of the final N blocks on the GPU. A numeric split already places those projections with their blocks. To keep attention and KV on CPU while offloading just those projections, leave `FYODOR_SPLIT` unset and pass `--gpu-ffn-layers N` without a `--device` argument.
 
 ```sh
 fyodor doctor
@@ -167,10 +252,8 @@ To add the native CUDA diagnostic, use the same bootstrap command with `--cuda`.
 $env:NYA_COMPUTE = 'cpu'
 $env:FYODOR_TAFFY_LIBRARY = 'E:\fyodor-run\fork\bin\libllama.dll'
 $env:FYODOR_LLAMA_PAGE_SIZE = '32'
-$env:FYODOR_BACKEND_BIN = 'E:/fyodor-run/c23/fyodor-backend.exe'
-$env:FYODOR_TRAIN_BIN = 'E:/fyodor-run/c23/fyodor-train.exe'
-Set-Location frontend
-npm run desktop:dev
+fyodor doctor
+fyodor chat --engine taffy --device cpu --model .tools/tinyllama-q4_k_m.gguf --prompt "Hello"
 ```
 
 Only select a trusted, absolute library path. Keep its matching GGML libraries adjacent when using a dynamically linked development build. Page sizes 16, 32 and 64 opt into CPU paged attention with FP16 KV. Zero selects standard attention. On startup `companion.c` checks struct size, ABI, the shared decode ABI and capabilities. A missing or incompatible library leaves native operations available. The backend owns tokenization, sampling, output validation, stop handling and cancellation. The companion owns one context per request. CPU execution maps the original file. CUDA placement loads weights into separate host and device buffers. Model loading and context creation can take time.

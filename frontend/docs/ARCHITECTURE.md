@@ -31,7 +31,7 @@ client router, remote font dependency or server-rendered page.
 | `src/evaluation-data.js`, `src/evaluation-workspace.js` | Saved quality definitions/results, bounded checks, sequential local generation and human review | Existing generic store and generation; observed request timing is not native benchmark/loss. See `EVALUATIONS.md`. |
 | `src/evaluation-datasets.js`, `src/evaluation-dataset-picker.js`, `src/evaluation-editor.js` | Reusable test collections, strict file interchange, exact source revisions and explicit mappings; shared paged case markup | Parent owns writes/editor replacement; no implicit correctness or trainer-format reinterpretation. See `EVALUATION_DATASETS.md`. |
 | `src/api.js` | Authenticated local HTTP and compatible external endpoint requests | Keep protocol details here, never in rendering templates. |
-| `src/platform.js` | Tauri connection, native pickers and desktop commands | Browser mode must report unavailable desktop-only operations. |
+| `src/platform.js` | Browser API configuration and test command fixtures | Browser mode must report unavailable desktop-only operations. |
 | `src/stream.js` | Bounded remote SSE decoding | Preserve cancellation and split UTF-8 behavior. |
 | `src/message.js`, `src/syntax.js` | Escaping, text/code rendering, lexical highlighting | Untrusted text must remain inert. |
 | `src/revision-comparison.js` | Bounded exact line comparison and lazy disclosure shared by authoring views | Read-only snapshots; no writes, grants or editor replacement. See `REVISION_COMPARISON.md`. |
@@ -77,7 +77,7 @@ their entire form on each token/log line.
 | Context principal UUID | `fyodor-context-identity` localStorage | Explicit grant identity; not a login or network credential. |
 | Resource namespace, drafts, current pages, previews | Current JS window memory | Unsaved resource drafts are not a durable autosave. |
 | Saved resources, revisions, grants, receipts | Native store | Frontend never becomes the canonical database. |
-| Local bearer token | Connection returned by Tauri, cached in memory | Browser development uses Vite environment configuration. Do not print it. |
+| Local bearer token | Vite configuration for an explicitly started local server | Browser development uses Vite environment configuration. Do not print it. |
 | Remote API key | Memory unless user selects Remember | Remember writes the key into session localStorage. |
 
 Explore, Resources, Writing, Datasets, Agents, Workflows and Evaluations warn on window unload with a dirty draft where

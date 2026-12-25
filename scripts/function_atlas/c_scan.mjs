@@ -281,6 +281,12 @@ const callbacks = {
   pthread_create: [2],
   atexit: [0],
   thrd_create: [1],
+  g_timeout_add: [1],
+  g_idle_add: [0],
+  g_thread_new: [1],
+  g_main_context_invoke: [1],
+  g_task_new: [2],
+  g_task_run_in_thread: [1],
   sqlite3_exec: [2],
   sqlite3_busy_handler: [1],
   sqlite3_progress_handler: [2],
@@ -315,6 +321,11 @@ const packages = [
   [/^ggml_/, 'GGML'],
   [/^mtmd_/, 'MTMD'],
   [/^sqlite3_/, 'SQLite'],
+  [/^gtk_/, 'GTK'],
+  [/^gdk_/, 'GDK'],
+  [/^g_(signal|object|type)_/, 'GObject'],
+  [/^g_(application|file|subprocess|task|cancellable)_/, 'GIO'],
+  [/^g_/, 'GLib'],
   [/^vk[A-Z]/, 'Vulkan'],
 ];
 const api = (f) => packages.find(([pattern]) => pattern.test(f))?.[1];
@@ -548,6 +559,11 @@ function link({ defs, add }, index, internal, macros, calls, source, simd) {
           ext(api(sym) || 'Dynamic library', sym, isLoad ? 'dispatch' : 'external');
       }
       let f = index.has(raw) ? raw : (aliases.get(p).get(raw) ?? raw);
+      // GTK signal handlers may be passed directly or through a button helper.
+      if (f === 'G_CALLBACK' && args[0]) {
+        local(args[0].trim(), 'callback');
+        continue;
+      }
       if (vendor(p) && syscalls.has(f)) {
         const sym = syscalls.get(f);
         ext(classify(p, sym) || (/^[A-Z]/.test(sym) ? 'Windows API' : 'POSIX'), sym, 'dispatch');

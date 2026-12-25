@@ -18,7 +18,7 @@ export function installAdvancedOptions(settings) {
 }
 
 async function checkForUpdate(version, signal) {
-  if (window.__TAURI_INTERNALS__) return invokeDesktop('atlas_update', { version });
+  if ((import.meta.env.DEV && window.fyodorTestHost)) return invokeDesktop('atlas_update', { version });
   if (import.meta.env.DEV) {
     const response = await fetch('/__fyodor/atlas?version=' + version, { cache: 'no-store', signal });
     if (!response.ok) throw Error('Watcher unavailable');
@@ -106,7 +106,7 @@ export function openFunctionAtlas(settings) {
         ' references';
       if (initial) {
         frame.focus();
-        if (window.__TAURI_INTERNALS__ || import.meta.env.DEV) {
+        if ((import.meta.env.DEV && window.fyodorTestHost) || import.meta.env.DEV) {
           timer = setInterval(poll, 2000);
           document.addEventListener('visibilitychange', poll, { signal });
           void poll();

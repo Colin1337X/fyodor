@@ -39,9 +39,9 @@ export function scan(files) {
       if (ext === '.cmd') {
         if (/^\s*(?:@?rem\b|::|echo|set\b|if not exist)/i.test(row)) continue;
         const call = row.match(/^\s*call\s+"?([^"]+?\.bat)\b/i),
-          app = row.match(/\b(?:fyodor|fyodor-tui|fyodor-desktop)\.exe\b/i);
+          app = row.match(/\bfyodor(?:-(tui|gui))?\.exe\b/i);
         if (call) add(p, ['Windows batch', win32.basename(call[1])], line, 'external');
-        else if (app) add(p, ['Fyodor CLI', app[0]], line, 'external');
+        else if (app) add(p, ['Fyodor ' + (app[1] || 'cli').toUpperCase(), app[0]], line, 'external');
       } else if (ext === '.comp') {
         const fn = row.match(/^\s*void\s+(\w+)\s*\(/);
         if (fn) {

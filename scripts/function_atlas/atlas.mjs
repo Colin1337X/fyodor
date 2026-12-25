@@ -43,7 +43,7 @@ const scanners = {
 const formats = {
   c: ['.c', '.h', '.cpp', '.cu', '.inc'],
   cs: ['.cs'],
-  web: ['.js', '.mjs', '.rs'],
+  web: ['.js', '.mjs'],
   extra: ['.ptx', '.sass', '.comp', '.cmd', '.cmake'],
   pwsh: ['.ps1'],
 };
@@ -230,7 +230,7 @@ function heartbeat(path, status, published = version) {
 function publish(status) {
   phase = status;
   heartbeat(file('live.css'), phase);
-  // A removable drive may go away. Keep the main graph and desktop available,
+  // A removable drive may go away. Keep the main graph available,
   // and retry the export on the next heartbeat without reindexing anything.
   let dest;
   try {
@@ -336,7 +336,6 @@ function relevant(name, event) {
   return (
     !!group(p) ||
     p.endsWith('.gitignore') ||
-    p.endsWith('Cargo.lock') ||
     p.endsWith('template.html') ||
     p.endsWith('app-icon.svg') ||
     p.endsWith('package-lock.json') ||

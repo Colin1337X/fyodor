@@ -8,8 +8,13 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$version = (Get-Content -LiteralPath "$root\frontend\package.json" -Raw | ConvertFrom-Json).version
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'A numeric release version is required.' }
+function Get-FyodorVersion([string]$CMakeLists) {
+    if ($CMakeLists -notmatch '(?m)^project\(fyodor\s+VERSION\s+(\d+\.\d+\.\d+)\s') {
+        throw 'CMakeLists.txt must declare a numeric Fyodor release version.'
+    }
+    return $Matches[1]
+}
+$version = Get-FyodorVersion (Get-Content -LiteralPath "$root\CMakeLists.txt" -Raw)
 $manifest = [xml](Get-Content -LiteralPath "$PSScriptRoot\app.manifest" -Raw)
 if ($manifest.assembly.assemblyIdentity.version -ne "$version.0") {
     throw "Update the Setup application manifest to match Fyodor $version."
@@ -22,15 +27,23 @@ if ($SourceArchive) {
     $sourceZip = [IO.Compression.ZipFile]::OpenRead($sourcePath)
     try {
         $script = $sourceZip.GetEntry('scripts/installer/compile.ps1')
-        $package = $sourceZip.GetEntry('frontend/package.json')
+        $package = $sourceZip.GetEntry('CMakeLists.txt')
         if (!$script -or !$script.Length -or !$package -or !$package.Length -or $package.Length -gt 1MB) {
-            throw 'The source ZIP must contain scripts/installer/compile.ps1 and frontend/package.json at its root.'
+            throw 'The source ZIP must contain scripts/installer/compile.ps1 and CMakeLists.txt at its root.'
         }
         $reader = [IO.StreamReader]::new($package.Open())
-        try { $sourceVersion = ($reader.ReadToEnd() | ConvertFrom-Json).version } finally { $reader.Dispose() }
+        try { $sourceVersion = Get-FyodorVersion $reader.ReadToEnd() } finally { $reader.Dispose() }
         if ($sourceVersion -cne $version) { throw "The source ZIP must contain Fyodor $version." }
         if (!$TestBuild) {
-            foreach ($name in 'CMakeLists.txt', 'integration/llama/build_taffy.mjs', 'integration/llama/taffy_cuda.mjs',
+            foreach ($name in 'backend/CMakeLists.txt', 'backend/core/fyodor_launcher.c',
+                'gui/main.c', 'gui/gui.h', 'gui/library.c', 'gui/playground.c', 'gui/style.css', 'gui/assets.cmake',
+                'gui/inference.c', 'gui/models.c', 'gui/chat.c', 'gui/chat_store.c', 'gui/training.c',
+                'gui/syntax.h', 'gui/writing.h', 'gui/chat_store.h', 'gui/remote.h', 'gui/resources.h', 'gui/tavern_store.h',
+                'gui/tavern.c', 'gui/tavern_store.c', 'gui/agents.c', 'gui/remote.c', 'gui/api.c',
+                'gui/workflows.c', 'gui/evaluations.c', 'gui/dashboard.c', 'gui/resources.c',
+                'gui/context.c', 'gui/datasets.c', 'gui/benchmarks.c', 'gui/report_json.h', 'gui/atlas.c', 'gui/updates.c',
+                'scripts/function_atlas/snapshot.json.gz', 'gui/fyodor.rc.in', 'gui/icons/icon.ico', 'gui/icons/128x128.png',
+                'integration/llama/build_taffy.mjs', 'integration/llama/taffy_cuda.mjs',
                 'integration/llama/manifest.json', 'integration/llama/fyodor.patch',
                 'scripts/release/smoke-backend.mjs', 'scripts/release/taffy-runtime.mjs') {
                 $component = $sourceZip.GetEntry($name)
@@ -92,7 +105,7 @@ $name = "Fyodor-$version-windows-x64-installer.exe"
 if ($TestBuild) { $name = "TEST-$name" }
 $exe = Join-Path $output $name
 $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-$icons = "$root\frontend\src-tauri\icons"
+$icons = "$root\gui\icons"
 $intermediate = Join-Path $output ('obj-' + [Guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($intermediate)
 try {
@@ -112,7 +125,7 @@ namespace FyodorSetup {
 "@ | Set-Content -LiteralPath $info -Encoding ascii
     $flags = @('/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/codepage:65001',
         "/win32icon:$icons\icon.ico", "/win32manifest:$PSScriptRoot\app.manifest",
-        "/resource:$PSScriptRoot\Setup.xaml,Setup.xaml", "/resource:$icons\128x128@2x.png,Logo.png",
+        "/resource:$PSScriptRoot\Setup.xaml,Setup.xaml", "/resource:$icons\128x128.png,Logo.png",
         '/r:System.Core.dll','/r:System.IO.Compression.dll','/r:System.Windows.Forms.dll',
         '/r:System.Xaml.dll','/r:System.Drawing.dll',
         "/r:$fw\WPF\PresentationCore.dll", "/r:$fw\WPF\PresentationFramework.dll",

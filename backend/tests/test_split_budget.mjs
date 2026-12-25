@@ -44,6 +44,72 @@ const native = {
 };
 const plan = (opts) => split_budget(graph, native, opts);
 const { FYODOR_SPLIT_TEST_MODEL: model, FYODOR_SPLIT_TEST_PLANNER: planner } = process.env;
+// Optional HauhauCS Gemma 4 26B A4B QAT Q4_K_M fixture. A CPU-only planner
+// can check the tensor placement and must still decline CUDA admission.
+const moe = process.env.FYODOR_SPLIT_TEST_MOE_MODEL;
+test('Gemma 4 26B A4B shared FFN, router and expert bank placement', { skip: !(moe && planner) }, () => {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !/^(NYA_|FYODOR_)/i.test(k)),
+  );
+  const preview = (policy, settings = {}) => JSON.parse(execFileSync(planner, [moe, '512', 'taffy'], {
+    timeout: 120000, stdio: 'pipe', windowsHide: true, env: { ...env, FYODOR_SPLIT: policy, ...settings },
+  }));
+  // Byte sums from the GGUF directory. host-ffn includes the router and
+  // scales with the projections. Numeric splits move entire blocks.
+  for (const [policy, ram, vram, kv] of [
+    ['host-ffn', 16739502080, 646243448, 115343360],
+    ['16', 8704533560, 8681212992, 60817408],
+    ['30', 1211116544, 16174628984, 115343360],
+  ]) {
+    const a = preview(policy);
+    assert.equal(a.supported, true, a.reason);
+    assert.deepEqual([a.split, a.compute, a.gpu_ffn_layers], [policy, 'cuda', 0]);
+    assert.deepEqual([a.ram.weights, a.vram.weights, a.vram.kv], [ram, vram, kv]);
+    assert.equal(a.ram.kv + a.vram.kv, 115343360);
+    // The host budget allows a second copy of the tied output. Only the
+    // 16-layer suffix has a global layer on each device and two RoPE tables.
+    assert.equal(ram + vram, a.weights_bytes + 605552640 + (policy === '16' ? 1024 : 0));
+    if (!a.vram.total || a.vram.required > a.vram.free || a.ram.required > a.ram.free)
+      assert.equal(a.fit, false);
+
+    const b = preview(policy, {
+      FYODOR_CUDA_VOCAB: '1',
+      FYODOR_CUDA_EXPERTS_ONLY: policy === '16' ? '0' : '1',
+    });
+    const gpuHead = policy !== 'host-ffn';
+    // The shared 262144 x 2816 Q6_K table occupies one CUDA allocation.
+    // The output norm is a distinct 2816-element F32 tensor.
+    assert.equal(b.ram.weights, ram - (gpuHead ? 2 * 605552640 + 11264 : 0));
+    assert.equal(b.vram.weights, vram + (gpuHead ? 605552640 + 11264 : 0));
+    assert.equal(b.vram.kv, kv);
+    assert.equal(b.ram.kv, a.ram.kv);
+  }
+  for (const value of ['0', 'true'])
+    assert.equal(preview('16', { FYODOR_CUDA_VOCAB: value }).vram.weights, 8681212992);
+  // Without GPU vocabulary placement, the experts-only preference is inert.
+  const unchanged = preview('16', { FYODOR_CUDA_EXPERTS_ONLY: '1' });
+  assert.equal(unchanged.vram.weights, 8681212992);
+  assert.equal(unchanged.vram.kv, 60817408);
+  // Sums of gate_up_exps.weight, down_exps.weight and down_exps.scale in
+  // the CPU prefix. All shared weights, RoPE and attention are on CUDA.
+  for (const [policy, banks] of [
+    ['1', 14575090176],
+    ['18', 6090135552],
+    ['19', 5535045120],
+    ['29', 555090432],
+  ]) {
+    const c = preview(policy, {
+      FYODOR_CUDA_VOCAB: '1',
+      FYODOR_CUDA_EXPERTS_ONLY: '1',
+    });
+    assert.equal(c.gpu_layers, Number(policy));
+    assert.equal(c.ram.weights, banks);
+    assert.equal(c.vram.weights, c.weights_bytes - banks);
+    assert.equal(c.ram.kv, 0);
+    assert.equal(c.vram.kv, 115343360);
+  }
+  assert.throws(() => preview('31'), e => e.stderr.includes('FYODOR_SPLIT'));
+});
 test('local QAT directory', { skip: !model }, () => assert.deepEqual(inventory(model), graph));
 test('native placement', { skip: !(model && planner) }, () => {
   const env = Object.fromEntries(
@@ -76,6 +142,14 @@ test('native placement', { skip: !(model && planner) }, () => {
   }
   const off = preview('0', { FYODOR_LLAMA_PAGE_SIZE: '32' });
   assert.deepEqual([off.compute, off.page_size, 'split' in off], ['cpu', 32, false]);
+  const denseHead = preview('29', {
+    FYODOR_CUDA_VOCAB: '1',
+    FYODOR_CUDA_EXPERTS_ONLY: '1',
+  });
+  assert.equal(denseHead.vram.weights, plans[29].vram.weights);
+  assert.equal(denseHead.ram.weights, plans[29].ram.weights);
+  assert.equal(denseHead.vram.kv, plans[29].vram.kv);
+  assert.equal(denseHead.ram.kv, plans[29].ram.kv);
   const cpu = preview('host-ffn', {}, 'cpu');
   assert.deepEqual([cpu.engine, cpu.vram.weights], ['nya', 0]);
   assert(!preview('29', { CUDA_VISIBLE_DEVICES: '0' }).fit);

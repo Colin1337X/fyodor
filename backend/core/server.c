@@ -961,7 +961,7 @@ static int nya_socket_send_until(nya_socket socket_value, const char *data, size
     return 0;
 }
 
-/* Permit only the known Tauri origins and local development servers. */
+/* Permit configured origins and local development servers. */
 static int nya_origin_allowed(const nya_server *server, const char *origin)
 {
     const char *port;
@@ -969,12 +969,6 @@ static int nya_origin_allowed(const nya_server *server, const char *origin)
 
     /* Non-browser clients normally omit Origin and are allowed through auth. */
     if (origin[0] == '\0') {
-        return 1;
-    }
-
-    if (strcmp(origin, "tauri://localhost") == 0 ||
-        strcmp(origin, "http://tauri.localhost") == 0 ||
-        strcmp(origin, "https://tauri.localhost") == 0) {
         return 1;
     }
 
