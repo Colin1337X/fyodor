@@ -5,6 +5,8 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $core = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\Package.cs')).Path
+$lzms = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\Lzms.cs')).Path
+if (!('FyodorSetup.Lzms' -as [type])) { Add-Type -Path $lzms }
 $runtime = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\gtk-runtime.txt')).Path
 $tests = Join-Path $PSScriptRoot 'PackageTests.cs'
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -91,6 +93,20 @@ function New-EmbeddedFixture([string]$Scenario, [string]$Previous) {
             } finally { $stream.Dispose() }
         }
     } finally { $zip.Dispose() }
+    $resource = 'Fyodor.zip'
+    $expandedHash = ''
+    $expandedBytes = 0
+    if ($Previous -eq '0.5.1' -and $Scenario -ne 'before') {
+        $expandedHash = (Get-FileHash -LiteralPath $zipPath).Hash
+        $expandedBytes = (Get-Item -LiteralPath $zipPath).Length
+        $resource = 'Fyodor.zip.lzms'
+        [FyodorSetup.Lzms]::Pack($zipPath, "$zipPath.lzms")
+        $zipPath += '.lzms'
+        if ($Scenario -eq 'bad-size') { $expandedBytes++ }
+        if ($Scenario -eq 'oversized') { $expandedBytes = [FyodorSetup.Lzms]::MaxBytes + 1 }
+        if ($Scenario -eq 'bad-expanded-hash') { $expandedHash = '0' * 64 }
+        if ($Scenario -eq 'damaged') { [IO.File]::WriteAllBytes($zipPath, [byte[]](1,2,3,4)) }
+    }
     $digest = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
     if ($Scenario -eq 'bad-hash') { $digest = '0' * 64 }
     [IO.File]::WriteAllText($uninstaller, $version + ':Uninstall.exe', $utf8)
@@ -101,10 +117,12 @@ namespace FyodorSetup {
         internal const string Previous = "$Previous";
         internal const string Release = "$release";
         internal const string PackageSha256 = "$digest";
+        internal static readonly int ExpandedBytes = $expandedBytes;
+        internal const string ExpandedSha256 = "$expandedHash";
     }
 }
 "@, $utf8)
-    & $compiler /nologo /target:exe /langversion:5 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$exe" "/resource:$runtime,GtkRuntime.txt" "/resource:$zipPath,Fyodor.zip" "/resource:$uninstaller,Uninstall.exe" $core $info $tests
+    & $compiler /nologo /target:exe /langversion:5 /define:FYODOR_INSTALLER /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$exe" "/resource:$runtime,GtkRuntime.txt" "/resource:$zipPath,$resource" "/resource:$uninstaller,Uninstall.exe" $core $lzms $info $tests
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $Scenario" }
     & $exe $Scenario
     if ($LASTEXITCODE -ne 0) { throw "Package test failed for $Scenario" }
@@ -113,18 +131,20 @@ namespace FyodorSetup {
 if (Test-Path -LiteralPath $sandbox) { throw 'Test directory already exists' }
 $null = New-Item -Path $sandbox -ItemType Directory
 try {
-    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.5.0') {
+    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.5.0', '0.5.1') {
         Write-Output "Testing Windows upgrade from $prior to $release"
         $scenarios = @('before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
             'old-root', 'no-fonts', 'no-themes', 'gateway')
         if ($prior -eq '0.4.1') { $scenarios += 'partial-cuda', 'mixed-cuda', 'cuda-both' }
-        if ($prior -eq '0.5.0') { $scenarios += 'gtk-missing', 'gtk-injected', 'gtk-schemas' }
+        if ($prior -in '0.5.0','0.5.1') { $scenarios += 'gtk-missing', 'gtk-injected', 'gtk-schemas' }
+        if ($prior -eq '0.5.1') { $scenarios += 'bad-size', 'oversized', 'bad-expanded-hash', 'damaged' }
         $scenarios += 'after'
         foreach ($scenario in $scenarios) { New-EmbeddedFixture $scenario $prior }
     }
     New-EmbeddedFixture cuda-bundle 0.4.3
     New-EmbeddedFixture cuda-bundle 0.4.4
     New-EmbeddedFixture cuda-bundle 0.5.0
+    New-EmbeddedFixture cuda-bundle 0.5.1
 } finally {
     $item = Get-Item -LiteralPath $sandbox -Force
     if ($item.Name -ne $runName -or $item.FullName -ne $sandbox -or

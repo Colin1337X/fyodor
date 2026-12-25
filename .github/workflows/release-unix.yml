@@ -56,6 +56,7 @@ jobs:
       - name: Build native CPU executables
         run: |
           cmake -S . -B build-cpu -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFYODOR_GUI=ON \
+            -DFYODOR_MAC_SHARED_SQLITE=${{ runner.os == 'macOS' && 'ON' || 'OFF' }} \
             -DNYA_C_STANDARD=17 -DNYA_ENABLE_COMPANIONS=ON -DNYA_ENABLE_CUDA=OFF \
             -DNYA_ENABLE_MLX=OFF -DNYA_ENABLE_ROCM=OFF -DNYA_ENABLE_VULKAN=OFF
           cmake --build build-cpu --parallel 3 --target \

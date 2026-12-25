@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(fyodor VERSION 0.5.1 LANGUAGES C)
+project(fyodor VERSION 0.5.2 LANGUAGES C)
 
 # Both entry points compile only C; the backend can also build by itself.
 include(CTest)

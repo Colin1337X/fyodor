@@ -35,7 +35,8 @@ tar -xzf "dist/$ASSET-tools.tar.gz" --strip-components=1 -C "$work/tools"
 install -m 755 build-cpu/fyodor-gui "$work/tools/"
 fy_platform_bundle "$work/tools"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname Fyodor -srcfolder "$stage" -fs HFS+ -format ULMO "$image"
+hdiutil create -volname Fyodor -srcfolder "$stage" -fs HFS+ -format UDRW "$work/stage.dmg"
+hdiutil convert "$work/stage.dmg" -format ULMO -o "$image"
 codesign --force --sign - --timestamp=none "$image"
 codesign --verify --strict "$image"
 hdiutil verify "$image"
@@ -55,6 +56,11 @@ plutil -lint "$plist"
 test "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" = "$RELEASE_VERSION"
 test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = fyodor-gui
 codesign --verify --deep --strict "$app"
+test -s "$app/Contents/Frameworks/libfyodor-sqlite.dylib"
+test ! -e "$bin/libfyodor-sqlite.dylib"
+for tool in fyodor fyodor-gui fyodor-tui fyodor-backend; do
+  otool -L "$bin/$tool" | grep -F '@loader_path/../Frameworks/libfyodor-sqlite.dylib '
+done
 for file in "$bin"/fyodor* "$bin/taffy/libtaffy.dylib"; do
   test -x "$file"
   test "$(lipo -archs "$file")" = "$arch"

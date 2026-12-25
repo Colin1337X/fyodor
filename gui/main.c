@@ -137,6 +137,9 @@ static void on_layout(GdkSurface *surface, int width, int height, Workspace *app
     (void)surface;
     if (height < 930) gtk_widget_add_css_class(app->root, "short-nav");
     else gtk_widget_remove_css_class(app->root, "short-nav");
+    /* The surface can include decorations and shadows above the sidebar. */
+    if (height < 790) gtk_widget_add_css_class(app->root, "compact-nav");
+    else gtk_widget_remove_css_class(app->root, "compact-nav");
     if (height < 560) gtk_widget_add_css_class(app->root, "low");
     else gtk_widget_remove_css_class(app->root, "low");
     gboolean small = width < 850, compact = width < 1080;
@@ -208,11 +211,28 @@ static void change_page(GtkWidget *source, Workspace *app)
 static void filter_pages(GtkWidget *source, Workspace *app)
 {
     const char *query = gtk_editable_get_text(GTK_EDITABLE(source));
+    gboolean any = FALSE;
     for (int i = 0; i < PAGE_COUNT; ++i) {
         if (!app->links[i]) continue;
-        gtk_widget_set_visible(app->links[i], !*query || g_str_match_string(query, destinations[i].name, TRUE));
+        gboolean match = !*query || g_str_match_string(query, destinations[i].name, TRUE);
+        if (!match && i == PAGE_SETTINGS)
+            match = g_str_match_string(query, "Updates appearance keyboard shortcuts connections function atlas", TRUE);
+        gtk_widget_set_visible(app->links[i], match);
+        any |= match;
         GtkWidget *group = g_object_get_data(G_OBJECT(app->links[i]), "group");
         if (group) gtk_widget_set_visible(group, !*query);
+    }
+    gtk_widget_set_visible(app->no_pages, !any);
+    gtk_entry_set_icon_from_icon_name(GTK_ENTRY(source), GTK_ENTRY_ICON_SECONDARY,
+                                      *query ? "edit-clear-symbolic" : NULL);
+}
+
+static void clear_filter(GtkEntry *source, GtkEntryIconPosition position, Workspace *app)
+{
+    (void)app;
+    if (position == GTK_ENTRY_ICON_SECONDARY) {
+        gtk_editable_set_text(GTK_EDITABLE(source), "");
+        gtk_widget_grab_focus(GTK_WIDGET(source));
     }
 }
 
@@ -380,13 +400,21 @@ static void build_nav(Workspace *app)
     append(brand, back);
     append(nav, brand);
     app->filter = gtk_entry_new();
+#ifdef __APPLE__
+    gtk_entry_set_placeholder_text(GTK_ENTRY(app->filter), "Find a page   Cmd+K");
+#else
     gtk_entry_set_placeholder_text(GTK_ENTRY(app->filter), "Find a page   Ctrl+K");
+#endif
     gtk_widget_add_css_class(app->filter, "search");
     g_signal_connect(app->filter, "changed", G_CALLBACK(filter_pages), app);
+    g_signal_connect(app->filter, "icon-release", G_CALLBACK(clear_filter), app);
     g_signal_connect(app->filter, "activate", G_CALLBACK(open_first), app);
     append(nav, app->filter);
     GtkWidget *links = box(GTK_ORIENTATION_VERTICAL, 1, NULL);
     append(nav, scroll(links));
+    app->no_pages = label("No matching pages", "empty");
+    gtk_widget_set_visible(app->no_pages, FALSE);
+    append(links, app->no_pages);
     for (int i = 0; i < PAGE_COUNT; ++i) {
         if (!app->views[i]) continue;
         const Destination *d = &destinations[i];
@@ -543,6 +571,12 @@ static gboolean layout_test(Workspace *app)
     toggle_list(NULL, app);
     toggle_nav(NULL, app);
     ok = ok && gtk_widget_get_visible(app->navigation) && !gtk_widget_get_visible(app->main);
+    gtk_editable_set_text(GTK_EDITABLE(app->filter), "zzzz");
+    ok = ok && gtk_widget_get_visible(app->no_pages);
+    gtk_editable_set_text(GTK_EDITABLE(app->filter), "updates");
+    ok = ok && !gtk_widget_get_visible(app->no_pages) && gtk_widget_get_visible(app->links[PAGE_SETTINGS]);
+    open_first(NULL, app);
+    ok = ok && app->active == PAGE_SETTINGS && !*gtk_editable_get_text(GTK_EDITABLE(app->filter));
     go_to(app, PAGE_CHAT);
     ok = ok && !gtk_widget_get_visible(app->navigation) && gtk_widget_get_visible(app->main);
     on_layout(NULL, 940, 720, app);

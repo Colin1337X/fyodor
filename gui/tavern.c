@@ -2029,7 +2029,7 @@ GtkWidget *build_tavern(Workspace *app)
                              0, 0, NULL);
     load_preferences(app);
     GtkWidget *page = box(GTK_ORIENTATION_VERTICAL, 0, NULL);
-    tv->top = box(GTK_ORIENTATION_HORIZONTAL, 2, NULL);
+    tv->top = box(GTK_ORIENTATION_HORIZONTAL, 2, "tavern-toolbar");
     gtk_widget_set_halign(tv->top, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_top(tv->top, 5);
     gtk_widget_set_margin_bottom(tv->top, 5);

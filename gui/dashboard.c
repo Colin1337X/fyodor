@@ -411,7 +411,8 @@ static GtkWidget *settings(Workspace *app)
     gtk_check_button_set_active(GTK_CHECK_BUTTON(large), g_key_file_get_boolean(app->prefs, "Desktop", "large", NULL));
     append(desktop, button("Switch light or dark theme", NULL, G_CALLBACK(change_theme), app));
     appearance_controls(app, desktop);
-    append(services, build_updates(app));
+    /* Keep updates near the top when the two columns stack. */
+    append(local, build_updates(app));
     append(services, build_remote(app));
     GtkWidget *data = pane(local, "WORKSPACE");
     GtkWidget *path = caption(app->path, "name");
@@ -419,10 +420,15 @@ static GtkWidget *settings(Workspace *app)
     append(data, path);
     append(data, caption(app->scope, "muted"));
     append(data, caption("Use --store and --namespace to switch workspaces. Preferences and conversation history are stored beside the library.", "muted"));
-    append(pane(local, "KEYBOARD SHORTCUTS"), keyboard_shortcuts());
+    GtkWidget *shortcuts = gtk_expander_new("Keyboard shortcuts");
+    gtk_widget_add_css_class(shortcuts, "card");
+    GtkWidget *keys = keyboard_shortcuts();
+    gtk_widget_set_margin_top(keys, 10);
+    gtk_expander_set_child(GTK_EXPANDER(shortcuts), keys);
+    append(local, shortcuts);
     GtkWidget *advanced = pane(body, "ADVANCED");
     append(advanced, build_atlas(app));
-    return responsive_page(body, columns, 908);
+    return responsive_page(body, columns, 784);
 }
 
 void dashboard_sync(Workspace *app)

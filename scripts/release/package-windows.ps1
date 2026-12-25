@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory=$true)][string]$TaffyDirectory,
     [Parameter(Mandatory=$true)][string]$NvrtcDirectory,
     [string]$GtkPackageDirectory,
-    [Parameter(Mandatory=$true)][string]$OutputDirectory
+    [Parameter(Mandatory=$true)][string]$OutputDirectory,
+    [string]$SevenZip = "$env:ProgramFiles\7-Zip\7z.exe"
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -108,31 +109,57 @@ GTK, Adwaita and runtime library licenses and source links are in gtk/NOTICE.txt
 if (($files.Count + $text.Count) -ne 26) { throw 'Unexpected Windows package inventory.' }
 $binary = [ordered]@{}
 Get-GtkRuntime $root $cache $GtkPackageDirectory $files $text $binary
-$temp = Join-Path $dest ([Guid]::NewGuid().ToString('N') + '.tmp')
+$paths = @($files.Keys) + @($text.Keys) + @($binary.Keys)
+$temp = Join-Path $dest ([Guid]::NewGuid().ToString('N') + '.zip')
+$stage = "$temp.stage"
 try {
-    $zip = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
+    # Keep the same explicit inventory and local DOS timestamps for either
+    # compressor. Explorer and .NET Framework both support ordinary Deflate.
+    $null = [IO.Directory]::CreateDirectory($stage)
+    $names = foreach ($path in $paths) {
+        $entry = "$name/$path"
+        $file = Join-Path $stage $entry
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        if ($files.Contains($path)) {
+            $source = $files[$path]
+            if ($path -match '\.(exe|dll)$') { Assert-X64Binary $source }
+            [IO.File]::Copy($source, $file)
+            [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal)
+        } elseif ($binary.Contains($path)) {
+            [IO.File]::WriteAllBytes($file, $binary[$path])
+        } else {
+            $data = ($text[$path] -replace '\r?\n', [Environment]::NewLine) + [Environment]::NewLine
+            [IO.File]::WriteAllBytes($file, [Text.Encoding]::UTF8.GetBytes($data))
+        }
+        if (!(Get-Item -LiteralPath $file).Length) { throw "Empty package input $path" }
+        [IO.File]::SetLastWriteTime($file, [datetime]::new(1980,1,1))
+        $entry
+    }
+    if ($SevenZip -and [IO.File]::Exists($SevenZip)) {
+        $tool = (Get-Item -LiteralPath $SevenZip).FullName
+        Push-Location -LiteralPath $stage
+        try {
+            & $tool a -tzip -mm=Deflate -mx=9 -mfb=258 -mpass=7 -mtc=off -mta=off -bd -bso0 $temp @names
+            if ($LASTEXITCODE) { throw '7-Zip failed to compress the portable archive.' }
+        } finally { Pop-Location }
+    } else {
+        Write-Warning 'Using .NET Deflate. Install 7-Zip or pass -SevenZip for a smaller release ZIP.'
+        $zip = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($entry in $names) {
+                $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $stage $entry), $entry)
+            }
+        } finally { $zip.Dispose() }
+    }
+    $zip = [IO.Compression.ZipFile]::OpenRead($temp)
     try {
-        foreach ($path in (@($files.Keys) + @($text.Keys) + @($binary.Keys))) {
-            $item = $zip.CreateEntry("$name/$path", [IO.Compression.CompressionLevel]::Optimal)
-            $item.LastWriteTime = [DateTimeOffset]::new(1980,1,1,0,0,0,[TimeSpan]::Zero)
-            $stream = $item.Open()
-            try {
-                if ($files.Contains($path)) {
-                    $source = $files[$path]
-                    if ($path -match '\.(exe|dll)$') { Assert-X64Binary $source }
-                    $inputFile = [IO.File]::OpenRead($source)
-                    try {
-                        if (!$inputFile.Length) { throw "Empty package input $source" }
-                        $inputFile.CopyTo($stream)
-                    } finally { $inputFile.Dispose() }
-                } elseif ($binary.Contains($path)) {
-                    $data = $binary[$path]
-                    $stream.Write($data, 0, $data.Length)
-                } else {
-                    $data = [Text.Encoding]::UTF8.GetBytes(($text[$path] -replace '\r?\n', [Environment]::NewLine) + [Environment]::NewLine)
-                    $stream.Write($data, 0, $data.Length)
-                }
-            } finally { $stream.Dispose() }
+        if ($zip.Entries.Count -ne $names.Count) { throw 'Unexpected portable archive entry count.' }
+        foreach ($entry in $names) {
+            $stream = $zip.GetEntry($entry).Open()
+            try { $digest = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+            if ($digest -ne (Get-FileHash -LiteralPath (Join-Path $stage $entry)).Hash) {
+                throw "Compressed entry differs from package input $entry"
+            }
         }
     } finally { $zip.Dispose() }
     if ([IO.File]::Exists($archive)) {
@@ -144,4 +171,10 @@ try {
     Get-FileHash -LiteralPath $archive -Algorithm SHA256
 } finally {
     if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    if ([IO.Directory]::Exists($stage)) {
+        foreach ($path in $paths) { [IO.File]::Delete((Join-Path $stage "$name/$path")) }
+        Get-ChildItem -LiteralPath $stage -Directory -Recurse | Sort-Object FullName -Descending |
+            ForEach-Object { [IO.Directory]::Delete($_.FullName, $false) }
+        [IO.Directory]::Delete($stage, $false)
+    }
 }

@@ -184,6 +184,15 @@ namespace FyodorSetup
             return data;
         }
 
+        static MemoryStream ExpandVerified(Stream data)
+        {
+            if (BuildInfo.ExpandedBytes == 0) return null;
+            var expanded = Lzms.Expand(data, BuildInfo.ExpandedBytes);
+            Require(Digest(expanded) == BuildInfo.ExpandedSha256, "The uncompressed package failed its integrity check.");
+            expanded.Position = 0;
+            return expanded;
+        }
+
         static void Copy(Stream input, string target, long length, string name)
         {
             using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write))
@@ -235,11 +244,13 @@ namespace FyodorSetup
             foreach (string dir in Directories) Directory.CreateDirectory(At(stage, dir));
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var payload = new Dictionary<string, string>(StringComparer.Ordinal);
-            using (Stream data = Resource("Fyodor.zip"))
+            bool packed = BuildInfo.ExpandedBytes != 0;
+            using (Stream data = Resource(packed ? "Fyodor.zip.lzms" : "Fyodor.zip"))
             {
                 Require(Digest(data) == BuildInfo.PackageSha256, "The package failed its integrity check.");
                 data.Position = 0;
-                using (var zip = new ZipArchive(data, ZipArchiveMode.Read))
+                using (var expanded = ExpandVerified(data))
+                using (var zip = new ZipArchive(expanded ?? data, ZipArchiveMode.Read))
                 {
                     string prefix = "Fyodor-" + BuildInfo.Version + "-windows-x64/";
                     long total = 0, cudaBytes = 0;

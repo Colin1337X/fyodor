@@ -66,6 +66,7 @@ namespace FyodorSetup
         const string Legacy = "0.3.0";
         static readonly string Previous = BuildInfo.Previous;
         static readonly bool BeforeTaffy = new Version(Previous) < new Version("0.4.2");
+        static readonly bool BeforeGtk = new Version(Previous) < new Version("0.5.1");
         const string Current = BuildInfo.Release;
         const string Desktop = "fyodor-desktop.exe";
         const string FontNotice = "backend/font-licenses.txt";
@@ -124,7 +125,7 @@ namespace FyodorSetup
             {
                 if (version == Previous && BeforeTaffy)
                     Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong v2 manifest");
-                else if (version == Current)
+                else if (version == Current || !BeforeGtk)
                 {
                     Check(lines.Length == Package.GtkFiles.Length + (cuda.Length == 0 ? 28 : 32)
                         && lines[0] == (cuda.Length == 0 ? "Fyodor installation v5" : "Fyodor installation v6"), "Missing GTK inventory");
@@ -180,7 +181,7 @@ namespace FyodorSetup
             Check(!Package.IsInstalled(App), "Fresh directory looks installed");
             Write(Root, Database, "outside the application");
             Package.Install(App, Progress);
-            RemoveRuntime(App, false);
+            if (BeforeGtk) RemoveRuntime(App, false);
             Check(SourceBuild.Calls == 0, "Prebuilt setup ran the compiler");
             if (BeforeTaffy)
             {
@@ -197,12 +198,12 @@ namespace FyodorSetup
             }
             VerifyPackage(App, Previous);
             Check(reports > 0, "Install did not report progress");
-            if (Previous == "0.4.3" || Previous == "0.4.4" || Previous == "0.5.0")
+            if (Previous == "0.4.3" || Previous == "0.4.4" || Previous == "0.5.0" || !BeforeGtk)
             {
                 // Prior installations can also have a full Taffy CUDA bundle.
                 SourceBuild.Cuda = "13";
                 Package.Install(CudaApp, Progress, null, 1);
-                RemoveRuntime(CudaApp, true);
+                if (BeforeGtk) RemoveRuntime(CudaApp, true);
                 VerifyPackage(CudaApp, Previous, "native:", "13");
                 Write(CudaApp, Database, "private data");
             }

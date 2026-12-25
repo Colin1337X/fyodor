@@ -43,6 +43,6 @@ See [the build requirements](../integration/llama/README.md).
 
 On Android open **Menu** or the connection screen and follow the updates link to the release. Install the signed APK over the current release. Keep the existing installation and app data. The Android app connects to the host, which runs the models.
 
-For CLI and TUI releases, replace the complete tools directory including `taffy` and `companions`. With a tools-only source install, rerun the new source installer with `--tools-only` and the original prefix. A source update rechecks the local GPU and toolkit. Keep the entire `taffy` directory together, including the optional CUDA module and Windows runtime DLLs. Only set `FYODOR_TAFFY_LIBRARY` when deliberately overriding the bundled build.
+For CLI and TUI releases, replace the complete tools directory including `taffy` and `companions`. Keep the Mac archive’s `libfyodor-sqlite.dylib` alongside the executables. With a tools-only source install, rerun the new source installer with `--tools-only` and the original prefix. A source update rechecks the local GPU and toolkit. Keep the entire `taffy` directory together, including the optional CUDA module and Windows runtime DLLs. Only set `FYODOR_TAFFY_LIBRARY` when deliberately overriding the bundled build.
 
 [Windows guide](../scripts/installer/README.md) · [Linux and macOS](../scripts/release/README.md) · [Source installers](../scripts/source-install/README.md)

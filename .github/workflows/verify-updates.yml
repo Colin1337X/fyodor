@@ -1,0 +1,40 @@
+name: Verify published desktop updates
+
+on:
+  workflow_dispatch:
+    inputs:
+      previous:
+        description: Installed version without the v prefix
+        required: true
+        default: '0.5.1'
+      release:
+        description: Expected latest stable version without the v prefix
+        required: true
+        default: '0.5.2'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.os }} scheduled download
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    env:
+      PREVIOUS: ${{ inputs.previous }}
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check Windows ZIP and Setup updates
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/release/smoke-windows-update.ps1 -Previous $env:PREVIOUS -Release $env:RELEASE
+      - name: Check Mac disk image update
+        if: runner.os == 'macOS'
+        run: bash scripts/release/smoke-macos-update.sh "$PREVIOUS" "$RELEASE"

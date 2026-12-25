@@ -56,7 +56,6 @@ if ($SourceArchive) {
     throw 'Production Setup requires -SourceArchive with the matching Fyodor source ZIP.'
 }
 $archivePath = (Get-Item -LiteralPath $Archive).FullName
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash
 $zip = [IO.Compression.ZipFile]::OpenRead($archivePath)
 try {
     $prefix = "Fyodor-$version-windows-x64/"
@@ -117,10 +116,55 @@ try {
     $info = Join-Path $intermediate 'BuildInfo.cs'
     $remove = Join-Path $intermediate 'Uninstall.exe'
     $bin = Join-Path $intermediate 'Setup.exe'
+    $resource = 'Fyodor.zip'
+    $expandedBytes = 0
+    $expandedHash = ''
+    # Collapse the per-entry deflate streams into a solid Windows LZMS
+    # payload. Keep a normal ZIP internally for the same path/type checks
+    # in Package.Stage. Large custom CUDA bundles can still stream directly.
+    if ($size -lt 256) {
+        if (!('FyodorSetup.Lzms' -as [type])) { Add-Type -Path "$PSScriptRoot\Lzms.cs" }
+        $plain = Join-Path $intermediate 'stored.zip'
+        $packed = Join-Path $intermediate 'packed.lzms'
+        $original = [IO.Compression.ZipFile]::OpenRead($archivePath)
+        try {
+            $stored = [IO.Compression.ZipFile]::Open($plain, [IO.Compression.ZipArchiveMode]::Create)
+            try {
+                foreach ($entry in $original.Entries) {
+                    $item = $stored.CreateEntry($entry.FullName, [IO.Compression.CompressionLevel]::NoCompression)
+                    $item.ExternalAttributes = $entry.ExternalAttributes
+                    $item.LastWriteTime = $entry.LastWriteTime
+                    $inputStream = $entry.Open()
+                    try {
+                        $out = $item.Open()
+                        try { $inputStream.CopyTo($out) } finally { $out.Dispose() }
+                    } finally { $inputStream.Dispose() }
+                }
+            } finally { $stored.Dispose() }
+            $check = [IO.Compression.ZipFile]::OpenRead($plain)
+            try {
+                foreach ($entry in $original.Entries) {
+                    if ($check.GetEntry($entry.FullName).Length -ne $entry.Length) {
+                        throw "Unexpected package entry size for $($entry.FullName)."
+                    }
+                }
+            } finally { $check.Dispose() }
+        } finally { $original.Dispose() }
+        [FyodorSetup.Lzms]::Pack($plain, $packed)
+        if ((Get-Item -LiteralPath $packed).Length -lt (Get-Item -LiteralPath $archivePath).Length) {
+            $expandedBytes = (Get-Item -LiteralPath $plain).Length
+            $expandedHash = (Get-FileHash -LiteralPath $plain).Hash
+            $archivePath = $packed
+            $resource = 'Fyodor.zip.lzms'
+        }
+    }
+    $hash = (Get-FileHash -LiteralPath $archivePath).Hash
     @"
 namespace FyodorSetup {
     internal static class BuildInfo {
         internal const string PackageSha256 = "$hash";
+        internal static readonly int ExpandedBytes = $expandedBytes;
+        internal const string ExpandedSha256 = "$expandedHash";
         internal const string SourceSha256 = "$sourceHash";
         internal const string Version = "$version";
         internal const int SizeMiB = $size;
@@ -128,7 +172,7 @@ namespace FyodorSetup {
     }
 }
 "@ | Set-Content -LiteralPath $info -Encoding ascii
-    $flags = @('/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/codepage:65001',
+    $flags = @('/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/codepage:65001','/define:FYODOR_INSTALLER',
         "/win32icon:$icons\icon.ico", "/win32manifest:$PSScriptRoot\app.manifest",
         "/resource:$PSScriptRoot\Setup.xaml,Setup.xaml", "/resource:$icons\128x128.png,Logo.png",
         "/resource:$PSScriptRoot\gtk-runtime.txt,GtkRuntime.txt",
@@ -137,16 +181,16 @@ namespace FyodorSetup {
         "/r:$fw\WPF\PresentationCore.dll", "/r:$fw\WPF\PresentationFramework.dll",
         "/r:$fw\WPF\WindowsBase.dll")
     if ($TestBuild) { $flags += '/define:FYODOR_SETUP_TESTS' }
-    $sources = @("$PSScriptRoot\Setup.cs","$PSScriptRoot\Package.cs","$PSScriptRoot\Shell.cs","$PSScriptRoot\SourceBuild.cs",$info)
+    $sources = @("$PSScriptRoot\Setup.cs","$PSScriptRoot\Package.cs","$PSScriptRoot\Lzms.cs","$PSScriptRoot\Shell.cs","$PSScriptRoot\SourceBuild.cs",$info)
     & "$fw\csc.exe" @flags '/define:UNINSTALL' "/out:$remove" @sources
     if ($LASTEXITCODE) { throw 'Uninstaller compilation failed.' }
-    & "$fw\csc.exe" @flags @sourceFlags "/resource:$archivePath,Fyodor.zip" "/resource:$remove,Uninstall.exe" "/out:$bin" @sources
+    & "$fw\csc.exe" @flags @sourceFlags "/resource:$archivePath,$resource" "/resource:$remove,Uninstall.exe" "/out:$bin" @sources
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
     if (Test-Path -LiteralPath $exe) { [IO.File]::Replace($bin, $exe, (Join-Path $intermediate 'previous.exe')) }
     else { [IO.File]::Move($bin, $exe) }
     Get-FileHash -LiteralPath $exe -Algorithm SHA256
 } finally {
-    foreach ($part in @('BuildInfo.cs','Uninstall.exe','Setup.exe','previous.exe')) {
+    foreach ($part in @('BuildInfo.cs','Uninstall.exe','Setup.exe','previous.exe','stored.zip','packed.lzms')) {
         $file = Join-Path $intermediate $part
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     }

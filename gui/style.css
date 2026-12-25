@@ -79,6 +79,7 @@
 .fyodor .prose, .fyodor .hint { font-family: Georgia, serif; font-size: 18px; }
 .fyodor .prompt { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .fyodor .prompt:focus-within { border-color: var(--accent); }
+.fyodor .agent-field { background: var(--paper); }
 .fyodor .output { font-size: 16px; }
 .fyodor .playground { padding: 16px; }
 .fyodor.narrow .playground { padding: 10px; }
@@ -176,6 +177,10 @@
 .fyodor .tavern-glass { background: alpha(var(--paper), .94); border: 1px solid alpha(var(--line), .85); border-radius: 14px; }
 .fyodor .tavern-glass.user-turn { background: alpha(var(--tint), .95); }
 .fyodor .tavern-list { background: transparent; }
+.fyodor.tight .tavern-toolbar > button, .fyodor.tight .tavern-toolbar > menubutton > button {
+  padding: 5px 5px;
+}
+.fyodor.tight .tavern-glass .chat-tool { padding: 3px 4px; }
 .fyodor .tavern-scenes button { padding: 6px; }
 .fyodor button.tavern-active { border-color: var(--accent); background: var(--tint); color: var(--accent); }
 
@@ -185,6 +190,8 @@
 .fyodor.short-nav .nav-group { margin: 6px 10px 2px; }
 .fyodor.short-nav button.nav-item { min-height: 18px; padding: 2px 10px; font-size: 13px; }
 .fyodor.short-nav .navigation .search { min-height: 20px; padding: 4px 9px; }
+.fyodor.compact-nav .nav-group { margin: 4px 10px 1px; }
+.fyodor.compact-nav button.nav-item { padding: 1px 10px; }
 .fyodor.low .bar, .fyodor.low .footer { padding: 5px 10px; }
 .fyodor.low .bar button, .fyodor.low .footer button { padding-top: 4px; padding-bottom: 4px; }
 .fyodor.low .surface { padding-top: 10px; padding-bottom: 10px; }

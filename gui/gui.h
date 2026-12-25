@@ -22,7 +22,7 @@ struct Workspace {
     GtkWindow *window;
     GtkWidget *root, *rail, *main, *page, *editor, *playground, *nav;
     GtkWidget *views[PAGE_COUNT], *links[PAGE_COUNT], *navigation, *heading, *model_button;
-    GtkWidget *theme, *library_toggle, *model_label, *provider_label, *global_stop, *filter;
+    GtkWidget *theme, *library_toggle, *model_label, *provider_label, *global_stop, *filter, *no_pages;
     GtkWidget *generation_output;
     gpointer chat_state, models_state, training_state, inference_state, dashboard_state;
     gpointer api_state, remote_state, updates_state;

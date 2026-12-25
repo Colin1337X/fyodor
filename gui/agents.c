@@ -1,4 +1,5 @@
 #include "remote.h"
+#include "resources.h"
 #include <string.h>
 
 /* Definitions share the browser's versioned resource format. The only tools
@@ -23,7 +24,7 @@ typedef struct {
 } AgentRun;
 typedef struct {
     GtkWidget *editor, *saved, *title, *instructions, *url, *model, *checks[3], *numbers[5];
-    GtkWidget *input, *output, *status, *history, *run, *save_run, *log;
+    GtkWidget *input, *output, *status, *history, *run, *save_run, *log, *trace;
     GArray *refs;
     fyodor_resource_ref current, last_agent;
     uint64_t revision;
@@ -304,9 +305,7 @@ static void list_agents(Workspace *app)
             g_array_append_val(a->refs, ref);
             if (fyodor_resource_equal(&a->current, &ref)) selected = a->refs->len;
             char *s = g_strdup_printf("%s · %s", ref.kind == FYODOR_RESOURCE_AGENT ? "Agent" : "Run", records[i].title);
-            char *name = g_utf8_substring(s, 0, MIN(32, g_utf8_strlen(s, -1)));
-            gtk_string_list_append(items, name);
-            g_free(name);
+            gtk_string_list_append(items, s);
             g_free(s);
         }
         if (count) fyodor_resource_format(&records[count-1].ref, after, sizeof(after));
@@ -355,7 +354,8 @@ static void load_agent(GtkWidget *source, Workspace *app)
         if (fyodor_store_get(app->store, app->scope, &ref, 0, &row)) { notice(app, "Could not load this record."); return; }
         if (ref.kind == FYODOR_RESOURCE_AGENT_RUN) {
             set_contents(a->log, row.content);
-            gtk_label_set_text(GTK_LABEL(a->status), "Saved trace opened below.");
+            gtk_expander_set_expanded(GTK_EXPANDER(a->trace), TRUE);
+            resource_message(a->status, "Saved trace opened below.");
         } else {
             Profile p = {0};
             if (decode(a, row.content, &p)) {
@@ -420,7 +420,7 @@ static void save_clicked(GtkWidget *source, Workspace *app)
         else gtk_widget_set_sensitive(a->save_run, FALSE);
         list_agents(app);
         notice(app, "");
-        gtk_label_set_text(GTK_LABEL(a->status), trace ? "Saved agent run." : "Profile saved.");
+        resource_message(a->status, trace ? "Saved agent run." : "Profile saved.");
     }
     g_free(json);
 }
@@ -430,7 +430,7 @@ static void run_done(Workspace *app, gboolean success, const char *status)
     Agents *a = app->agents_state;
     gtk_widget_set_sensitive(a->editor, TRUE);
     gtk_button_set_label(GTK_BUTTON(a->run), "Run agent");
-    gtk_label_set_text(GTK_LABEL(a->status), status);
+    resource_message(a->status, status);
     gtk_widget_set_sensitive(a->save_run, success && a->last);
     set_contents(a->log, a->last ? a->last : "");
 }
@@ -445,19 +445,23 @@ static void start_agent(GtkWidget *source, Workspace *app)
     else if (run_agent(app, &a->current, a->revision, input, a->output, run_done)) {
         gtk_widget_set_sensitive(a->editor, FALSE);
         gtk_button_set_label(GTK_BUTTON(source), "Stop");
-        gtk_label_set_text(GTK_LABEL(a->status), "Waiting for the configured endpoint…");
+        resource_message(a->status, "Waiting for the configured endpoint…");
     }
     g_free(input);
 }
 
 static GtkWidget *area(GtkWidget *parent, const char *heading, gboolean edit)
 {
-    append(parent, label(heading, "name"));
+    GtkWidget *title = label(heading, "name");
+    append(parent, title);
     GtkWidget *view = text_view(NULL);
     GtkWidget *wrap = scroll(view);
     gtk_text_view_set_editable(GTK_TEXT_VIEW(view), edit);
+    gtk_accessible_update_relation(GTK_ACCESSIBLE(view), GTK_ACCESSIBLE_RELATION_LABELLED_BY,
+                                   title, NULL, -1);
     gtk_widget_set_size_request(wrap, -1, 104);
     gtk_widget_add_css_class(wrap, "prompt");
+    gtk_widget_add_css_class(wrap, "agent-field");
     append(parent, wrap);
     return view;
 }
@@ -479,12 +483,16 @@ GtkWidget *build_agents(Workspace *app)
     GtkWidget *body = box(GTK_ORIENTATION_VERTICAL, 12, "surface");
     GtkWidget *row = box(GTK_ORIENTATION_HORIZONTAL, 6, NULL);
     a->saved = gtk_drop_down_new(NULL, NULL);
+    fit_string_dropdown(a->saved, 38);
     gtk_widget_set_hexpand(a->saved, TRUE);
+    gtk_widget_set_tooltip_text(a->saved, "Saved agents and run traces");
     append(row, a->saved);
     append(row, button("Open", NULL, G_CALLBACK(load_agent), app));
     append(body, row);
+    GtkWidget *columns = box(GTK_ORIENTATION_VERTICAL, 14, NULL);
+    append(body, columns);
     GtkWidget *card = a->editor = box(GTK_ORIENTATION_VERTICAL, 9, "card");
-    append(body, card);
+    append(columns, card);
     append(card, label("Agent profile", "section"));
     a->title = field(a, "Name");
     a->instructions = area(card, "Instructions", TRUE);
@@ -494,6 +502,7 @@ GtkWidget *build_agents(Workspace *app)
     a->model = field(a, "Model ID");
     GtkWidget *expand = gtk_expander_new("Tools, limits and sampling");
     GtkWidget *advanced = box(GTK_ORIENTATION_VERTICAL, 8, NULL);
+    gtk_widget_set_margin_top(advanced, 8);
     gtk_expander_set_child(GTK_EXPANDER(expand), advanced);
     append(card, expand);
     for (int i = 0; i < 3; ++i) {
@@ -518,23 +527,33 @@ GtkWidget *build_agents(Workspace *app)
     a->history = button("Discard & open", "flat", G_CALLBACK(load_agent), app);
     append(row, a->history);
     append(card, row);
-    a->input = area(body, "Task", TRUE);
-    a->status = label("Running sends this task, instructions and permitted observations to the configured endpoint.", "muted");
-    gtk_label_set_wrap(GTK_LABEL(a->status), TRUE);
-    append(body, a->status);
+    GtkWidget *session = box(GTK_ORIENTATION_VERTICAL, 9, "card");
+    append(columns, session);
+    append(session, label("Agent run", "section"));
+    a->input = area(session, "Task", TRUE);
+    append(session, resource_label("The endpoint receives your task, instructions and permitted observations.", "muted"));
     row = box(GTK_ORIENTATION_HORIZONTAL, 6, NULL);
     a->run = button("Run agent", "primary", G_CALLBACK(start_agent), app);
     a->save_run = button("Save run", NULL, G_CALLBACK(save_clicked), app);
     gtk_widget_set_sensitive(a->save_run, FALSE);
     append(row, a->run);
     append(row, a->save_run);
-    append(body, row);
-    a->output = area(body, "Response", FALSE);
-    a->log = area(body, "Run trace", FALSE);
+    append(session, row);
+    a->status = resource_label("", "muted");
+    gtk_widget_set_visible(a->status, FALSE);
+    append(session, a->status);
+    a->output = area(session, "Response", FALSE);
+    a->trace = gtk_expander_new("Run trace");
+    a->log = text_view("console");
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(a->log), FALSE);
+    GtkWidget *trace = resource_scroll(a->log, 140);
+    gtk_widget_set_margin_top(trace, 8);
+    gtk_expander_set_child(GTK_EXPANDER(a->trace), trace);
+    append(session, a->trace);
     list_agents(app);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(a->saved), 0);
     load_agent(NULL, app);
-    return scroll(body);
+    return responsive_page(body, columns, 790);
 }
 
 gboolean agents_dirty(Workspace *app)

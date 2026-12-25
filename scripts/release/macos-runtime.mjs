@@ -2,8 +2,9 @@
 // remain external. All edits are made on new copies before the app is signed.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync,
-  readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
+  readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -47,6 +48,38 @@ export function loaderCache(cache, names) {
   });
   assert.deepEqual(seen, new Set(names), 'Unexpected pixbuf loader records');
   return output.trim() + '\n';
+}
+
+// Preserve Adwaita's directory layout so GTK can use its original index.theme.
+// GTK supplies its own fallback images for standard controls.
+export function copyIcons(gui, from, to) {
+  const wanted = new Set();
+  for (const file of readdirSync(gui).filter(file => /\.[ch]$/.test(file))) {
+    const source = readFileSync(join(gui, file), 'utf8');
+    for (const [, name] of source.matchAll(/"([a-z0-9-]+-symbolic)"/g)) wanted.add(name + '.svg');
+  }
+  assert.ok(wanted.size, 'No desktop icons found in ' + gui);
+  for (const path of readdirSync(from, { recursive: true })) {
+    if (!wanted.delete(basename(path))) continue;
+    copy(join(from, path), join(to, path));
+  }
+  assert.equal(wanted.size, 0, 'Missing Adwaita icons: ' + [...wanted].join(', '));
+}
+
+// GIO on macOS uses the OS's type descriptions and the binary XDG MIME
+// database. Keep its complete lookup data without the XML inputs, localized
+// description files and duplicate plain-text lookup tables.
+export function copyMimeCache(xml, root, compile = dir => run('update-mime-database', dir)) {
+  const scratch = mkdtempSync(join(tmpdir(), 'fyodor-mime-'));
+  try {
+    copy(xml, join(scratch, 'packages/freedesktop.org.xml'));
+    compile(scratch);
+    const cache = join(scratch, 'mime.cache');
+    assert.ok(statSync(cache).size, 'Empty shared MIME database');
+    copy(cache, join(root, 'share/mime/mime.cache'));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 function notices(resources, sources) {
@@ -97,15 +130,13 @@ function resourcesForGTK(root, sources, add) {
     const from = dirname(realpathSync(index));
     copy(index, join(root, path, 'index.theme'));
     if (name === 'Adwaita' && existsSync(join(from, 'symbolic')))
-      cpSync(join(from, 'symbolic'), join(root, path, 'symbolic'), { recursive: true, dereference: true });
+      copyIcons(fileURLToPath(new URL('../../gui/', import.meta.url)),
+        join(from, 'symbolic'), join(root, path, 'symbolic'));
   }
   const types = 'share/mime/packages/freedesktop.org.xml';
   if (existsSync(join(prefix, types))) {
     sources.add(join(prefix, types));
-    copy(join(prefix, types), join(root, types));
-    run('update-mime-database', join(root, 'share/mime'));
-    // The generated cache and individual type descriptions are sufficient at runtime.
-    unlinkSync(join(root, types));
+    copyMimeCache(join(prefix, types), root);
   }
   const dictionary = 'share/libthai/thbrk.tri';
   if (existsSync(join(prefix, dictionary))) {
@@ -167,10 +198,12 @@ function bundle(app, arch) {
       const next = add(child, join(frameworks, basename(name)));
       args.push('-change', name, '@loader_path/' + relative(dirname(dest), next));
     }
-    if (!args.length) continue;
     // Stripping the existing signature first can leave padding in __LINKEDIT
     // that install_name_tool rejects. Sign all relocated images after editing.
-    run('install_name_tool', ...args, dest);
+    if (args.length) run('install_name_tool', ...args, dest);
+    // Drop only private symbols on bundled copies. Preserve all exports,
+    // including entry points found dynamically by the image loaders.
+    if (dest !== source) run('strip', '-x', dest);
     const linked = inspect(dest);
     assert.ok(!linked.paths.length && linked.deps.every(name => system(name) ||
       (name.startsWith('@loader_path/') && files.has(resolve(dirname(dest), name.slice(13))))),

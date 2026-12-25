@@ -1,15 +1,15 @@
-# Fyodor 0.5.1 Setup for Windows x64
+# Fyodor 0.5.2 Setup for Windows x64
 
 The custom Windows installer can build Fyodor from source for the current CPU or install the prebuilt version. Both options work per user. Setup verifies the embedded archives and stages the program on the destination drive. It registers the application in Windows Installed Apps, creates a Start menu entry and offers a desktop shortcut. Models are separate downloads.
 
 ## Install, update or remove
 
-Run `Fyodor-0.5.1-windows-x64-installer.exe` from [GitHub Releases](https://github.com/Colin1337X/fyodor/releases). Setup requires .NET Framework 4.8. The default prebuilt installation and the portable ZIP include GTK, icons and settings schemas. Both run offline without MSYS2 or GTK on PATH.
+Run `Fyodor-0.5.2-windows-x64-installer.exe` from [GitHub Releases](https://github.com/Colin1337X/fyodor/releases). Setup requires .NET Framework 4.8. The default prebuilt installation and the portable ZIP include GTK, icons and settings schemas. Both run offline without MSYS2 or GTK on PATH.
 
 To use the shell launcher from any directory, add the installation’s `backend` folder to your user PATH. Run `fyodor` to choose CLI, TUI or GUI, or start the desktop with `fyodor gui`. The Start menu shortcut opens the same native application.
 
 - **Fresh install** — Accept `%LOCALAPPDATA%\Programs\Fyodor` or browse to a new or empty local folder. Choose whether to create a desktop shortcut. Setup always adds a Start menu entry.
-- **Upgrade from 0.3.0, 0.4.0, 0.4.1, 0.4.2, 0.4.3, 0.4.4, 0.5.0 or an earlier 0.5.1 installation** — Close Fyodor and its tools. Run the new installer and choose **Update or repair**. Setup reuses the registered folder and desktop shortcut preference. If registration is missing, select the folder containing the original `.fyodor-install.manifest`. Setup adds the font notice on 0.3.0 and updates the managed notice on 0.4.0. If a local or edited file blocks the update, move it somewhere safe before trying again.
+- **Upgrade from 0.3.0, 0.4.0, 0.4.1, 0.4.2, 0.4.3, 0.4.4, 0.5.0, 0.5.1 or an earlier 0.5.2 installation** — Close Fyodor and its tools. Run the new installer and choose **Update or repair**. Setup reuses the registered folder and desktop shortcut preference. If registration is missing, select the folder containing the original `.fyodor-install.manifest`. Setup adds the font notice on 0.3.0 and updates the managed notice on 0.4.0. If a local or edited file blocks the update, move it somewhere safe before trying again.
 - **Repair** — Run Setup again to restore missing application files. Setup checks ownership and refuses to overwrite edited files. If updating files or registering Windows shortcuts fails, Setup attempts to restore the previous installation.
 - **Portable copies** — Extract the whole ZIP into a new folder. Keep the DLLs, `gtk` and `backend` beside `fyodor-desktop.exe` and double-click it. Setup does not adopt an unmarked portable folder. The remote gateway is distributed separately.
 - **Remove** — Use Windows Installed Apps or open `Uninstall.exe` in the installation folder. Setup leaves workspaces, models, extra files and edited files in place.
@@ -39,6 +39,8 @@ A build failure stops setup before it replaces an installed version. To skip com
 
 ## Build the portable archive
 
+For the smaller release ZIP, install 7-Zip on the build machine. The packager uses the standard Program Files location or accepts a path to the 7z executable through the -SevenZip option. It writes standard Deflate entries compatible with Explorer, then reads them back and compares every file digest. If 7-Zip is unavailable the packager uses .NET Deflate. Neither installation nor extraction requires 7-Zip.
+
 Use the Windows x64 build tools above with Ninja, GTK and NVIDIA's Windows x64 CUDA 13.1 redistributable archives. Set `$cuda` to the extracted `cuda_cudart` directory and `$nvrtc` to the extracted `cuda_nvrtc` directory. Keep both outside the output directory. The package includes the native CUDA provider and portable CPU Taffy. It packages the GTK DLLs from the SDK prefix recorded by CMake, including compiler runtime libraries from the GCC prefix. Use a clean MSYS2 installation with a local pacman database. For a separate extracted SDK, pass `-GtkPackageDirectory` pointing to its matching `.pkg.tar.zst` archives. The packager reads package metadata to generate `gtk/NOTICE.txt` with versions, source links, build recipes and license texts.
 
 ```powershell
@@ -58,17 +60,17 @@ node integration/llama/build_taffy.mjs --output build-windows/taffy --jobs 3 --p
 Use 64-bit Windows PowerShell and the .NET Framework 4.8 compiler included with Windows. Build from the repository root using the reviewed, single-root portable ZIP for the same Fyodor version. Compare the ZIP with the published SHA-256 digest before using a downloaded archive.
 
 ```powershell
-$archive = '.\build-installer\Fyodor-0.5.1-windows-x64-portable.zip'
+$archive = '.\build-installer\Fyodor-0.5.2-windows-x64-portable.zip'
 node scripts/source-install/package.mjs windows .\build-installer
-$source = '.\build-installer\Fyodor-0.5.1-windows-x64-source.zip'
+$source = '.\build-installer\Fyodor-0.5.2-windows-x64-source.zip'
 .\scripts\installer\build.ps1 -Archive $archive -SourceArchive $source -OutputDirectory .\build-installer
 ```
 
-The source packager reads the committed tree at HEAD. The executable includes both ZIPs, their SHA-256 digests, the installer interface and a separate uninstaller. The build and tests read the version from the root [CMakeLists.txt](../../CMakeLists.txt) and check it against [app.manifest](app.manifest). For a new release, update the manifest and include the previous version in the upgrade tests.
+The source packager reads the committed tree at HEAD. Setup embeds the original source ZIP and recompresses the prebuilt files together with Windows LZMS. It validates SHA-256 digests before and after decompression and uses the same ZIP entry and ownership checks for every installation. Large custom payloads of 255 MiB or more, including some optional Taffy CUDA bundles, keep the original ZIP for streaming extraction. The executable also includes the installer interface and a separate uninstaller. The build and tests read the version from the root [CMakeLists.txt](../../CMakeLists.txt) and check it against [app.manifest](app.manifest). For a new release, update the manifest and include the previous version in the upgrade tests.
 
 Package the CMake output `fyodor-gui.exe` as `fyodor-desktop.exe` in the ZIP root to preserve existing shortcuts and upgrade manifests. The command-line launcher checks first for an adjacent `fyodor-gui.exe`, then for the packaged desktop when running under `backend\` with `Start-Fyodor.cmd` at the root.
 
-The portable ZIP must have one root named `Fyodor-0.5.1-windows-x64/` and the 26 application files listed below plus the [GTK runtime inventory](gtk-runtime.txt). The standard package contains 92 files. A Taffy CUDA package adds exactly four more. Use forward slashes in ZIP paths. Copy both notice files byte for byte from `frontend/public`. Setup checks the [payload allowlist](Package.cs) during extraction and adds its own uninstaller and manifest.
+The portable ZIP must have one root named `Fyodor-0.5.2-windows-x64/` and the 26 application files listed below plus the [GTK runtime inventory](gtk-runtime.txt). The standard package contains 92 files. A Taffy CUDA package adds exactly four more. Use forward slashes in ZIP paths. Copy both notice files byte for byte from `frontend/public`. Setup checks the [payload allowlist](Package.cs) during extraction and adds its own uninstaller and manifest.
 
 | Folder inside the ZIP root | Files |
 | --- | --- |
@@ -91,4 +93,4 @@ Setup records the final SHA-256 hashes in a v5 manifest for GTK with CPU Taffy o
 .\scripts\installer\tests\test-ui.ps1 -Archive $archive -SourceArchive $source -Compile
 ```
 
-The core tests use inert archives to check upgrades from versions 0.3.0 through 0.5.0, including CPU and CUDA installations of 0.4.3, 0.4.4 and 0.5.0. They also test CPU to CUDA upgrades, migrations between CUDA versions, recovery from a missing library, rejection of mismatched sets, rollback on failure, and preservation of local files on removal. The interface test compiles a separate test build, redirects shortcuts and registration into its own temporary folder and checks install, repair and uninstall against the real ZIP. It verifies the desktop with a clean PATH before and after deleting and repairing GTK files. The production executable has no automatic installation mode. Publish only the production build and its SHA-256 digest.
+The core tests use inert archives to check upgrades from versions 0.3.0 through 0.5.1, including CPU and CUDA installations of 0.4.3, 0.4.4, 0.5.0 and 0.5.1. They verify LZMS extraction and rejection of corrupt data, oversized output, incorrect lengths and incorrect digests. They also test CPU to CUDA upgrades, migrations between CUDA versions, recovery from a missing library, rejection of mismatched sets, rollback on failure, and preservation of local files on removal. The interface test compiles a separate test build, redirects shortcuts and registration into its own temporary folder and checks install, repair and uninstall against the real ZIP. It verifies the desktop with a clean PATH before and after deleting and repairing GTK files. The production executable has no automatic installation mode. Publish only the production build and its SHA-256 digest.

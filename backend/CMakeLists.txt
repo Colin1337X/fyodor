@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(fyodor VERSION 0.5.1 LANGUAGES C)
+    project(fyodor VERSION 0.5.2 LANGUAGES C)
     include(CTest)
 endif()
 
@@ -89,8 +89,17 @@ function(nya_target_policy target)
     endif()
 endfunction()
 
-# Application services remain usable without loading an engine or HTTP server.
-add_library(fyodor-sqlite STATIC vendor/sqlite/sqlite3.c)
+# Distribute one private copy across the Mac tools and desktop. Local builds
+# keep using standalone executables unless the packager explicitly opts in.
+option(FYODOR_MAC_SHARED_SQLITE "Share SQLite in the prebuilt macOS packages" OFF)
+if(APPLE AND FYODOR_MAC_SHARED_SQLITE)
+    add_library(fyodor-sqlite SHARED vendor/sqlite/sqlite3.c)
+    set_target_properties(fyodor-sqlite PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        BUILD_WITH_INSTALL_NAME_DIR YES INSTALL_NAME_DIR "@loader_path")
+else()
+    add_library(fyodor-sqlite STATIC vendor/sqlite/sqlite3.c)
+endif()
 target_include_directories(fyodor-sqlite PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sqlite")
 set_target_properties(fyodor-sqlite PROPERTIES C_STANDARD ${NYA_C_STANDARD}
     C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
@@ -1099,6 +1108,11 @@ nya_copy_provider(fyodor-tui)
 # compiler's speed settings for inference and training, including CPU kernels.
 if(FYODOR_COMPACT_RELEASE AND NOT NYA_ENABLE_SANITIZERS)
     set(compact_config "$<CONFIG:Release,MinSizeRel>")
+    if(NOT MSVC AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        include(CheckCCompilerFlag)
+        check_c_compiler_flag("-Oz" FYODOR_SUPPORTS_OZ)
+        set(compact_flag "$<IF:$<BOOL:${FYODOR_SUPPORTS_OZ}>,-Oz,-Os>")
+    endif()
     set(size_targets fyodor-sqlite fyodor-app fyodor-client fyodor-theme
                      fyodor-terminal fyodor-monitor fyodor-gui fyodor fyodor-tui)
     foreach(target IN ITEMS ${size_targets} fyodor-plan fyodor-train fyodor-bench
@@ -1113,7 +1127,7 @@ if(FYODOR_COMPACT_RELEASE AND NOT NYA_ENABLE_SANITIZERS)
             endif()
         elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
             if(target IN_LIST size_targets)
-                target_compile_options(${target} PRIVATE "$<$<AND:${compact_config},$<COMPILE_LANGUAGE:C>>:-Os>")
+                target_compile_options(${target} PRIVATE "$<$<AND:${compact_config},$<COMPILE_LANGUAGE:C>>:${compact_flag}>")
             endif()
             if(NOT APPLE)
                 target_compile_options(${target} PRIVATE

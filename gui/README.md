@@ -49,7 +49,7 @@ Choose the default nya device for future model loads in **Inference**. You can a
 
 ## Desktop workspaces
 
-Choose a page from the sidebar or press **Ctrl+K** to search. The desktop remembers the last page, window size and appearance for each workspace. At narrow widths, the menu and writing library open separately. Use the menu button or **Esc** to return.
+Choose a page from the sidebar or press **Ctrl+K** to search. Searching for **updates**, **appearance** or **connections** also finds Settings. The desktop remembers the last page, window size and appearance for each workspace. At narrow widths, the menu and writing library open separately. Use the menu button or **Esc** to return.
 
 Open any view directly with `fyodor gui --page NAME`. The page names below match the command line.
 
@@ -68,7 +68,7 @@ Open any view directly with `fyodor gui --page NAME`. The page names below match
 | `datasets` | Create a dataset from files, selected saved chats or workspace material, validate records, deduplicate or split them and send an exported file to Training. |
 | `training` | Run pretraining, continued pretraining (CPT), supervised fine-tuning (SFT) or preference optimization (DPO). Select CPU or an available CUDA device, set adapter and validation options, follow loss and logs, and save or resume checkpoints. **Stop & save** finishes the current update first. |
 | `evaluations` | Save test cases and checks, evaluate local models, inspect generated results and record manual reviews. |
-| `agents` | Save an endpoint profile with turn and tool limits. Permitted observations are runtime status, loaded model names and local time. Inspect and explicitly save a run trace. |
+| `agents` | Save an endpoint profile with turn and tool limits. The profile and task appear side by side when space allows. Permitted observations are runtime status, loaded model names and local time. Expand **Run trace** to inspect the result and select **Save run** to keep it. |
 | `workflows` | Connect text, local generation, checks and saved agent revisions. Inspect step outputs and save runs. |
 | `benchmarks` | Run the Moon decode diagnostic, launch `fyodor-bench`, compare reports or time a custom prompt. Import native, decode matrix and multi-model comparison JSON, inspect individual trials and export normalized results. |
 | `logs` | Filter, pause, copy or clear the latest 500 desktop events. The training console holds detailed training output. |

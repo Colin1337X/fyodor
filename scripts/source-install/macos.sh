@@ -25,6 +25,7 @@ fy_platform_check() {
   export MACOSX_DEPLOYMENT_TARGET=14.0
   need plutil
   need otool
+  need strip
   need install_name_tool
   need node
   [[ $(node -p process.arch) == "$node_arch" ]] ||
@@ -69,7 +70,17 @@ fy_platform_bundle() {
 </dict>
 </plist>
 EOF
+  # The prebuilt command-line archive shares SQLite between tools. Stage it
+  # beside the executables so the relocation pass sees their original paths.
+  local sqlite=libfyodor-sqlite.dylib
+  if [[ -f "$bin/$sqlite" ]]; then
+    install -m 755 "$bin/$sqlite" "$contents/MacOS/"
+  fi
   node "$source/scripts/release/macos-runtime.mjs" "$app" "$arch"
+  if [[ -f "$bin/$sqlite" ]]; then
+    [[ -s "$contents/Frameworks/$sqlite" ]] || fail "SQLite was not relocated into the bundle."
+    rm "$contents/MacOS/$sqlite"
+  fi
   plutil -lint "$contents/Info.plist"
   for file in "$contents"/Frameworks/* "$contents"/MacOS/fyodor* "$resources/taffy/libtaffy.dylib"; do
     [[ -f "$file" && -x "$file" && ! -L "$file" ]] || fail "Missing executable $file."
