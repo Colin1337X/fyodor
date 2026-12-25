@@ -11,6 +11,11 @@ on:
         description: Expected latest stable version without the v prefix
         required: true
         default: '0.5.2'
+      platform:
+        description: Desktop clients to exercise
+        type: choice
+        default: all
+        options: [all, windows, macos-arm64, macos-x64]
 
 permissions:
   contents: read
@@ -23,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-15]
+        os: ${{ fromJSON(inputs.platform == 'macos-x64' && '["macos-15-intel"]' || inputs.platform == 'macos-arm64' && '["macos-15"]' || inputs.platform == 'windows' && '["windows-2025"]' || '["windows-2025","macos-15","macos-15-intel"]') }}
     env:
       PREVIOUS: ${{ inputs.previous }}
       RELEASE: ${{ inputs.release }}
