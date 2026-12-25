@@ -8,14 +8,19 @@ cp LICENSE frontend/public/theme-licenses.txt frontend/public/font-licenses.txt 
 cp build-cpu/companions/*.mjs "$stage/companions/"
 cp -R build-cpu/taffy "$stage/"
 if [[ "$(uname)" == Darwin ]]; then
+  strip -x "$stage/taffy/libtaffy.dylib"
   codesign --force --sign - --timestamp=none "$stage/taffy/libtaffy.dylib"
   codesign --verify --strict "$stage/taffy/libtaffy.dylib"
+else
+  strip --strip-unneeded "$stage/taffy/libtaffy.so"
 fi
 for tool in fyodor fyodor-tui fyodor-plan fyodor-bench fyodor-backend fyodor-train; do
   install -m 755 "build-cpu/$tool" "$stage/$tool"
   if [[ "$(uname)" == Darwin ]]; then
     codesign --force --sign - --timestamp=none "$stage/$tool"
     codesign --verify --strict "$stage/$tool"
+  else
+    strip --strip-unneeded "$stage/$tool"
   fi
 done
 export COPYFILE_DISABLE=1

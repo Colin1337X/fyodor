@@ -18,6 +18,8 @@ The three interfaces share a default workspace. Direct commands such as `fyodor 
 
 ## Installation and builds
 
+[Download Fyodor](https://github.com/Colin1337X/fyodor/releases/latest) for Windows, Linux, macOS or Android. The [Windows installer and portable ZIP](scripts/installer/README.md) and [macOS disk images](scripts/release/README.md) include GTK. Keep the extracted Windows folder together or drag the entire Mac app to Applications. On Ubuntu the DEB installs the GTK dependency through the package manager.
+
 For a desktop build, install GTK 4.6+, pkg-config and a C toolchain. See [platform dependencies and shortcuts](gui/README.md). With Ninja installed, build from the repository root.
 
 ```sh
@@ -28,8 +30,6 @@ ctest --test-dir build-native --output-on-failure
 ```
 
 Use `-DFYODOR_GUI=OFF` to build the terminal tools without GTK. The default `AUTO` enables the desktop when GTK is detected. Install the executables together with `cmake --install build-native --prefix PATH` and put the resulting `bin` directory on PATH.
-
-[Download Fyodor](https://github.com/Colin1337X/fyodor/releases/latest) for Windows, Linux, macOS or Android. The [Windows installer](scripts/installer/README.md) can compile Fyodor for your CPU or install the prebuilt version. A portable ZIP is also available. For Android, install the signed APK and run the optional remote gateway on the computer hosting your models. See the [Linux and Mac installation guide](scripts/release/README.md) for architecture choices, desktop requirements and the separate CLI and terminal tools.
 
 The [Linux and macOS source installers](scripts/source-install/README.md) check your CPU and compile Fyodor locally. Choose the full desktop or just the command-line tools. Use `--check` to preview the build settings.
 

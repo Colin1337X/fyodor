@@ -10,8 +10,8 @@ Choose a file from [GitHub Releases](https://github.com/Colin1337X/fyodor/releas
 | Apple silicon Mac | `macos-arm64.dmg` |
 | Intel Mac | `macos-x64.dmg` |
 | Command line and terminal UI | The matching `-tools.tar.gz` for your OS and CPU |
-| Build locally on Linux, x86_64 or aarch64 | `Fyodor-0.5.0-linux-source-installer.sh` |
-| Build locally on macOS, Intel or Apple silicon | `Fyodor-0.5.0-macos-source-installer.zip` |
+| Build locally on Linux, x86_64 or aarch64 | `Fyodor-0.5.1-linux-source-installer.sh` |
+| Build locally on macOS, Intel or Apple silicon | `Fyodor-0.5.1-macos-source-installer.zip` |
 
 The [source installer guide](../source-install/README.md) covers build dependencies, hardware detection, tools-only installs and restoring a previous version. Each source installer compiles on the destination computer. Linux users with a compatible NVIDIA driver and CUDA toolkit can run the source installer with `--check --gpu cuda` to preview GPU support. Install with `--gpu cuda` to require it.
 
@@ -21,15 +21,15 @@ Open the C desktop to edit library entries and run local prompts. Use `fyodor gu
 
 ## Linux
 
-On Ubuntu, install the downloaded Debian package with `sudo apt install ./Fyodor-0.5.0-linux-x64.deb`, substituting your filename. Open Fyodor from the applications menu or run `fyodor` in a terminal to choose the CLI, TUI or GUI. Start an interface directly with `fyodor cli`, `fyodor tui` or `fyodor gui`.
+On Ubuntu, install the downloaded Debian package with `sudo apt install ./Fyodor-0.5.1-linux-x64.deb`, substituting your filename. Open Fyodor from the applications menu or run `fyodor` in a terminal to choose the CLI, TUI or GUI. Start an interface directly with `fyodor cli`, `fyodor tui` or `fyodor gui`.
 
 For a local install without a package manager, extract the desktop tarball and run `./bin/fyodor` inside the extracted folder. Keep `bin` and `lib` together. The GUI uses the host GTK 4 libraries. The binaries are built on Ubuntu 24.04 and may require newer libraries than older distributions provide.
 
 ## macOS
 
-Use macOS 14 or later. Install the matching native GTK runtime with `brew install gtk4` using Homebrew's default prefix. Open the disk image, drag Fyodor to Applications and eject the image. Launch the app from Finder or run `/Applications/Fyodor.app/Contents/MacOS/fyodor` in Terminal. The application and tools are ad-hoc signed. They have no Apple Developer ID signature or notarization, so Gatekeeper may prevent opening a downloaded copy.
+Open the disk image for your CPU, drag Fyodor to Applications and eject the image. Launch the app from Finder or run `/Applications/Fyodor.app/Contents/MacOS/fyodor` in Terminal. The application and tools are ad-hoc signed. They have no Apple Developer ID signature or notarization, so Gatekeeper may prevent opening a downloaded copy.
 
-On Intel, Homebrew may need to build GTK dependencies from source. The Intel release jobs use [the GTK 4.22.4 bottles](https://github.com/Homebrew/homebrew-core/blob/82961e9eb9ac22ede6555ac7611e2e237588b904/Formula/g/gtk4.rb) in the standard `/usr/local` prefix. The terminal tools archive runs without GTK.
+Fyodor 0.5.1 includes GTK in the app. No separate Homebrew installation is required to run it. Keep `Contents/Frameworks` and `Contents/Resources` inside the app when moving it. The bundled libraries determine the minimum macOS version in `Info.plist`. See the release notes for each architecture. The terminal tools archive runs without GTK.
 
 ## Terminal tools
 
@@ -47,6 +47,6 @@ Run `fyodor doctor` to check Taffy. The standalone llama.cpp server and chat too
 
 Run [Linux and macOS packages](../../.github/workflows/release-unix.yml) from the Actions tab on the revision you want to package. Choose both platforms or limit the run to one OS. Each job builds on its target architecture and uploads an artifact for review. The workflow has read-only repository access and does not publish automatically.
 
-The workflow tests the extracted command-line archive by training and loading a tiny model and exercising the agent. It checks the packaged trainer, advertised cache formats and speculative controls, and authenticated encoder status. Linux jobs launch the GTK desktop through `fyodor gui --smoke-test` on a virtual display. Mac jobs mount the finished image and verify signatures and CPU architecture. All four jobs verify package versions and license notices.
+The workflow tests the extracted command-line archive by training and loading a tiny model and exercising the agent. It checks the packaged trainer, advertised cache formats and speculative controls, and authenticated encoder status. Linux jobs launch the GTK desktop through `fyodor gui --smoke-test` on a virtual display. Mac jobs mount the finished image, verify signatures and architecture, and launch with a clean home and system-only PATH. They check that GTK loads from the app and block access to Homebrew and MacPorts on runners with `sandbox-exec`. The Intel runner uses [the GTK 4.22.4 bottles](https://github.com/Homebrew/homebrew-core/blob/82961e9eb9ac22ede6555ac7611e2e237588b904/Formula/g/gtk4.rb). All four jobs verify package versions and license notices.
 
 When publishing, include the build revision and checksums for all downloadable packages. The [Windows setup program](../installer/README.md) has its own build process.

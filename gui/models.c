@@ -16,7 +16,7 @@
 /* Registry records move on unload. Rows and inspector state retain stable IDs
  * only. The worker has exclusive access while app->loading is set. */
 typedef struct {
-    GtkWidget *scroll, *content, *columns, *list, *recent, *recent_list, *count;
+    GtkWidget *scroll, *content, *columns, *list, *recent, *recent_list, *count, *drop_area;
     GtkWidget *preview, *preview_info, *plan, *plan_controls, *capacity, *plan_provider, *load;
     GtkWidget *inspector, *description, *provider_row, *provider, *activate, *chat;
     GtkWidget *tokenizer, *input, *tokens, *save;
@@ -840,11 +840,12 @@ void models_sync(Workspace *app)
         const nya_model *m = &app->models.models[i];
         append(ui->list, model_row(app, m->path, m));
     }
-    if (!app->models.count) {
-        if (app->model_path) {
-            append(ui->list, wrapped("This model will load on first use.", "muted"));
-            append(ui->list, model_row(app, app->model_path, NULL));
-        } else append(ui->list, wrapped("No models in memory. Choose a file above to preview it.", "empty"));
+    gboolean empty = !app->models.count && !app->model_path;
+    gtk_widget_set_visible(ui->drop_area, empty);
+    gtk_widget_set_visible(ui->list, !empty);
+    if (!app->models.count && app->model_path) {
+        append(ui->list, wrapped("This model will load on first use.", "muted"));
+        append(ui->list, model_row(app, app->model_path, NULL));
     }
     sync_recent(app, ui);
     sync_inspector(app, ui, selected);
@@ -895,6 +896,7 @@ static GtkWidget *sample_input(void)
 static GtkWidget *build_preview(Workspace *app, Models *ui)
 {
     GtkWidget *panel = box(GTK_ORIENTATION_VERTICAL, 10, "card");
+    gtk_widget_add_css_class(panel, "model-preview");
     GtkWidget *head = box(GTK_ORIENTATION_HORIZONTAL, 8, NULL);
     append(head, wrapped("FILE PREVIEW", "eyebrow"));
     append(head, button("Cancel", "flat", G_CALLBACK(cancel_preview), app));
@@ -902,13 +904,19 @@ static GtkWidget *build_preview(Workspace *app, Models *ui)
     append(panel, ui->preview_info = wrapped("", "name"));
     append(panel, ui->plan = wrapped("", "muted"));
     ui->plan_controls = box(GTK_ORIENTATION_VERTICAL, 6, NULL);
-    append(ui->plan_controls, wrapped("Choose the device to load on. Context length affects the estimate only. Use 0 for automatic sizing.", "muted"));
+    append(ui->plan_controls, wrapped("Choose a device for loading. Context length only affects the estimate. Use 0 for automatic sizing.", "muted"));
     GtkWidget *controls = box(GTK_ORIENTATION_HORIZONTAL, 8, NULL);
+    GtkWidget *context = box(GTK_ORIENTATION_VERTICAL, 4, NULL);
+    GtkWidget *device = box(GTK_ORIENTATION_VERTICAL, 4, NULL);
     ui->capacity = gtk_spin_button_new_with_range(0, 16777216, 1);
-    gtk_editable_set_width_chars(GTK_EDITABLE(ui->capacity), 7);
+    gtk_editable_set_width_chars(GTK_EDITABLE(ui->capacity), 8);
     gtk_widget_set_tooltip_text(ui->capacity, "Context tokens for this memory estimate");
-    append(controls, ui->capacity);
-    append(controls, ui->plan_provider = model_providers(FALSE));
+    append(context, wrapped("Context tokens", "name"));
+    append(context, ui->capacity);
+    append(device, wrapped("Device", "name"));
+    append(device, ui->plan_provider = model_providers(FALSE));
+    append(controls, context);
+    append(controls, device);
     append(ui->plan_controls, controls);
     append(panel, ui->plan_controls);
     GtkWidget *actions = box(GTK_ORIENTATION_HORIZONTAL, 8, NULL);
@@ -919,6 +927,28 @@ static GtkWidget *build_preview(Workspace *app, Models *ui)
     append(panel, actions);
     gtk_widget_set_visible(panel, FALSE);
     return panel;
+}
+
+static GtkWidget *model_drop_area(Workspace *app)
+{
+    GtkWidget *choose = gtk_button_new();
+    gtk_widget_add_css_class(choose, "model-drop");
+    gtk_widget_set_tooltip_text(choose, "Choose a local model file to preview");
+    gtk_accessible_update_property(GTK_ACCESSIBLE(choose), GTK_ACCESSIBLE_PROPERTY_LABEL, "Choose a model file", -1);
+    GtkWidget *body = box(GTK_ORIENTATION_VERTICAL, 7, NULL);
+    GtkWidget *icon = gtk_image_new_from_icon_name("document-open-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(icon), 30);
+    append(body, icon);
+    GtkWidget *title = wrapped("Drop a model here or browse files", "name");
+    GtkWidget *hint = wrapped("GGUF, SafeTensors or ONNX", "muted");
+    gtk_label_set_xalign(GTK_LABEL(title), 0.5f);
+    gtk_label_set_justify(GTK_LABEL(title), GTK_JUSTIFY_CENTER);
+    gtk_label_set_xalign(GTK_LABEL(hint), 0.5f);
+    append(body, title);
+    append(body, hint);
+    gtk_button_set_child(GTK_BUTTON(choose), body);
+    g_signal_connect(choose, "clicked", G_CALLBACK(clicked), app);
+    return choose;
 }
 
 static GtkWidget *build_inspector(Workspace *app, Models *ui)
@@ -986,14 +1016,14 @@ GtkWidget *build_models(Workspace *app)
     g_object_bind_property(ui->message, "visible", feedback, "visible", G_BINDING_SYNC_CREATE);
     show_text(ui->message, "");
     append(page, feedback);
-    ui->content = box(GTK_ORIENTATION_VERTICAL, 18, "surface");
+    ui->content = box(GTK_ORIENTATION_VERTICAL, 14, "surface");
     GtkWidget *head = box(GTK_ORIENTATION_HORIZONTAL, 10, NULL);
     append(head, wrapped("Local models", "heading"));
     GtkWidget *choose = button("Choose file", "primary", G_CALLBACK(clicked), app);
     gtk_widget_set_valign(choose, GTK_ALIGN_CENTER);
     append(head, choose);
     append(ui->content, head);
-    append(ui->content, wrapped("Drop a GGUF, SafeTensors or ONNX file here. Preview before loading, or open a nomic-bert-moe GGUF as a separate embedding encoder.", "muted"));
+    append(ui->content, wrapped("Preview a file before loading it. A nomic-bert-moe GGUF can run separately as an embedding encoder.", "muted"));
     append(ui->content, ui->preview = build_preview(app, ui));
     ui->columns = box(GTK_ORIENTATION_VERTICAL, 16, NULL);
     GtkWidget *library = box(GTK_ORIENTATION_VERTICAL, 16, NULL);
@@ -1002,6 +1032,7 @@ GtkWidget *build_models(Workspace *app)
     append(summary, wrapped("LOADED MODELS", "eyebrow"));
     append(summary, ui->count = label("", "type"));
     append(loaded, summary);
+    append(loaded, ui->drop_area = model_drop_area(app));
     append(loaded, ui->list = box(GTK_ORIENTATION_VERTICAL, 4, NULL));
     append(library, loaded);
     append(library, ui->encoder_panel = build_encoder(app, ui));

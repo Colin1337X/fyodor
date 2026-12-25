@@ -1,6 +1,6 @@
 /* Native local diagnostics, the separate fyodor-bench executable, and
  * imported decode reports. A file can never establish a local release pass. */
-#include "gui.h"
+#include "resources.h"
 #include "compute.h"
 #include "report_json.h"
 #include <math.h>
@@ -743,12 +743,13 @@ static void render(Comparison *c)
     clear_box(c->results);
     guint index = selected(c->select), other = selected(c->compare);
     gboolean any = index < c->reports->len;
-    gtk_widget_set_visible(c->select, any);
-    gtk_widget_set_visible(c->compare, any && c->reports->len >= 2);
+    gtk_widget_set_visible(gtk_widget_get_parent(c->select), any);
+    gtk_widget_set_visible(gtk_widget_get_parent(c->compare), any && c->reports->len >= 2);
     gtk_widget_set_sensitive(c->save, any);
     gtk_widget_set_sensitive(c->remove, any);
     if (!any) {
-        line(c->results, "muted", "Run a local test or import a diagnostic, fyodor-bench report, hardware matrix or four-model comparison. Up to twelve reports stay in this window.");
+        line(c->results, "section", "No reports yet");
+        line(c->results, "muted", "Run Decode or Native, or import a JSON report. You can compare two runs and inspect hardware matrices or four-model comparisons.");
         return;
     }
     Report *r = c->reports->pdata[index];
@@ -788,17 +789,14 @@ static void update_reports(Comparison *c)
 {
     c->changing = TRUE;
     GtkStringList *names = gtk_string_list_new(NULL), *reference = gtk_string_list_new(NULL);
-    gtk_string_list_append(reference, "Compare with…");
+    gtk_string_list_append(reference, "No comparison");
     const char *types[] = {"Native", "Moon", "Matrix", "Parity"};
     for (guint i = 0; i < c->reports->len; ++i) {
         Report *r = c->reports->pdata[i];
         const char *name = model_name(r);
-        char *short_name = g_utf8_substring(name, 0, MIN(16, g_utf8_strlen(name, -1)));
-        char *title = g_strdup_printf("%u  ·  %s  ·  %s%s", i + 1, types[r->protocol], short_name,
-                                      strlen(short_name) < strlen(name) ? "…" : "");
+        char *title = g_strdup_printf("%u  ·  %s  ·  %s", i + 1, types[r->protocol], name);
         gtk_string_list_append(names, title);
         gtk_string_list_append(reference, title);
-        g_free(short_name);
         g_free(title);
     }
     gtk_drop_down_set_model(GTK_DROP_DOWN(c->select), G_LIST_MODEL(names));
@@ -963,11 +961,8 @@ static void list_models(GtkWidget *widget, Comparison *c)
         g_ptr_array_add(c->paths, g_strdup(m->path));
         if (!g_strcmp0(chosen, m->path)) selection = c->paths->len;
         const char *name = leaf(m->path);
-        char *short_name = g_utf8_substring(name, 0, MIN(18, g_utf8_strlen(name, -1)));
-        char *title = g_strdup_printf("#%" G_GUINT64_FORMAT "  %s%s", (guint64)m->id, short_name,
-                                      strlen(short_name) != strlen(name) ? "…" : "");
+        char *title = g_strdup_printf("#%" G_GUINT64_FORMAT "  %s", (guint64)m->id, name);
         gtk_string_list_append(names, title);
-        g_free(short_name);
         g_free(title);
     }
     gtk_drop_down_set_model(GTK_DROP_DOWN(c->model), G_LIST_MODEL(names));
@@ -1190,6 +1185,29 @@ static void start_native(GtkWidget *widget, Comparison *c)
     update_controls(c);
 }
 
+/* The quantization suffix often distinguishes two files with the same prefix. */
+static GtkWidget *file_choice(void)
+{
+    GtkWidget *drop = gtk_drop_down_new(NULL, NULL);
+    fit_string_dropdown(drop, 48);
+    return drop;
+}
+
+/* Three columns on a full desktop, then wrap to the available page width. */
+static GtkFlowBox *fields(GtkWidget *page)
+{
+    GtkWidget *flow = gtk_flow_box_new();
+    GtkFlowBox *grid = GTK_FLOW_BOX(flow);
+    gtk_flow_box_set_selection_mode(grid, GTK_SELECTION_NONE);
+    gtk_flow_box_set_homogeneous(grid, TRUE);
+    gtk_flow_box_set_min_children_per_line(grid, 1);
+    gtk_flow_box_set_max_children_per_line(grid, 3);
+    gtk_flow_box_set_column_spacing(grid, 8);
+    gtk_flow_box_set_row_spacing(grid, 6);
+    append(page, flow);
+    return grid;
+}
+
 static GtkWidget *input(const char *title, GtkWidget *widget)
 {
     GtkWidget *group = box(GTK_ORIENTATION_VERTICAL, 5, NULL);
@@ -1211,15 +1229,19 @@ static GtkWidget *decode_page(Comparison *c)
 {
     GtkWidget *page = box(GTK_ORIENTATION_VERTICAL, 10, NULL);
     line(page, "section", "Local decode");
-    line(page, "muted", "Fixed Moon prompt  ·  Greedy  ·  Seed 42. Decode timing starts after the first token. Delivery gaps measure text updates in this window.");
+    line(page, "muted", "Fixed Moon prompt  ·  Greedy  ·  Seed 42");
     const char *tokens[] = {"16", "32", "64", "128", NULL};
     const char *trials[] = {"1", "3", "5", NULL};
-    GtkWidget *row = pair(page);
-    append(row, input("Output tokens", c->tokens = gtk_drop_down_new_from_strings(tokens)));
-    append(row, input("Trials", c->repeats = gtk_drop_down_new_from_strings(trials)));
+    GtkFlowBox *grid = fields(page);
+    gtk_flow_box_insert(grid, input("Output tokens", c->tokens = gtk_drop_down_new_from_strings(tokens)), -1);
+    gtk_flow_box_insert(grid, input("Trials", c->repeats = gtk_drop_down_new_from_strings(trials)), -1);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(c->tokens), 1);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(c->repeats), 1);
-    append(page, action("Run diagnostic", "primary", G_CALLBACK(start_moon), c));
+    GtkWidget *run = action("Run diagnostic", "primary", G_CALLBACK(start_moon), c);
+    gtk_widget_set_valign(run, GTK_ALIGN_END);
+    gtk_flow_box_insert(grid, run, -1);
+    line(details(page, "How timing works"), "muted",
+        "Decode timing starts after the first token. Delivery gaps measure text updates in this window.");
     return page;
 }
 
@@ -1228,7 +1250,7 @@ static GtkWidget *native_page(Comparison *c)
     GtkWidget *page = box(GTK_ORIENTATION_VERTICAL, 10, NULL);
     line(page, "section", "Prefill and decode");
     line(page, "muted", "Run fyodor-bench in a separate process. It loads its own model and allocates its own memory.");
-    GtkWidget *options = pair(page);
+    GtkFlowBox *options = fields(page);
     /* Reports from other platforms still import even if this build cannot
      * execute the same provider locally. */
     const char *available[G_N_ELEMENTS(backends)] = {NULL};
@@ -1239,22 +1261,23 @@ static GtkWidget *native_page(Comparison *c)
         if (!g_strcmp0(backends[i], initial)) current = n;
         available[n++] = backends[i];
     }
-    append(options, input("Backend", c->backend = gtk_drop_down_new_from_strings(available)));
+    gtk_flow_box_insert(options, input("Backend", c->backend = gtk_drop_down_new_from_strings(available)), -1);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(c->backend), current);
-    append(options, input("KV type", c->kv = gtk_drop_down_new_from_strings(kv_types)));
-    GtkWidget *row = NULL;
+    gtk_flow_box_insert(options, input("KV type", c->kv = gtk_drop_down_new_from_strings(kv_types)), -1);
+    gtk_flow_box_insert(options, input("Page size", c->page = gtk_drop_down_new_from_strings(pages)), -1);
+    gtk_widget_set_tooltip_text(c->page, "Choose 0 for a contiguous KV cache.");
     const char *defaults[] = {"512", "128", "0", "5", "1", "0"};
     for (guint i = 0; i < INPUT_COUNT; ++i) {
-        if (!(i % 2)) row = pair(page);
         GtkWidget *w = c->native[i] = gtk_entry_new();
         gtk_editable_set_width_chars(GTK_EDITABLE(w), 4);
         gtk_widget_add_css_class(w, "search");
         gtk_entry_set_input_purpose(GTK_ENTRY(w), GTK_INPUT_PURPOSE_DIGITS);
         gtk_editable_set_text(GTK_EDITABLE(w), defaults[i]);
-        append(row, input(input_names[i], w));
+        gtk_flow_box_insert(options, input(input_names[i], w), -1);
     }
-    append(page, input("Page size (0 = contiguous)", c->page = gtk_drop_down_new_from_strings(pages)));
-    append(page, action("Run fyodor-bench", "primary", G_CALLBACK(start_native), c));
+    GtkWidget *run = action("Run fyodor-bench", "primary", G_CALLBACK(start_native), c);
+    gtk_widget_set_halign(run, GTK_ALIGN_END);
+    append(page, run);
     return page;
 }
 
@@ -1266,8 +1289,8 @@ static GtkWidget *reports_page(Comparison *c)
     append(row, c->save = action("Export", NULL, G_CALLBACK(file_dialog), c));
     append(row, c->remove = action("Remove", "flat", G_CALLBACK(remove_report), c));
     append(page, row);
-    append(page, c->select = gtk_drop_down_new(NULL, NULL));
-    append(page, c->compare = gtk_drop_down_new(NULL, NULL));
+    append(page, input("Report", c->select = file_choice()));
+    append(page, input("Compare with", c->compare = file_choice()));
     g_signal_connect(c->select, "notify::selected", G_CALLBACK(select_report), c);
     g_signal_connect(c->compare, "notify::selected", G_CALLBACK(select_report), c);
     append(page, c->results = box(GTK_ORIENTATION_VERTICAL, 10, NULL));
@@ -1283,7 +1306,8 @@ static void page_changed(GtkWidget *widget, GParamSpec *spec, Comparison *c)
     gtk_widget_set_visible(gtk_widget_get_parent(c->model), !reports);
     gtk_box_reorder_child_after(GTK_BOX(gtk_widget_get_parent(c->tabs)), c->message, reports ? NULL : c->tabs);
     if (!comparison_busy(c->app) && !c->changing)
-        status(c, reports ? "Reports stay in this window." : "Choose a model and run a local benchmark.");
+        status(c, reports ? "This window keeps the last 12 reports. Export any you want to save." :
+               "Choose a model and run a local benchmark.");
 }
 
 static void free_comparison(gpointer data)
@@ -1310,7 +1334,7 @@ GtkWidget *build_comparison(Workspace *app)
     append(c->panel, switcher);
     GtkWidget *form = section(c->panel, NULL);
     GtkWidget *models = box(GTK_ORIENTATION_HORIZONTAL, 6, NULL);
-    c->model = gtk_drop_down_new(NULL, NULL);
+    c->model = file_choice();
     gtk_widget_set_hexpand(c->model, TRUE);
     append(models, c->model);
     append(models, action("Refresh", "flat", G_CALLBACK(list_models), c));

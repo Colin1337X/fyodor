@@ -49,6 +49,26 @@ static GtkWidget *dashboard_stat(GtkWidget *parent, const char *title)
     return value;
 }
 
+static GtkWidget *shortcut(Workspace *app, Page page, const char *icon,
+                           const char *title, const char *description)
+{
+    GtkWidget *action = link_to(app, page, title, "shortcut");
+    GtkWidget *row = box(GTK_ORIENTATION_HORIZONTAL, 12, NULL);
+    GtkIconTheme *theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
+    if (gtk_icon_theme_has_icon(theme, icon)) append(row, gtk_image_new_from_icon_name(icon));
+    GtkWidget *copy = box(GTK_ORIENTATION_VERTICAL, 1, NULL);
+    gtk_widget_set_hexpand(copy, TRUE);
+    append(copy, label(title, "name"));
+    append(copy, caption(description, "muted"));
+    append(row, copy);
+    if (gtk_icon_theme_has_icon(theme, "go-next-symbolic"))
+        append(row, gtk_image_new_from_icon_name("go-next-symbolic"));
+    gtk_button_set_child(GTK_BUTTON(action), row);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(action), GTK_ACCESSIBLE_PROPERTY_LABEL, title,
+                                   GTK_ACCESSIBLE_PROPERTY_DESCRIPTION, description, -1);
+    return action;
+}
+
 static GtkWidget *overview(Workspace *app, Dashboard *d)
 {
     GtkWidget *body = box(GTK_ORIENTATION_VERTICAL, 16, "surface");
@@ -72,20 +92,14 @@ static GtkWidget *overview(Workspace *app, Dashboard *d)
     GtkWidget *columns = box(GTK_ORIENTATION_VERTICAL, 12, NULL);
     append(body, columns);
     GtkWidget *work = pane(columns, "QUICK ACCESS");
-    const struct { Page page; const char *title, *description; } pages[] = {
-        {PAGE_WRITING, "Writing", "Edit a draft or restore a revision"},
-        {PAGE_INFERENCE, "Inference", "Tune sampling and cache settings"},
-        {PAGE_TRAINING, "Training", "Train a model or resume a checkpoint"},
-        {PAGE_BENCHMARK, "Benchmarks", "Run tests or compare reports"}
+    const struct { Page page; const char *icon, *title, *description; } pages[] = {
+        {PAGE_WRITING, "document-edit-symbolic", "Writing", "Edit a draft or restore a revision"},
+        {PAGE_INFERENCE, "preferences-system-symbolic", "Inference", "Tune sampling and cache settings"},
+        {PAGE_TRAINING, "applications-engineering-symbolic", "Training", "Train a model or resume a checkpoint"},
+        {PAGE_BENCHMARK, "media-playlist-repeat-symbolic", "Benchmarks", "Run tests or compare reports"}
     };
-    for (size_t i = 0; i < G_N_ELEMENTS(pages); ++i) {
-        GtkWidget *action = box(GTK_ORIENTATION_HORIZONTAL, 12, NULL);
-        GtkWidget *btn = link_to(app, pages[i].page, pages[i].title, NULL);
-        gtk_widget_set_size_request(btn, 134, -1);
-        append(action, btn);
-        append(action, caption(pages[i].description, "muted"));
-        append(work, action);
-    }
+    for (size_t i = 0; i < G_N_ELEMENTS(pages); ++i)
+        append(work, shortcut(app, pages[i].page, pages[i].icon, pages[i].title, pages[i].description));
     GtkWidget *session = box(GTK_ORIENTATION_VERTICAL, 12, NULL);
     append(columns, session);
     d->speed = caption("Run a local prompt to see first-token latency and decode speed.", "muted");
@@ -350,6 +364,37 @@ static void appearance_controls(Workspace *app, GtkWidget *parent)
     append(parent, expand);
 }
 
+static GtkWidget *keyboard_shortcuts(void)
+{
+    const struct { const char *key, *action; } commands[] = {
+        {"K", "Find a page"}, {"1", "Open Writing"}, {"2", "Open Playground"}, {"3", "Open Chat"},
+        {"Enter", "Generate or send"}, {NULL, "Stop generation or close the sidebar"},
+        {"N", "Start a conversation or note"}, {"B", "Toggle the sidebar"},
+        {"F", "Search the writing library"}, {"S", "Save a draft"}
+    };
+#ifdef __APPLE__
+    const char *modifier = "Cmd";
+#else
+    const char *modifier = "Ctrl";
+#endif
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 14);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 7);
+    for (guint i = 0; i < G_N_ELEMENTS(commands); ++i) {
+        char *text = commands[i].key ? g_strdup_printf("%s+%s", modifier, commands[i].key) : g_strdup("Esc");
+        GtkWidget *key = label(text, "keycap");
+        gtk_label_set_xalign(GTK_LABEL(key), 0.5f);
+        gtk_widget_set_valign(key, GTK_ALIGN_CENTER);
+        GtkWidget *description = caption(commands[i].action, NULL);
+        gtk_widget_set_size_request(description, 118, -1);
+        gtk_widget_set_hexpand(description, TRUE);
+        gtk_grid_attach(GTK_GRID(grid), key, 0, (int)i, 1, 1);
+        gtk_grid_attach(GTK_GRID(grid), description, 1, (int)i, 1, 1);
+        g_free(text);
+    }
+    return grid;
+}
+
 static GtkWidget *settings(Workspace *app)
 {
     GtkWidget *body = box(GTK_ORIENTATION_VERTICAL, 12, "surface");
@@ -374,10 +419,7 @@ static GtkWidget *settings(Workspace *app)
     append(data, path);
     append(data, caption(app->scope, "muted"));
     append(data, caption("Use --store and --namespace to switch workspaces. Preferences and conversation history are stored beside the library.", "muted"));
-    append(pane(local, "KEYBOARD SHORTCUTS"), caption(
-        "Ctrl+K    Find a page\nCtrl+1 / 2 / 3    Writing / Playground / Chat\n"
-        "Ctrl+Enter    Generate or send\nEsc    Stop generation\nCtrl+N    New conversation or note\n"
-        "Ctrl+B    Toggle sidebar\nCtrl+F    Search the writing library\nCtrl+S    Save a draft", NULL));
+    append(pane(local, "KEYBOARD SHORTCUTS"), keyboard_shortcuts());
     GtkWidget *advanced = pane(body, "ADVANCED");
     append(advanced, build_atlas(app));
     return responsive_page(body, columns, 908);

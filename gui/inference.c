@@ -13,7 +13,7 @@ static const struct {
 } fields[] = {
     {"tokens", "Response limit", "Maximum new tokens", 1, 4096, 1, 256},
     {"temperature", "Temperature", "Zero selects the most likely token", 0, 5, .01, .8},
-    {"top_p", "Top P", "Probability mass after top K", .001, 1, .001, .95},
+    {"top_p", "Top P", "Cumulative probability", .001, 1, .001, .95},
     {"top_k", "Top K", "Zero keeps all candidates", 0, 1000000, 1, 40},
     {"presence", "Presence penalty", "Adjust the chance of repeating any token", -2, 2, .01, 0},
     {"frequency", "Frequency penalty", "Scale the penalty by repetition count", -2, 2, .01, 0},
@@ -46,7 +46,7 @@ typedef struct {
 static GtkWidget *card(GtkWidget *parent, const char *name)
 {
     GtkWidget *section = box(GTK_ORIENTATION_VERTICAL, 10, "card");
-    append(section, label(name, "section"));
+    if (name) append(section, label(name, "section"));
     append(parent, section);
     return section;
 }
@@ -59,13 +59,14 @@ static void row(GtkWidget *group, const char *name, const char *hint, GtkWidget 
     GtkWidget *title = label(name, "name");
     gtk_label_set_mnemonic_widget(GTK_LABEL(title), control);
     gtk_label_set_wrap(GTK_LABEL(title), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(title), PANGO_WRAP_WORD_CHAR);
     append(caption, title);
     GtkWidget *info = label(hint, "muted");
     gtk_label_set_wrap(GTK_LABEL(info), TRUE);
     gtk_label_set_wrap_mode(GTK_LABEL(info), PANGO_WRAP_WORD_CHAR);
     append(caption, info);
     gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
-    gtk_widget_set_size_request(control, 150, -1);
+    gtk_widget_set_size_request(control, 136, -1);
     append(line, caption);
     append(line, control);
     append(group, line);
@@ -167,12 +168,20 @@ GtkWidget *build_inference(Workspace *app)
     append(columns, left);
     append(columns, right);
     append(body, columns);
-    GtkWidget *sampling = card(left, "Sampling");
+    GtkWidget *sampling = card(left, NULL);
+    GtkWidget *heading = box(GTK_ORIENTATION_HORIZONTAL, 8, NULL);
+    append(heading, resource_label("Sampling", "section"));
+    GtkWidget *reset = button("Reset all", "flat", G_CALLBACK(preset), app);
+    gtk_widget_set_tooltip_text(reset, "Restore all inference settings, including engine, seed and stop sequences");
+    append(heading, reset);
+    append(sampling, heading);
     GtkWidget *modes = box(GTK_ORIENTATION_HORIZONTAL, 4, "tabs");
-    const char *options[] = {"Reset all", "Greedy", "Balanced", "Creative"};
+    gtk_box_set_homogeneous(GTK_BOX(modes), TRUE);
+    gtk_widget_add_css_class(modes, "sampling-tabs");
+    const char *options[] = {"Greedy", "Balanced", "Creative"};
     for (size_t i = 0; i < G_N_ELEMENTS(options); i++) {
         GtkWidget *item = button(options[i], NULL, G_CALLBACK(preset), app);
-        g_object_set_data(G_OBJECT(item), "mode", GINT_TO_POINTER((int)i));
+        g_object_set_data(G_OBJECT(item), "mode", GINT_TO_POINTER((int)i + 1));
         append(modes, item);
     }
     append(sampling, modes);
@@ -211,6 +220,7 @@ GtkWidget *build_inference(Workspace *app)
     gtk_drop_down_set_selected(GTK_DROP_DOWN(state->kv), pref_index(app, "cache", G_N_ELEMENTS(caches) - 1));
     row(advanced, "KV cache", "Precision and compression of attention history", state->kv);
     state->draft = gtk_drop_down_new(NULL, NULL);
+    fit_string_dropdown(state->draft, 12);
     row(advanced, "Draft model", "Load another compatible GGUF for speculative decoding", state->draft);
     for (int i = 0; i < FIELDS; ++i) {
         GtkWidget *w;
@@ -230,6 +240,8 @@ GtkWidget *build_inference(Workspace *app)
     g_signal_connect(state->engine, "notify::selected", G_CALLBACK(engine_changed), app);
     engine_changed(G_OBJECT(state->engine), NULL, app);
     state->seed = gtk_entry_new();
+    gtk_editable_set_width_chars(GTK_EDITABLE(state->seed), 10);
+    gtk_editable_set_max_width_chars(GTK_EDITABLE(state->seed), 12);
     gtk_entry_set_placeholder_text(GTK_ENTRY(state->seed), "Random");
     gtk_entry_set_max_length(GTK_ENTRY(state->seed), 20);
     char *seed = g_key_file_get_string(app->prefs, "Inference", "seed", NULL);
@@ -237,7 +249,7 @@ GtkWidget *build_inference(Workspace *app)
     g_free(seed);
     row(sampling, "Seed", "Enter an unsigned integer for repeatable sampling", state->seed);
     GtkWidget *stops = card(left, "Stop sequences");
-    append(stops, label("Use one literal string per field, up to 128 bytes.", "muted"));
+    append(stops, resource_label("Use one literal string per field, up to 128 bytes.", "muted"));
     for (size_t i = 0; i < G_N_ELEMENTS(state->stops); ++i) {
         char key[16];
         g_snprintf(key, sizeof(key), "Stop %u", (unsigned)i + 1);
@@ -271,11 +283,11 @@ void inference_sync(Workspace *app)
         state->drafts[++count] = model->id;
         if (model->id == id) selected = count;
         char *name = g_path_get_basename(model->path);
-        char *short_name = g_strdup_printf("#%" G_GUINT64_FORMAT "  %.18s", (guint64)model->id, name);
-        char *valid = g_utf8_make_valid(short_name, -1);
+        char *display = g_strdup_printf("#%" G_GUINT64_FORMAT "  %s", (guint64)model->id, name);
+        char *valid = g_utf8_make_valid(display, -1);
         gtk_string_list_append(list, valid);
         g_free(valid);
-        g_free(short_name);
+        g_free(display);
         g_free(name);
     }
     gtk_drop_down_set_model(GTK_DROP_DOWN(state->draft), G_LIST_MODEL(list));

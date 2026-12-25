@@ -77,6 +77,7 @@ void playground_sync(Workspace *app)
     gboolean ready = !app->loading && !app->run;
     if (busy) gtk_spinner_start(GTK_SPINNER(app->spinner));
     else gtk_spinner_stop(GTK_SPINNER(app->spinner));
+    gtk_widget_set_visible(app->spinner, busy);
     gtk_button_set_label(GTK_BUTTON(app->generate), stopping ? "Stopping…" : busy ? "Stop" : "Generate");
     gtk_widget_set_sensitive(app->choose, ready);
     gtk_widget_set_sensitive(app->generate, ready || (busy && !stopping));
@@ -187,6 +188,16 @@ static void clear_prompt(GtkWidget *source, Workspace *app)
     gtk_widget_grab_focus(app->prompt);
 }
 
+static GtkWidget *sampling_field(const char *name, GtkWidget *spin)
+{
+    GtkWidget *field = box(GTK_ORIENTATION_VERTICAL, 5, NULL);
+    GtkWidget *title = resource_label(name, "muted");
+    gtk_label_set_mnemonic_widget(GTK_LABEL(title), spin);
+    append(field, title);
+    append(field, spin);
+    return field;
+}
+
 void build_playground(Workspace *app)
 {
     GtkWidget *page = box(GTK_ORIENTATION_VERTICAL, 12, "surface");
@@ -218,15 +229,14 @@ void build_playground(Workspace *app)
     append(input, prompt_bar);
     app->prompt = text_view("output");
     append(input, editor(app->prompt, "Write a prompt or insert text from a draft…"));
-    GtkWidget *options = box(GTK_ORIENTATION_HORIZONTAL, 8, NULL);
-    append(options, label("Tokens", "muted"));
+    GtkWidget *options = box(GTK_ORIENTATION_HORIZONTAL, 12, NULL);
+    gtk_box_set_homogeneous(GTK_BOX(options), TRUE);
     app->tokens = gtk_spin_button_new_with_range(1, 4096, 1);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(app->tokens), 128);
-    append(options, app->tokens);
-    append(options, label("Temp.", "muted"));
+    append(options, sampling_field("Max tokens", app->tokens));
     app->temperature = gtk_spin_button_new_with_range(0, 5, 0.01);
     gtk_widget_set_tooltip_text(app->temperature, "Sampling temperature. Zero uses greedy decoding.");
-    append(options, app->temperature);
+    append(options, sampling_field("Temperature", app->temperature));
     app->generate = button("Generate", "primary", G_CALLBACK(run_clicked), app);
     gtk_widget_set_tooltip_text(app->generate, "Generate  •  Ctrl+Enter     Stop  •  Esc");
     append(input, options);

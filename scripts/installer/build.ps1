@@ -65,6 +65,11 @@ try {
             throw "Expected a single portable archive root named $prefix"
         }
     }
+    foreach ($row in Get-Content -LiteralPath "$PSScriptRoot\gtk-runtime.txt") {
+        $file = $row.Split(' ')[0]
+        $entry = $zip.GetEntry($prefix + $file)
+        if (!$entry -or !$entry.Length) { throw "Missing GTK runtime component $file" }
+    }
     foreach ($file in 'taffy.dll','LICENSE.txt') {
         $entry = $zip.GetEntry($prefix + 'backend/taffy/' + $file)
         if (!$entry -or !$entry.Length) { throw "Missing Taffy component $file" }
@@ -126,6 +131,7 @@ namespace FyodorSetup {
     $flags = @('/nologo','/target:winexe','/platform:x64','/optimize+','/debug-','/codepage:65001',
         "/win32icon:$icons\icon.ico", "/win32manifest:$PSScriptRoot\app.manifest",
         "/resource:$PSScriptRoot\Setup.xaml,Setup.xaml", "/resource:$icons\128x128.png,Logo.png",
+        "/resource:$PSScriptRoot\gtk-runtime.txt,GtkRuntime.txt",
         '/r:System.Core.dll','/r:System.IO.Compression.dll','/r:System.Windows.Forms.dll',
         '/r:System.Xaml.dll','/r:System.Drawing.dll',
         "/r:$fw\WPF\PresentationCore.dll", "/r:$fw\WPF\PresentationFramework.dll",

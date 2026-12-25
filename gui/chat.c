@@ -363,6 +363,8 @@ static void welcome(Workspace *app)
     gtk_widget_set_halign(chat->welcome, GTK_ALIGN_CENTER);
     append(chat->welcome, brand_icon(62));
     GtkWidget *title = label("Start a conversation", "chat-heading");
+    gtk_label_set_wrap(GTK_LABEL(title), TRUE);
+    gtk_label_set_justify(GTK_LABEL(title), GTK_JUSTIFY_CENTER);
     gtk_widget_set_halign(title, GTK_ALIGN_CENTER);
     append(chat->welcome, title);
     chat->empty_action = button("Choose a model", "primary", G_CALLBACK(open_models), app);
@@ -856,6 +858,7 @@ GtkWidget *build_chat(Workspace *app)
     append(page, chat->recover);
 
     GtkWidget *composer = box(GTK_ORIENTATION_VERTICAL, 7, "prompt");
+    gtk_widget_add_css_class(composer, "composer");
     chat->composer = text_view("output");
     GtkWidget *overlay = gtk_overlay_new();
     GtkWidget *entry = scroll(chat->composer);
@@ -877,6 +880,7 @@ GtkWidget *build_chat(Workspace *app)
     GtkWidget *model = small_button("", G_CALLBACK(open_models), app);
     gtk_widget_set_hexpand(model, TRUE);
     chat->model = line("", "muted");
+    gtk_label_set_ellipsize(GTK_LABEL(chat->model), PANGO_ELLIPSIZE_MIDDLE);
     gtk_button_set_child(GTK_BUTTON(model), chat->model);
     append(tools, model);
     chat->send = button("Send", "primary", G_CALLBACK(send_clicked), app);

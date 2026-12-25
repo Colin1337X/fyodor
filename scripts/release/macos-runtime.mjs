@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync,
-  readdirSync, realpathSync, writeFileSync } from 'node:fs';
+  readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -105,6 +105,13 @@ function resourcesForGTK(root, sources, add) {
     sources.add(join(prefix, types));
     copy(join(prefix, types), join(root, types));
     run('update-mime-database', join(root, 'share/mime'));
+    // The generated cache and individual type descriptions are sufficient at runtime.
+    unlinkSync(join(root, types));
+  }
+  const dictionary = 'share/libthai/thbrk.tri';
+  if (existsSync(join(prefix, dictionary))) {
+    sources.add(join(prefix, dictionary));
+    copy(join(prefix, dictionary), join(root, dictionary));
   }
   mkdir(join(root, 'etc/fonts'));
   writeFileSync(join(root, 'etc/fonts/fonts.conf'), '<?xml version="1.0"?>\n<fontconfig>\n' +

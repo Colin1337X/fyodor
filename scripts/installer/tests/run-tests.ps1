@@ -5,6 +5,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $core = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\Package.cs')).Path
+$runtime = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\gtk-runtime.txt')).Path
 $tests = Join-Path $PSScriptRoot 'PackageTests.cs'
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $runName = 'Fyodor-package-tests-' + [Guid]::NewGuid().ToString('N')
@@ -45,6 +46,8 @@ $files = @(
     'THIRD-PARTY-NOTICES.txt'
 )
 
+$files += @(Get-Content -LiteralPath $runtime | ForEach-Object { $_.Split(' ')[0] })
+
 function New-EmbeddedFixture([string]$Scenario, [string]$Previous) {
     $fixture = "$Previous-$Scenario"
     $zipPath = Join-Path $sandbox "$fixture.zip"
@@ -67,6 +70,9 @@ function New-EmbeddedFixture([string]$Scenario, [string]$Previous) {
         'no-fonts'  { $entries = $files -ne 'backend/font-licenses.txt' }
         'no-themes' { $entries = $files -ne 'backend/theme-licenses.txt' }
         'gateway'   { $entries += 'backend/gateway.mjs' }
+        'gtk-missing' { $entries = $files -ne 'libgtk-4-1.dll' }
+        'gtk-injected' { $entries += 'libunowned.dll' }
+        'gtk-schemas' { $entries = $files -ne 'gtk/share/glib-2.0/schemas/gschemas.compiled' }
         'partial-cuda' { $entries += $cuda[0] }
         'mixed-cuda' { $entries += $cuda -replace 'cudart64_13', 'cudart64_12' }
         'cuda-both' { $entries += $cuda; $entries += $cuda[1..3] -replace '_13', '_12' }
@@ -98,7 +104,7 @@ namespace FyodorSetup {
     }
 }
 "@, $utf8)
-    & $compiler /nologo /target:exe /langversion:5 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$exe" "/resource:$zipPath,Fyodor.zip" "/resource:$uninstaller,Uninstall.exe" $core $info $tests
+    & $compiler /nologo /target:exe /langversion:5 /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll "/out:$exe" "/resource:$runtime,GtkRuntime.txt" "/resource:$zipPath,Fyodor.zip" "/resource:$uninstaller,Uninstall.exe" $core $info $tests
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed for $Scenario" }
     & $exe $Scenario
     if ($LASTEXITCODE -ne 0) { throw "Package test failed for $Scenario" }
@@ -107,16 +113,18 @@ namespace FyodorSetup {
 if (Test-Path -LiteralPath $sandbox) { throw 'Test directory already exists' }
 $null = New-Item -Path $sandbox -ItemType Directory
 try {
-    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4') {
+    foreach ($prior in '0.3.0', '0.4.0', '0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.5.0') {
         Write-Output "Testing Windows upgrade from $prior to $release"
         $scenarios = @('before', 'bad-hash', 'traversal', 'unknown', 'duplicate', 'missing',
             'old-root', 'no-fonts', 'no-themes', 'gateway')
         if ($prior -eq '0.4.1') { $scenarios += 'partial-cuda', 'mixed-cuda', 'cuda-both' }
+        if ($prior -eq '0.5.0') { $scenarios += 'gtk-missing', 'gtk-injected', 'gtk-schemas' }
         $scenarios += 'after'
         foreach ($scenario in $scenarios) { New-EmbeddedFixture $scenario $prior }
     }
     New-EmbeddedFixture cuda-bundle 0.4.3
     New-EmbeddedFixture cuda-bundle 0.4.4
+    New-EmbeddedFixture cuda-bundle 0.5.0
 } finally {
     $item = Get-Item -LiteralPath $sandbox -Force
     if ($item.Name -ne $runName -or $item.FullName -ne $sandbox -or

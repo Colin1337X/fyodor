@@ -6,6 +6,7 @@
 
 /* Shared controls for the three views over the local store. */
 GtkWidget *resource_label(const char *text, const char *style);
+void fit_string_dropdown(GtkWidget *menu, int max_chars);
 GtkWidget *resource_scroll(GtkWidget *child, int height);
 GtkWidget *responsive_page(GtkWidget *body, GtkWidget *columns, int breakpoint);
 GtkWidget *resource_page(GtkWidget *body, GtkWidget *columns);

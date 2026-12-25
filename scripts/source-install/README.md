@@ -25,7 +25,7 @@ The default `--gpu auto` selects a CPU build when the probe finds no compatible 
 
 ### macOS
 
-Intel and Apple silicon Macs need Xcode Command Line Tools (`xcode-select --install`), CMake and `shasum`. Run a native terminal on Apple silicon with Rosetta disabled. The desktop requires macOS 14 or later. Use `brew install pkgconf gtk4` and keep GTK installed to run Fyodor. The installer signs the tools and app locally with an ad-hoc signature.
+Intel and Apple silicon Macs need Xcode Command Line Tools (`xcode-select --install`), CMake and `shasum`. Run a native terminal on Apple silicon with Rosetta disabled. Desktop builds require macOS 14 or later and a compatible GTK toolchain. Use `brew install pkgconf gtk4 adwaita-icon-theme shared-mime-info`. The installer copies the runtime into `Fyodor.app` and signs the tools and app locally with an ad-hoc signature. The finished app can run independently of the build tools. Keep them available for future source builds.
 
 ## Check and install
 
@@ -34,14 +34,14 @@ In Terminal, open the download directory and run the block for your system. Comp
 **Linux**
 
 ```sh
-installer=./Fyodor-0.5.0-linux-source-installer.sh
+installer=./Fyodor-0.5.1-linux-source-installer.sh
 sha256sum "$installer"
 ```
 
 **macOS**
 
 ```sh
-shasum -a 256 Fyodor-0.5.0-macos-source-installer.zip
+shasum -a 256 Fyodor-0.5.1-macos-source-installer.zip
 ```
 
 Extract the ZIP in Finder, open Terminal in the folder containing `Install Fyodor.command`, and set the installer path.

@@ -36,6 +36,37 @@ GtkWidget *resource_label(const char *text, const char *style)
     return widget;
 }
 
+/* Model IDs and paths can be much wider than their forms. Preserve the full
+ * string in the model, tooltip and accessible label, including UTF-8 names. */
+static void choice_setup(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    (void)factory;
+    GtkWidget *name = label("", NULL);
+    gtk_widget_set_hexpand(name, TRUE);
+    gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_label_set_max_width_chars(GTK_LABEL(name), GPOINTER_TO_INT(data));
+    gtk_list_item_set_child(item, name);
+}
+
+static void choice_bind(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
+{
+    (void)factory;
+    (void)data;
+    GtkWidget *name = gtk_list_item_get_child(item);
+    const char *text = gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
+    gtk_label_set_text(GTK_LABEL(name), text);
+    gtk_widget_set_tooltip_text(name, text);
+}
+
+void fit_string_dropdown(GtkWidget *menu, int max_chars)
+{
+    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+    g_signal_connect(factory, "setup", G_CALLBACK(choice_setup), GINT_TO_POINTER(max_chars));
+    g_signal_connect(factory, "bind", G_CALLBACK(choice_bind), NULL);
+    gtk_drop_down_set_factory(GTK_DROP_DOWN(menu), factory);
+    g_object_unref(factory);
+}
+
 GtkWidget *resource_scroll(GtkWidget *child, int height)
 {
     GtkWidget *pane = scroll(child);

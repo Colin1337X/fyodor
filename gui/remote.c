@@ -1,4 +1,5 @@
 #include "remote.h"
+#include "resources.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -370,27 +371,6 @@ static void forget_profile(GtkWidget *source, Workspace *app)
     notice(app, "");
 }
 
-static void setup_model(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
-{
-    (void)factory;
-    (void)data;
-    GtkWidget *name = label("", NULL);
-    gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
-    gtk_label_set_max_width_chars(GTK_LABEL(name), 26);
-    gtk_widget_set_hexpand(name, TRUE);
-    gtk_list_item_set_child(item, name);
-}
-
-static void bind_model(GtkSignalListItemFactory *factory, GtkListItem *item, gpointer data)
-{
-    (void)factory;
-    (void)data;
-    const char *id = gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
-    GtkWidget *name = gtk_list_item_get_child(item);
-    gtk_label_set_text(GTK_LABEL(name), id);
-    gtk_widget_set_tooltip_text(name, id);
-}
-
 GtkWidget *build_remote(Workspace *app)
 {
     Remote *r = app->remote_state = g_new0(Remote, 1);
@@ -419,12 +399,8 @@ GtkWidget *build_remote(Workspace *app)
     append(card, label("Model ID", "name"));
     append(card, r->model);
     r->catalog = gtk_drop_down_new(NULL, gtk_property_expression_new(GTK_TYPE_STRING_OBJECT, NULL, "string"));
-    GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
-    g_signal_connect(factory, "setup", G_CALLBACK(setup_model), NULL);
-    g_signal_connect(factory, "bind", G_CALLBACK(bind_model), NULL);
-    gtk_drop_down_set_factory(GTK_DROP_DOWN(r->catalog), factory);
+    fit_string_dropdown(r->catalog, 26);
     gtk_drop_down_set_enable_search(GTK_DROP_DOWN(r->catalog), TRUE);
-    g_object_unref(factory);
     gtk_widget_set_visible(r->catalog, FALSE);
     append(card, r->catalog);
     g_signal_connect(r->catalog, "notify::selected-item", G_CALLBACK(catalog_selected), app);

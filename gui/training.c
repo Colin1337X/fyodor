@@ -1,6 +1,7 @@
 /* The trainer owns model state and file creation. The GUI sends an argument
  * vector and keeps its stdin pipe open until Stop & save or process exit. */
 #include "gui.h"
+#include "resources.h"
 #include <math.h>
 #include <stdarg.h>
 #include <string.h>
@@ -699,6 +700,7 @@ static GtkWidget *pair(GtkWidget *a, GtkWidget *b)
 static GtkWidget *selection(const char *title, const char *const *options, GtkWidget **out)
 {
     GtkWidget *group = box(GTK_ORIENTATION_VERTICAL, 5, NULL);
+    gtk_widget_set_valign(group, GTK_ALIGN_END);
     GtkWidget *caption = wrapped(title, "name");
     *out = gtk_drop_down_new_from_strings(options);
     gtk_label_set_mnemonic_widget(GTK_LABEL(caption), *out);
@@ -710,6 +712,8 @@ static GtkWidget *selection(const char *title, const char *const *options, GtkWi
 static GtkWidget *field(Training *t, Field id)
 {
     GtkWidget *group = t->field[id] = box(GTK_ORIENTATION_VERTICAL, 4, NULL);
+    /* A wrapped label should not lift the entry in the adjacent field. */
+    gtk_widget_set_valign(group, GTK_ALIGN_END);
     GtkWidget *caption = t->caption[id] = wrapped(specs[id].title, "name");
     GtkWidget *entry = t->entry[id] = gtk_entry_new();
     gtk_label_set_mnemonic_widget(GTK_LABEL(caption), entry);
@@ -751,31 +755,25 @@ static GtkWidget *grouped(GtkWidget *panel, const char *title)
     return group;
 }
 
-static GtkWidget *panel(GtkFlowBox *layout, const char *title)
+static GtkWidget *panel(GtkWidget *columns, const char *title)
 {
-    GtkWidget *group = box(GTK_ORIENTATION_VERTICAL, 10, NULL);
-    gtk_widget_set_size_request(group, 278, -1);
+    GtkWidget *group = box(GTK_ORIENTATION_VERTICAL, 10, "card");
     gtk_widget_set_valign(group, GTK_ALIGN_START);
-    append(group, label(title, "eyebrow"));
-    gtk_flow_box_append(layout, group);
+    append(group, label(title, "section"));
+    append(columns, group);
     return group;
 }
 
 static GtkWidget *setup_page(Training *t)
 {
-    GtkWidget *layout = gtk_flow_box_new();
-    GtkFlowBox *flow = GTK_FLOW_BOX(layout);
+    GtkWidget *layout = box(GTK_ORIENTATION_VERTICAL, 14, "surface");
+    GtkWidget *columns = box(GTK_ORIENTATION_VERTICAL, 14, NULL);
     gtk_widget_add_css_class(layout, "playground");
-    gtk_flow_box_set_selection_mode(flow, GTK_SELECTION_NONE);
-    gtk_flow_box_set_min_children_per_line(flow, 1);
-    gtk_flow_box_set_max_children_per_line(flow, 2);
-    gtk_flow_box_set_column_spacing(flow, 24);
-    gtk_flow_box_set_row_spacing(flow, 20);
-    gtk_widget_set_valign(layout, GTK_ALIGN_START);
+    append(layout, columns);
     const char *mode_choices[] = {"Pretrain", "CPT", "SFT", "DPO", NULL};
     const char *devices[] = {"CPU", "CUDA", NULL};
     const char *policies[] = {"Auto", "Keep activations", "Recompute", NULL};
-    GtkWidget *run = panel(flow, "RUN");
+    GtkWidget *run = panel(columns, "Training run");
     append(run, pair(selection("Mode", mode_choices, &t->mode), selection("Device", devices, &t->compute)));
     append(run, t->description = wrapped("", "muted"));
     append(run, field(t, DATASET));
@@ -793,7 +791,7 @@ static GtkWidget *setup_page(Training *t)
     append(validation, pair(field(t, EVAL_EVERY), field(t, EVAL_RECORDS)));
     append(validation, wrapped("Evaluate before training, at each interval and at the end.", "muted"));
 
-    GtkWidget *options = panel(flow, "OPTIMIZER AND MODEL");
+    GtkWidget *options = panel(columns, "Optimizer and model");
     append(options, pair(field(t, STEPS), field(t, RATE)));
     append(options, pair(field(t, ACCUMULATE), field(t, THREADS)));
     append(options, pair(field(t, CONTEXT), field(t, MEMORY)));
@@ -814,7 +812,7 @@ static GtkWidget *setup_page(Training *t)
     append(decoder, field(t, LAYERS));
     append(options, gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
     append(options, t->device_note = wrapped("", "muted"));
-    return scroll(layout);
+    return responsive_page(layout, columns, 790);
 }
 
 static GtkWidget *progress_page(Training *t)
@@ -909,6 +907,7 @@ GtkWidget *build_training(Workspace *app)
     append(root, header);
     append(root, t->tabs);
     GtkWidget *footer = box(GTK_ORIENTATION_HORIZONTAL, 12, "footer");
+    gtk_widget_add_css_class(footer, "training-actions");
     t->status = wrapped("Set up a training run.", "muted");
     gtk_label_set_lines(GTK_LABEL(t->status), 3);
     gtk_label_set_ellipsize(GTK_LABEL(t->status), PANGO_ELLIPSIZE_END);
@@ -916,6 +915,8 @@ GtkWidget *build_training(Workspace *app)
     append(footer, t->status);
     append(footer, t->submit = button("Start training", "primary", G_CALLBACK(start_training), app));
     append(footer, t->stop = button("Stop & save", NULL, G_CALLBACK(stop_clicked), app));
+    gtk_widget_set_valign(t->submit, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(t->stop, GTK_ALIGN_CENTER);
     append(root, footer);
     load_preferences(t);
     g_signal_connect(t->mode, "notify::selected", G_CALLBACK(changed), app);

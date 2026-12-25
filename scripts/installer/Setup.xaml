@@ -73,12 +73,12 @@
           <Grid Grid.Row="2" Margin="0,17,0,0">
             <StackPanel x:Name="Options">
               <TextBlock Text="Installation method" Foreground="#142D46" FontWeight="SemiBold" Margin="0,0,0,8"/>
-              <RadioButton x:Name="NativeBuild" GroupName="Method" IsChecked="True" VerticalContentAlignment="Center"
+              <RadioButton x:Name="Prebuilt" GroupName="Method" IsChecked="True" VerticalContentAlignment="Center"
+                           Content="Install the _prebuilt version"/>
+              <RadioButton x:Name="NativeBuild" GroupName="Method" VerticalContentAlignment="Center" Margin="0,7,0,0"
                            Content="Compile from _source for this CPU"/>
               <RadioButton x:Name="GenericBuild" GroupName="Method" VerticalContentAlignment="Center" Margin="0,7,0,0"
                            Content="Compile from source with _generic CPU settings"/>
-              <RadioButton x:Name="Prebuilt" GroupName="Method" VerticalContentAlignment="Center" Margin="0,7,0,0"
-                           Content="Install the _prebuilt version"/>
               <Border Background="#EFF5FB" CornerRadius="6" Margin="0,12,0,15" Padding="10,7" MinHeight="71">
                 <TextBlock x:Name="Requirements" Foreground="#344F69" LineHeight="19" FontSize="13" VerticalAlignment="Center"/>
               </Border>
@@ -93,7 +93,7 @@
               <TextBlock x:Name="Footprint" FontSize="12" Margin="0,7,0,13" Foreground="#526B80"/>
               <CheckBox x:Name="Shortcut" Content="Create a _desktop shortcut" VerticalContentAlignment="Center" Foreground="#142D46"/>
               <TextBlock Margin="0,12,0,0" Foreground="#526B80" FontSize="13" LineHeight="19"
-                         Text="The desktop requires MSYS2 GTK 4.6+ on PATH. Setup adds a Start menu shortcut."/>
+                         Text="Setup includes the GTK runtime and adds a Start menu shortcut."/>
             </StackPanel>
             <StackPanel x:Name="Status" Visibility="Collapsed">
               <ProgressBar x:Name="Meter" Height="7" Maximum="100" Background="#DDEAF7" Foreground="#1370CB" BorderThickness="0"/>

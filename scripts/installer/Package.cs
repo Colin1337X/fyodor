@@ -13,12 +13,33 @@ namespace FyodorSetup
         const string Marker = ".fyodor-install.manifest";
         const string Header = "Fyodor installation v3";
         const string CudaHeader = "Fyodor installation v4";
+        const string GtkHeader = "Fyodor installation v5";
+        const string GtkCudaHeader = "Fyodor installation v6";
         const string PreviousHeader = "Fyodor installation v2";
         const string Taffy = "backend/taffy/taffy.dll";
         const string TaffyLicense = "backend/taffy/LICENSE.txt";
         const string LegacyHeader = "Fyodor installation v1";
         const string FontNotice = "backend/font-licenses.txt";
         const string Remover = "Uninstall.exe";
+
+        // Only the build-time allowlist determines owned paths. Never trust
+        // files listed by an installed manifest or supplied by an archive.
+        internal static readonly string[] GtkFiles = ReadGtkInventory();
+        static readonly string[] Directories = {
+            "backend", "backend/companions", "backend/taffy",
+            "gtk", "gtk/share", "gtk/share/glib-2.0", "gtk/share/glib-2.0/schemas"
+        };
+
+        static string[] ReadGtkInventory()
+        {
+            var names = new List<string>();
+            using (var reader = new StreamReader(Resource("GtkRuntime.txt")))
+            {
+                string line;
+                while ((line = reader.ReadLine()) != null) names.Add(line.Split(' ')[0]);
+            }
+            return names.ToArray();
+        }
 
         // Neither a forged manifest nor a zip entry can nominate arbitrary files.
         // Keep this list in sync with the portable build. Never own a workspace.
@@ -122,15 +143,19 @@ namespace FyodorSetup
             Require(new FileInfo(marker).Length <= 16384, invalid);
             string[] lines = File.ReadAllLines(marker);
             // v1 predates the font notice. Neither v1 nor v2 owned Taffy.
-            bool legacy = lines.Length == Files.Length - 2 && lines[0] == LegacyHeader;
-            bool previous = lines.Length == Files.Length - 1 && lines[0] == PreviousHeader;
-            bool cuda = lines.Length == Files.Length + 5 && lines[0] == CudaHeader;
-            Require(legacy || previous || cuda || (lines.Length == Files.Length + 1 && lines[0] == Header), invalid);
+            Require(lines.Length > 0, invalid);
+            bool gtk = lines[0] == GtkHeader || lines[0] == GtkCudaHeader;
+            int count = lines.Length - (gtk ? GtkFiles.Length : 0);
+            bool legacy = count == Files.Length - 2 && lines[0] == LegacyHeader;
+            bool previous = count == Files.Length - 1 && lines[0] == PreviousHeader;
+            bool cuda = count == Files.Length + 5 && lines[0] == (gtk ? GtkCudaHeader : CudaHeader);
+            Require(legacy || previous || cuda || (count == Files.Length + 1 && lines[0] == (gtk ? GtkHeader : Header)), invalid);
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 1; i < lines.Length; ++i)
             {
                 string[] pair = lines[i].Split('\t');
                 Require(pair.Length == 2 && (Array.IndexOf(Files, pair[1]) >= 0
+                    || (gtk && Array.IndexOf(GtkFiles, pair[1]) >= 0)
                     || (cuda && Array.IndexOf(CudaFiles, pair[1]) >= 0))
                     && (!legacy || pair[1] != FontNotice)
                     && (!(legacy || previous) || (pair[1] != Taffy && pair[1] != TaffyLicense))
@@ -191,10 +216,14 @@ namespace FyodorSetup
                 if (payload[name] != null)
                     Require(HashFile(file) == payload[name], "The build modified " + name);
             }
-            expected.Add(At(stage, "backend"));
-            expected.Add(At(stage, "backend/companions"));
-            expected.Add(At(stage, "backend/taffy"));
-            foreach (string dir in new[] { stage, At(stage, "backend"), At(stage, "backend/companions"), At(stage, "backend/taffy") })
+            var folders = new List<string> { stage };
+            foreach (string name in Directories)
+            {
+                string path = At(stage, name);
+                expected.Add(path);
+                folders.Add(path);
+            }
+            foreach (string dir in folders)
                 foreach (string path in Directory.GetFileSystemEntries(dir))
                     Require(expected.Remove(path), invalid);
             Require(expected.Count == 0, invalid);
@@ -203,8 +232,7 @@ namespace FyodorSetup
         static Dictionary<string, string> Stage(string stage, Action<int, string> progress, int buildMode)
         {
             Report(progress, 2, "Verifying package");
-            Directory.CreateDirectory(At(stage, "backend/companions"));
-            Directory.CreateDirectory(At(stage, "backend/taffy"));
+            foreach (string dir in Directories) Directory.CreateDirectory(At(stage, dir));
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var payload = new Dictionary<string, string>(StringComparer.Ordinal);
             using (Stream data = Resource("Fyodor.zip"))
@@ -226,13 +254,14 @@ namespace FyodorSetup
                             && (type == 0 || type == 0x8000 || type == 0x4000),
                             "Invalid or duplicate entry in the package.");
                         string name = path.Substring(prefix.Length);
-                        if (name == "" || name == "backend/" || name == "backend/companions/" || name == "backend/taffy/")
+                        if (name == "" || (name.EndsWith("/", StringComparison.Ordinal) &&
+                            Array.IndexOf(Directories, name.Substring(0, name.Length - 1)) >= 0))
                         {
                             Require(entry.Length == 0, "Invalid package directory.");
                             continue;
                         }
                         bool optional = Array.IndexOf(CudaFiles, name) >= 0;
-                        Require(name != Remover && (optional || Array.IndexOf(Files, name) >= 0)
+                        Require(name != Remover && (optional || Array.IndexOf(Files, name) >= 0 || Array.IndexOf(GtkFiles, name) >= 0)
                             && entry.Length > 0 && entry.Length <= (optional ? 2147483648L - cudaBytes : 536870912L - total),
                             "Unexpected package entry " + name);
                         if (optional) cudaBytes += entry.Length;
@@ -240,12 +269,13 @@ namespace FyodorSetup
                         string file = At(stage, name);
                         using (Stream input = entry.Open()) Copy(input, file, entry.Length, name);
                         // The final executable hashes are taken after compilation.
-                        payload.Add(name, optional || name == Taffy || name.EndsWith(".exe", StringComparison.Ordinal) ? null : HashFile(file));
+                        bool tool = name.EndsWith(".exe", StringComparison.Ordinal) && Array.IndexOf(Files, name) >= 0;
+                        payload.Add(name, optional || name == Taffy || tool ? null : HashFile(file));
                         Report(progress, 5 + (buildMode == 0 ? 65 : 35) * payload.Count / zip.Entries.Count, "Extracting " + entry.Name);
                     }
                 }
             }
-            Require(payload.Count == Files.Length - 1 + (HasCuda(payload) ? 4 : 0), "The package is incomplete.");
+            Require(payload.Count == Files.Length - 1 + GtkFiles.Length + (HasCuda(payload) ? 4 : 0), "The package is incomplete.");
             if (buildMode != 0)
             {
                 SourceBuild.Compile(stage, buildMode == 2, progress);
@@ -254,8 +284,9 @@ namespace FyodorSetup
             }
             using (Stream data = Resource(Remover)) Copy(data, At(stage, Remover), data.Length, Remover);
             payload.Add(Remover, null);
-            var lines = new List<string> { HasCuda(payload) ? CudaHeader : Header };
+            var lines = new List<string> { HasCuda(payload) ? GtkCudaHeader : GtkHeader };
             var inventory = new List<string>(Files);
+            inventory.AddRange(GtkFiles);
             inventory.AddRange(CudaFiles);
             foreach (string name in inventory)
                 if (payload.ContainsKey(name))
@@ -272,11 +303,13 @@ namespace FyodorSetup
                 if (scratch)
                 {
                     foreach (string name in Files) File.Delete(At(root, name));
+                    foreach (string name in GtkFiles) File.Delete(At(root, name));
                     foreach (string name in CudaFiles) File.Delete(At(root, name));
                     File.Delete(At(root, Marker));
                 }
-                foreach (string name in new string[] { "backend/companions", "backend/taffy", "backend", "" })
+                for (int index = Directories.Length - 1; index >= -1; --index)
                 {
+                    string name = index < 0 ? "" : Directories[index];
                     if (keepRoot && name == "") break;
                     string dir = name == "" ? Root(root) : At(root, name);
                     if (Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length == 0)
@@ -331,23 +364,23 @@ namespace FyodorSetup
                 {
                     // Commit the marker last. Revert completed operations in reverse
                     // order if any file is locked, changed or inaccessible.
-                    Directory.CreateDirectory(At(backup, "backend/companions"));
-                    Directory.CreateDirectory(At(backup, "backend/taffy"));
+                    foreach (string dir in Directories) Directory.CreateDirectory(At(backup, dir));
                     freshInPlace = previous == null;
                     if (!remove)
                     {
-                        Directory.CreateDirectory(At(root, "backend/companions"));
-                        string taffy = At(root, "backend/taffy");
-                        if (!Directory.Exists(taffy))
+                        foreach (string dir in Directories)
                         {
-                            Directory.CreateDirectory(taffy);
+                            string folder = At(root, dir);
+                            if (Directory.Exists(folder)) continue;
+                            Directory.CreateDirectory(folder);
                             rollback.Push(delegate {
-                                CheckPath(taffy);
-                                if (Directory.GetFileSystemEntries(taffy).Length == 0) Directory.Delete(taffy);
+                                CheckPath(folder);
+                                if (Directory.GetFileSystemEntries(folder).Length == 0) Directory.Delete(folder);
                             });
                         }
                     }
                     var names = new List<string>(Files);
+                    if (!remove || previous.ContainsKey(GtkFiles[0])) names.AddRange(GtkFiles);
                     foreach (string file in CudaFiles)
                     {
                         if ((previous != null && previous.ContainsKey(file)) || (!remove && staged.ContainsKey(file)))

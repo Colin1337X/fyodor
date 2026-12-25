@@ -129,7 +129,7 @@ namespace FyodorSetup
             genericBuild = Find<RadioButton>("GenericBuild");
             prebuilt = Find<RadioButton>("Prebuilt");
 #if FYODOR_SETUP_TESTS
-            if (Environment.GetEnvironmentVariable("FYODOR_TEST_COMPILE") != "1") prebuilt.IsChecked = true;
+            if (Environment.GetEnvironmentVariable("FYODOR_TEST_COMPILE") == "1") nativeBuild.IsChecked = true;
 #endif
             nativeBuild.Checked += (s, e) => ShowRequirements();
             genericBuild.Checked += (s, e) => ShowRequirements();

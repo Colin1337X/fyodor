@@ -134,12 +134,22 @@ static void on_layout(GdkSurface *surface, int width, int height, Workspace *app
     (void)surface;
     if (height < 930) gtk_widget_add_css_class(app->root, "short-nav");
     else gtk_widget_remove_css_class(app->root, "short-nav");
+    if (height < 560) gtk_widget_add_css_class(app->root, "low");
+    else gtk_widget_remove_css_class(app->root, "low");
     gboolean small = width < 850, compact = width < 1080;
+    /* Keep room for the current page, Library and Stop on small displays. */
+    gboolean tight = width < 500;
+    if (tight != gtk_widget_has_css_class(app->root, "tight")) {
+        if (tight) gtk_widget_add_css_class(app->root, "tight");
+        else gtk_widget_remove_css_class(app->root, "tight");
+        gtk_widget_set_visible(app->provider_label,
+            !tight && *gtk_label_get_text(GTK_LABEL(app->provider_label)));
+    }
+    gtk_label_set_max_width_chars(GTK_LABEL(app->model_label), tight ? 11 : small ? 16 : 24);
     if (small == app->small && compact == app->compact) return;
     gboolean was_small = app->small;
     app->small = small;
     app->compact = compact;
-    gtk_label_set_max_width_chars(GTK_LABEL(app->model_label), small ? 13 : 24);
     if (compact) gtk_widget_add_css_class(app->editor_box, "compact");
     else gtk_widget_remove_css_class(app->editor_box, "compact");
     if (small) gtk_widget_add_css_class(app->root, "narrow");
@@ -244,7 +254,7 @@ void runtime_changed(Workspace *app)
         const char *name = remote ? NULL : inference_provider(app);
         char *provider = name ? g_ascii_strup(name, -1) : NULL;
         gtk_label_set_text(GTK_LABEL(app->provider_label), provider ? provider : "");
-        gtk_widget_set_visible(app->provider_label, name != NULL);
+        gtk_widget_set_visible(app->provider_label, name && !gtk_widget_has_css_class(app->root, "tight"));
         g_free(provider);
     }
     gtk_label_set_text(GTK_LABEL(app->model_label), title);
@@ -442,6 +452,7 @@ static void build_window(Workspace *app, Page initial)
     gtk_widget_set_tooltip_text(app->nav, "Show or hide navigation");
     append(bar, app->nav);
     app->heading = label("", "section");
+    gtk_label_set_single_line_mode(GTK_LABEL(app->heading), TRUE);
     gtk_widget_set_hexpand(app->heading, TRUE);
     gtk_label_set_ellipsize(GTK_LABEL(app->heading), PANGO_ELLIPSIZE_END);
     append(bar, app->heading);
@@ -514,10 +525,40 @@ static void build_window(Workspace *app, Page initial)
     }
 }
 
+static gboolean layout_test(Workspace *app)
+{
+    int width, height;
+    gtk_window_get_default_size(app->window, &width, &height);
+    Page previous = app->active;
+    go_to(app, PAGE_WRITING);
+    on_layout(NULL, 360, 480, app);
+    gboolean ok = app->compact && app->small && !gtk_widget_get_visible(app->navigation) &&
+        gtk_widget_get_visible(app->main) && !gtk_widget_get_visible(app->rail) &&
+        gtk_widget_has_css_class(app->root, "low") && !gtk_widget_get_visible(app->provider_label);
+    toggle_list(NULL, app);
+    ok = ok && gtk_widget_get_visible(app->rail) && !gtk_widget_get_visible(app->main);
+    toggle_list(NULL, app);
+    toggle_nav(NULL, app);
+    ok = ok && gtk_widget_get_visible(app->navigation) && !gtk_widget_get_visible(app->main);
+    go_to(app, PAGE_CHAT);
+    ok = ok && !gtk_widget_get_visible(app->navigation) && gtk_widget_get_visible(app->main);
+    on_layout(NULL, 940, 720, app);
+    ok = ok && !app->small && app->compact && gtk_widget_get_visible(app->navigation) &&
+        !gtk_widget_has_css_class(app->root, "low");
+    go_to(app, PAGE_WRITING);
+    on_layout(NULL, 1280, 960, app);
+    ok = ok && !app->compact && gtk_widget_get_visible(app->rail) &&
+        gtk_widget_get_visible(app->main) && !gtk_widget_has_css_class(app->root, "short-nav");
+    on_layout(NULL, width, height, app);
+    go_to(app, previous);
+    return ok;
+}
+
 static gboolean smoke_test(gpointer data)
 {
     Workspace *app = data;
     static const struct { const char *name; gboolean (*check)(Workspace *); } tests[] = {
+        {"responsive layout", layout_test},
         {"writing", library_test}, {"inference", inference_test}, {"chat", chat_test},
         {"updates", updates_test}, {"function atlas", atlas_test}, {"benchmarks", comparison_test}, {"API", api_test},
         {"agents", agents_test}, {"workflows", workflows_test}, {"tavern", tavern_test},
@@ -616,6 +657,7 @@ static gboolean configure_bundle(const char *bin)
     g_setenv("GSETTINGS_BACKEND", "memory", TRUE);
     bundle_path("FONTCONFIG_PATH", root, "etc/fonts");
     bundle_path("FONTCONFIG_FILE", root, "etc/fonts/fonts.conf");
+    bundle_path("LIBTHAI_DICTDIR", root, "share/libthai");
     bundle_path("GDK_PIXBUF_MODULE_FILE", root, "lib/gdk-pixbuf-2.0/loaders.cache");
     bundle_path("GDK_PIXBUF_MODULEDIR", root, "../Frameworks");
 #endif

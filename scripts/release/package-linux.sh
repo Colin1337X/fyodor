@@ -17,6 +17,7 @@ backend="$stage/lib/fyodor"
 mkdir -p "$work/package/DEBIAN" "$stage/bin" "$backend"
 tar -xzf "dist/$ASSET-tools.tar.gz" --strip-components=1 -C "$backend"
 install -m 755 build-cpu/fyodor-gui "$backend/"
+strip --strip-unneeded "$backend/fyodor-gui"
 for tool in fyodor fyodor-tui fyodor-gui fyodor-train fyodor-plan fyodor-bench fyodor-backend; do
   ln -s "../lib/fyodor/$tool" "$stage/bin/$tool"
 done

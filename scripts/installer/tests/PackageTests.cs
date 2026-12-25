@@ -124,6 +124,12 @@ namespace FyodorSetup
             {
                 if (version == Previous && BeforeTaffy)
                     Check(lines.Length == 26 && lines[0] == "Fyodor installation v2", "Wrong v2 manifest");
+                else if (version == Current)
+                {
+                    Check(lines.Length == Package.GtkFiles.Length + (cuda.Length == 0 ? 28 : 32)
+                        && lines[0] == (cuda.Length == 0 ? "Fyodor installation v5" : "Fyodor installation v6"), "Missing GTK inventory");
+                    foreach (string path in Package.GtkFiles) Verify(dir, path, version + ":" + path);
+                }
                 else if (cuda.Length != 0)
                     Check(lines.Length == 32 && lines[0] == "Fyodor installation v4", "Wrong v4 manifest");
                 else
@@ -156,11 +162,25 @@ namespace FyodorSetup
             Verify(Root, Database, "outside the application");
         }
 
+        // Releases through 0.5.0 did not own GTK files.
+        static void RemoveRuntime(string path, bool cuda)
+        {
+            string marker = Path.Combine(path, Marker);
+            string[] lines = File.ReadAllLines(marker).Where(line =>
+                !Package.GtkFiles.Any(file => line.EndsWith("\t" + file))).ToArray();
+            lines[0] = cuda ? "Fyodor installation v4" : "Fyodor installation v3";
+            File.WriteAllLines(marker, lines);
+            foreach (string file in Package.GtkFiles) File.Delete(Path.Combine(path, file));
+            foreach (string dir in new[] { "gtk/share/glib-2.0/schemas", "gtk/share/glib-2.0", "gtk/share", "gtk" })
+                Directory.Delete(Path.Combine(path, dir));
+        }
+
         static void Seed()
         {
             Check(!Package.IsInstalled(App), "Fresh directory looks installed");
             Write(Root, Database, "outside the application");
             Package.Install(App, Progress);
+            RemoveRuntime(App, false);
             Check(SourceBuild.Calls == 0, "Prebuilt setup ran the compiler");
             if (BeforeTaffy)
             {
@@ -177,11 +197,12 @@ namespace FyodorSetup
             }
             VerifyPackage(App, Previous);
             Check(reports > 0, "Install did not report progress");
-            if (Previous == "0.4.3" || Previous == "0.4.4")
+            if (Previous == "0.4.3" || Previous == "0.4.4" || Previous == "0.5.0")
             {
                 // Prior installations can also have a full Taffy CUDA bundle.
                 SourceBuild.Cuda = "13";
                 Package.Install(CudaApp, Progress, null, 1);
+                RemoveRuntime(CudaApp, true);
                 VerifyPackage(CudaApp, Previous, "native:", "13");
                 Write(CudaApp, Database, "private data");
             }
@@ -351,6 +372,8 @@ namespace FyodorSetup
 
             File.Delete(Path.Combine(App, FontNotice));
             File.Delete(Path.Combine(App, Desktop));
+            File.Delete(Path.Combine(App, "libgtk-4-1.dll"));
+            File.Delete(Path.Combine(App, "gtk/share/gtk-icons.gresource"));
             Check(Package.IsInstalled(App), "Repair path lost when desktop executable is missing");
             Package.Install(App, Progress);
             VerifyPackage(App, Current);
@@ -378,12 +401,14 @@ namespace FyodorSetup
             }
 
             Write(App, "README.txt", "edited locally");
+            Write(App, "gtk/NOTICE.txt", "local notes");
             reports = 0;
             Package.Uninstall(App, Progress);
             Check(reports > 0 && !Package.IsInstalled(App), "Uninstall did not complete");
             VerifyUserData();
             Verify(App, "README.txt", "edited locally");
-            Check(Directory.GetFiles(App, "*", SearchOption.AllDirectories).Length == 3,
+            Verify(App, "gtk/NOTICE.txt", "local notes");
+            Check(Directory.GetFiles(App, "*", SearchOption.AllDirectories).Length == 4,
                 "Uninstall left unexpected files");
 
             string empty = Path.Combine(Root, "empty");

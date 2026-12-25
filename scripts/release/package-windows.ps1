@@ -1,9 +1,10 @@
-# Assemble the 26-file portable Windows x64 archive from a release build.
+# Assemble the portable Windows x64 archive from a release build.
 # See scripts/installer/README.md for the CMake and Taffy build commands.
 param(
     [Parameter(Mandatory=$true)][string]$BuildDirectory,
     [Parameter(Mandatory=$true)][string]$TaffyDirectory,
     [Parameter(Mandatory=$true)][string]$NvrtcDirectory,
+    [string]$GtkPackageDirectory,
     [Parameter(Mandatory=$true)][string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
@@ -11,6 +12,7 @@ Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").Path
+. "$PSScriptRoot\windows-gtk.ps1"
 $native = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $taffy = (Resolve-Path -LiteralPath $TaffyDirectory).Path
 $nvrtc = (Resolve-Path -LiteralPath $NvrtcDirectory).Path
@@ -70,9 +72,8 @@ $text = [ordered]@{
     'Start-Fyodor.cmd' = @'
 @echo off
 setlocal
-where.exe /q libgtk-4-1.dll
-if errorlevel 1 (
-    echo Install GTK 4 for MSYS2 UCRT64 and add its bin folder to PATH. See README.txt.
+if not exist "%~dp0libgtk-4-1.dll" (
+    echo Extract the entire Fyodor archive before starting the desktop.
     pause
     exit /b 1
 )
@@ -81,11 +82,9 @@ start "" "%~dp0fyodor-desktop.exe" %*
     'README.txt' = @"
 Fyodor $version for Windows x64
 
-Extract the entire archive and keep the backend folder beside the desktop.
-The GUI requires GTK 4.6 or newer. In an MSYS2 UCRT64 shell run
-  pacman -S --needed mingw-w64-ucrt-x86_64-gtk4
-Add C:\msys64\ucrt64\bin (or your UCRT64 bin folder) to Windows PATH and
-reopen the terminal. Launch Start-Fyodor.cmd for the desktop.
+Extract the entire archive. Keep the DLLs, gtk and backend folders beside
+fyodor-desktop.exe. Double-click it or launch Start-Fyodor.cmd.
+The desktop includes GTK and runs without a separate MSYS2 installation.
 
 Run backend\fyodor.exe in a terminal to choose CLI, TUI or GUI. To invoke
 fyodor from any folder, add this archive's backend directory to PATH.
@@ -103,15 +102,17 @@ Taffy includes llama.cpp and GGML. See backend/taffy/LICENSE.txt.
 SQLite is dedicated to the public domain. https://www.sqlite.org/copyright.html
 NVIDIA NVRTC and its builtins are covered by backend/CUDA-LICENSE.txt.
 Theme and font notices are in backend/theme-licenses.txt and backend/font-licenses.txt.
-The GTK runtime is installed separately. https://www.gtk.org/
+GTK, Adwaita and runtime library licenses and source links are in gtk/NOTICE.txt.
 '@
 }
 if (($files.Count + $text.Count) -ne 26) { throw 'Unexpected Windows package inventory.' }
+$binary = [ordered]@{}
+Get-GtkRuntime $root $cache $GtkPackageDirectory $files $text $binary
 $temp = Join-Path $dest ([Guid]::NewGuid().ToString('N') + '.tmp')
 try {
     $zip = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        foreach ($path in (@($files.Keys) + @($text.Keys))) {
+        foreach ($path in (@($files.Keys) + @($text.Keys) + @($binary.Keys))) {
             $item = $zip.CreateEntry("$name/$path", [IO.Compression.CompressionLevel]::Optimal)
             $item.LastWriteTime = [DateTimeOffset]::new(1980,1,1,0,0,0,[TimeSpan]::Zero)
             $stream = $item.Open()
@@ -124,6 +125,9 @@ try {
                         if (!$inputFile.Length) { throw "Empty package input $source" }
                         $inputFile.CopyTo($stream)
                     } finally { $inputFile.Dispose() }
+                } elseif ($binary.Contains($path)) {
+                    $data = $binary[$path]
+                    $stream.Write($data, 0, $data.Length)
                 } else {
                     $data = [Text.Encoding]::UTF8.GetBytes(($text[$path] -replace '\r?\n', [Environment]::NewLine) + [Environment]::NewLine)
                     $stream.Write($data, 0, $data.Length)

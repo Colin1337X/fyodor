@@ -2,6 +2,8 @@
 
 The desktop is a C17/C23 application using GTK 4.6 or newer. It links the same SQLite store and generation engine as the terminal tools. It runs locally by default. The desktop requires no browser, JavaScript runtime or Rust toolchain.
 
+The prebuilt [Windows downloads](../scripts/installer/README.md) and [Mac apps](../scripts/release/README.md) include a private GTK runtime starting with Fyodor 0.5.1. Keep the Windows DLLs and `gtk` folder beside the desktop executable. On macOS copy the entire `Fyodor.app` bundle. Both resolve resources relative to the installed program, even when launched from a different directory.
+
 ## Build from the repository root
 
 Install CMake 3.25+, a C compiler, pkg-config and the GTK development package. On Linux, Debian and Ubuntu provide `pkg-config libgtk-4-dev`. On macOS use `brew install pkgconf gtk4`. In MSYS2 UCRT64 on Windows, use the packages below and keep the UCRT64 bin directory on PATH when running the app.
@@ -17,6 +19,8 @@ cmake --install build-native --prefix "$HOME/.local"
 ```
 
 Use a different generator if Ninja is unavailable. Put the installation's `bin` on PATH, or run `build-native/fyodor` directly. Keep the launcher and both UI executables together. GTK runtime libraries and data files must remain available. CMake defaults to `FYODOR_GUI=AUTO` and builds the GUI when GTK is detected. Use `ON` to require it or `OFF` for a headless build.
+
+Release builds discard unused code. GCC and Clang also optimize the desktop, terminal interface and SQLite for size while keeping the usual compute optimizations. Set `-DFYODOR_COMPACT_RELEASE=OFF` to compare with the compiler's default release settings. Debug and sanitizer builds skip these size options.
 
 ## Open a workspace
 

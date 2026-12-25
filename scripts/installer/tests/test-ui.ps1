@@ -17,6 +17,37 @@ function Invoke-FyodorTestWindow([string]$Executable, [int]$TimeoutMs = 300000) 
         throw "Setup test failed. See $sandbox"
     }
 }
+function Test-BundledDesktop([string]$Destination) {
+    # Neither the developer PATH nor the working directory may supply GTK.
+    $saved = @{}
+    Push-Location -LiteralPath $sandbox
+    try {
+        foreach ($name in 'PATH','GTK_DATA_PREFIX','GTK_PATH','XDG_DATA_DIRS','GSETTINGS_SCHEMA_DIR',
+            'GIO_EXTRA_MODULES','GDK_PIXBUF_MODULEDIR','GDK_PIXBUF_MODULE_FILE') {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        }
+        $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
+        # A real model also exercises GLib's packaged gspawn helper when
+        # the desktop launches its sibling benchmark process.
+        $model = Join-Path $sandbox 'tiny.gguf'
+        if (![IO.File]::Exists($model)) {
+            $data = Join-Path $sandbox 'tiny.txt'
+            [IO.File]::WriteAllText($data, ('Snow falls. ' * 10))
+            & "$Destination\backend\fyodor-train.exe" --compute cpu --data $data --output $model `
+                --steps 35 --seed 42 --lr 0.02 --threads 1 --dimension 16 --ff 32 --layers 1 --heads 2 `
+                --kv-heads 1 --context 32768
+            if ($LASTEXITCODE) { throw 'The packaged trainer failed.' }
+        }
+        & "$Destination\backend\fyodor.exe" gui --smoke-test --device cpu --model $model
+        if ($LASTEXITCODE) { throw 'Installed desktop failed without external GTK.' }
+    } finally {
+        foreach ($entry in $saved.GetEnumerator()) {
+            [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+        }
+        Pop-Location
+    }
+}
 function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
     $compiled = @('fyodor-desktop.exe', 'backend/fyodor.exe', 'backend/fyodor-bench.exe',
         'backend/fyodor-tui.exe', 'backend/fyodor-plan.exe', 'backend/fyodor-backend.exe', 'backend/fyodor-train.exe', 'backend/taffy/taffy.dll')
@@ -37,10 +68,10 @@ function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
     if ($cuda.Count) {
         $major = if ($cuda -ccontains 'cudart64_13.dll') { '13' } else { '12' }
         $expected = @('taffy-cuda.dll',"cudart64_$major.dll","cublas64_$major.dll","cublasLt64_$major.dll")
-        if ((Compare-Object $cuda $expected -CaseSensitive) -or $inventory[0] -ne 'Fyodor installation v4') {
+        if ((Compare-Object $cuda $expected -CaseSensitive) -or $inventory[0] -ne 'Fyodor installation v6') {
             throw 'Incomplete or mismatched installed Taffy CUDA bundle.'
         }
-    } elseif ($inventory[0] -ne 'Fyodor installation v3') { throw 'Expected the CPU-only Taffy inventory.' }
+    } elseif ($inventory[0] -ne 'Fyodor installation v5') { throw 'Expected GTK and CPU-only Taffy.' }
     $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $Archive).FullName)
     try {
         foreach ($item in $zip.Entries) {
@@ -66,6 +97,7 @@ function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
             throw "Missing installed notice $notice"
         }
     }
+    Test-BundledDesktop $Destination
     if ($FromSource) {
         if ($verified -ne $compiled.Count) { throw 'Incomplete compiled executable inventory.' }
         $repo = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\..").Path
@@ -73,8 +105,6 @@ function Test-FyodorPayload([string]$Destination, [bool]$FromSource) {
         $version = [regex]::Match($project, '(?m)^project\(fyodor\s+VERSION\s+(\d+\.\d+\.\d+)\s').Groups[1].Value
         $desktop = [Diagnostics.FileVersionInfo]::GetVersionInfo("$Destination\fyodor-desktop.exe")
         if (!$version -or $desktop.ProductVersion -ne $version) { throw 'Wrong compiled desktop version.' }
-        & "$Destination\backend\fyodor.exe" gui --smoke-test
-        if ($LASTEXITCODE) { throw 'Installed GUI failed its launch and workspace smoke test.' }
         & node "$repo\scripts\release\smoke-backend.mjs" "$Destination\backend"
         if ($LASTEXITCODE) { throw 'Compiled backend or trainer smoke check failed.' }
     }
@@ -95,6 +125,9 @@ try {
     Test-FyodorPayload $dest $Compile.IsPresent
     $workspace = Join-Path $dest 'workspace.db'
     [IO.File]::WriteAllText($workspace, 'test workspace')
+    [IO.File]::Delete((Join-Path $dest 'libgtk-4-1.dll'))
+    [IO.File]::Delete((Join-Path $dest 'gspawn-win64-helper.exe'))
+    [IO.File]::Delete((Join-Path $dest 'gtk\share\glib-2.0\schemas\gschemas.compiled'))
     $env:FYODOR_TEST_COMPILE = '0'
     Invoke-FyodorTestWindow $setup.FullName
     Test-FyodorPayload $dest $false
@@ -116,7 +149,7 @@ try {
     }
     if (@(Get-ChildItem -LiteralPath $dest -Recurse -Force).Count -ne 1 -or
         [IO.File]::ReadAllText($workspace) -ne 'test workspace') { throw 'Unexpected uninstall state' }
-    Write-Output 'Setup, payload, repair, shortcuts, uninstall and workspace preservation passed.'
+    Write-Output 'Setup, bundled GTK, repair, shortcuts, uninstall and workspace preservation passed.'
     # The child uninstaller exits just after writing the last test screenshot.
     $remover = Get-Process -Name 'Fyodor-Uninstall-*' -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and [IO.Path]::GetDirectoryName($_.Path) -eq $sandbox }
