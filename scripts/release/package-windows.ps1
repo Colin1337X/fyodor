@@ -131,7 +131,11 @@ try {
             } finally { $stream.Dispose() }
         }
     } finally { $zip.Dispose() }
-    if ([IO.File]::Exists($archive)) { [IO.File]::Replace($temp, $archive, $null) }
+    if ([IO.File]::Exists($archive)) {
+        # Windows PowerShell 5.1 converts $null to an invalid empty backup path.
+        [IO.File]::Replace($temp, $archive, "$temp.bak")
+        [IO.File]::Delete("$temp.bak")
+    }
     else { [IO.File]::Move($temp, $archive) }
     Get-FileHash -LiteralPath $archive -Algorithm SHA256
 } finally {
