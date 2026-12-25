@@ -20,7 +20,7 @@ old="Fyodor-$from-macos-$arch.dmg"
 new="Fyodor-$to-macos-$arch.dmg"
 work=$(mktemp -d "${RUNNER_TEMP:?}/fyodor-update.XXXXXXXX")
 work=$(cd "$work" && pwd -P)
-mkdir "$work/home" "$work/home/Downloads"
+mkdir "$work/Applications"
 mounted=false
 pid=
 # The disposable runner owns all downloaded files. Never delete a path
@@ -66,25 +66,43 @@ fetch "https://github.com/$repo/releases/download/v$from/$old" "$work/$old"
 app="$work/mount/Fyodor.app"
 mount_release "$work/$old" "$from" "$work/previous.json"
 
-# GIO can resolve Downloads through the native user directory API or HOME.
-targets=("$work/home/Downloads/$new" "$HOME/Downloads/$new")
-for target in "${targets[@]}"; do
-  [[ ! -e "$target" && ! -L "$target" ]] || fail "Update already exists at $target."
-done
+# Copy the app and eject the original, just as for a Finder install.
+# The DMG smoke test separately blocks access to Homebrew.
+ditto "$app" "$work/Applications/Fyodor.app"
+cleanup
+client="$work/Applications/Fyodor.app"
+codesign --verify --deep --strict "$client"
+
+# Keep the disposable runner's user session for the native Downloads directory.
+folder=$(/usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation"); ObjC.unwrap($.NSSearchPathForDirectoriesInDomains($.NSDownloadsDirectory,$.NSUserDomainMask,true).firstObject)')
+[[ "$folder" == /* ]] || fail 'Cannot resolve the user Downloads directory.'
+download="$folder/$new"
+[[ ! -e "$download" && ! -L "$download" ]] || fail "Update already exists at $download."
+mkdir -p "$folder"
+echo "Checking for a scheduled download in $folder"
+/usr/bin/curl --disable --globoff --silent --show-error --fail --proto '=https' \
+  --proto-redir '=https' --location --max-redirs 0 --connect-timeout 12 --max-time 30 \
+  --max-filesize 2097152 --user-agent Fyodor-Desktop --url "$api/latest" \
+  -o "$work/feed.json" -w 'Desktop metadata HTTP %{http_code}\n'
+jq -e --arg tag "v$to" '.tag_name == $tag' "$work/feed.json" >/dev/null || fail 'Stale desktop release metadata.'
 printf '[Updates]\nDaily=true\nDownload=true\n' > "$work/workspace.db.upgrade.ini"
-/usr/bin/env -i HOME="$work/home" CFFIXED_USER_HOME="$work/home" TMPDIR="$work/" PATH=/usr/bin:/bin LANG=en_US.UTF-8 \
-  /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local") (subpath "/opt/local"))' \
-  "$app/Contents/MacOS/fyodor-gui" --store "$work/workspace.db" --namespace upgrade --page settings &
+PATH=/usr/bin:/bin:/usr/sbin:/sbin "$client/Contents/MacOS/fyodor-gui" \
+  --store "$work/workspace.db" --namespace upgrade --page settings &
 pid=$!
-download=
 for ((i=0; i<180; i++)); do
   kill -0 "$pid" 2>/dev/null || fail 'Previous desktop exited before downloading the update.'
-  for target in "${targets[@]}"; do
-    if [[ -f "$target" && ! -L "$target" ]]; then download=$target; break 2; fi
-  done
+  [[ ! -f "$download" ]] || break
+  if ((i == 45 || i == 120)); then
+    ps -p "$pid" -o state,etime,pcpu,comm
+    find "$folder" -maxdepth 1 -name '.fyodor-*.part' -exec stat -f 'Partial download %z bytes' {} \;
+  fi
   sleep 1
 done
-[[ -n "$download" ]] || fail 'Scheduled check did not publish a verified DMG in Downloads.'
+if [[ ! -f "$download" ]]; then
+  sample "$pid" 1 -file "$work/app.sample" 2>/dev/null || true
+  grep -E 'fyodor-gui|[gG]tk|g_main_loop|curl|NSAlert' "$work/app.sample" | head -30 || true
+  fail 'Scheduled check did not publish a verified DMG in Downloads.'
+fi
 cleanup
 mount_release "$download" "$to" "$work/latest.json"
 bash "$(dirname "$0")/smoke-macos.sh" "$app"
