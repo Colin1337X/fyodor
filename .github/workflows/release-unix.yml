@@ -50,7 +50,7 @@ jobs:
             libgtk-4-dev file xvfb xauth
       - name: Install macOS desktop dependencies
         if: runner.os == 'macOS'
-        run: brew install pkgconf gtk4
+        run: bash scripts/release/ci-macos-gtk.sh
       - name: Build native CPU executables
         run: |
           cmake -S . -B build-cpu -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DFYODOR_GUI=ON \
@@ -111,7 +111,7 @@ jobs:
             libgtk-4-dev xvfb xauth
       - name: Install macOS desktop dependencies
         if: runner.os == 'macOS'
-        run: brew install pkgconf gtk4
+        run: bash scripts/release/ci-macos-gtk.sh
       - name: Build the source installer
         run: |
           test "$(node -p process.arch)" = "$ARCH"

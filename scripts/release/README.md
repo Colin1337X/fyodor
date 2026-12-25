@@ -29,6 +29,8 @@ For a local install without a package manager, extract the desktop tarball and r
 
 Use macOS 14 or later. Install the matching native GTK runtime with `brew install gtk4` using Homebrew's default prefix. Open the disk image, drag Fyodor to Applications and eject the image. Launch the app from Finder or run `/Applications/Fyodor.app/Contents/MacOS/fyodor` in Terminal. The application and tools are ad-hoc signed. They have no Apple Developer ID signature or notarization, so Gatekeeper may prevent opening a downloaded copy.
 
+On Intel, Homebrew may need to build GTK dependencies from source. The Intel release jobs use [the GTK 4.22.4 bottles](https://github.com/Homebrew/homebrew-core/blob/82961e9eb9ac22ede6555ac7611e2e237588b904/Formula/g/gtk4.rb) in the standard `/usr/local` prefix. The terminal tools archive runs without GTK.
+
 ## Terminal tools
 
 Extract the tools archive. Open a terminal in its top-level directory and keep the executables, `taffy` and `companions` folders together.
